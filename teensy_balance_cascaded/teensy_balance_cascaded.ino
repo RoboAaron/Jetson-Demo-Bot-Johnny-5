@@ -45,6 +45,9 @@ bool ignoreNextImuReset = false;
 bool firstImuDataReceived = false;
 unsigned long firstImuDataTime = 0;
 const unsigned long IMU_SETTLE_MS = 500;
+const unsigned long IMU_DATA_TIMEOUT_MS = 100;
+volatile bool imuDataFresh = false;
+bool imuTimeoutActive = false;
 float pitch = 0.0;
 volatile float yaw = 0.0f;
 volatile float roll = 0.0f;
@@ -166,6 +169,9 @@ const bool BYPASS_VESC_FEEDBACK_WHEN_VEL_OFF = true;
 bool fineAdjust = false;
 // Dry-run mode: keep computing/logging commanded currents but suppress motor commands.
 bool motorOutputEnabled = false;
+const float MOTOR_ARM_MAX_ERROR_DEG = 1.0f;
+const unsigned long MOTOR_ARM_RAMP_MS = 750;
+unsigned long motorArmStartTime = 0;
 const float KP_STEP_COARSE = 0.5;
 const float KP_STEP_FINE = 0.1;
 const float KI_STEP_COARSE = 0.05;
@@ -250,6 +256,10 @@ const uint8_t BNO085_ALTERNATE_ADDRESS = 0x4A;
 const uint32_t IMU_UPDATE_RATE_HZ = 400;  // 400Hz rotation vector
 const uint32_t IMU_REPORT_INTERVAL_US = 2500;  // 2500 µs = 400Hz
 const uint32_t GYRO_REPORT_INTERVAL_US = 10000; // 10000 µs = 100Hz (gyro not used in control loop yet)
+// Cap SH2 drain so a FIFO backlog cannot stall loop() for seconds (4-11 Phase B:
+// skip=0/room=6144 but Ms deltas ~0.5–13 s and loopUs max ~13 s → main-loop block).
+const int IMU_MAX_EVENTS_PER_LOOP = 12;
+const unsigned long IMU_MAX_DRAIN_US = 2000;  // 2 ms soft budget per loop()
 
 // PID Update Rates
 const uint32_t PID_SAMPLE_TIME_MS = 2;  // 2ms = 500Hz (angle loop - fast)
@@ -261,10 +271,26 @@ const uint32_t MOTOR_COMMAND_UPDATE_INTERVAL_MS = 5;  // 5ms = 200Hz motor comma
 
 // Logging control
 bool loggingEnabled = false;
-bool streamData = true;
+// Off until GUI sends '!' (or SPACE). Leaving this true fills the USB TX buffer
+// while no host is reading, so the first ~30s after Connect is sparse/corrupt R: lines.
+bool streamData = false;
+unsigned long lastPrint = 0;
 unsigned long logStartTime = 0;
 unsigned long lastLogTime = 0;
 const unsigned long LOG_INTERVAL = 20; // 50Hz logging
+
+// Temporary Phase B USB telemetry diagnostics (4-11). Safe to leave until
+// the sparse-stream root cause is confirmed; does not weaken motor gating.
+static unsigned long telemetryAttemptCount = 0;
+static unsigned long telemetrySentCount = 0;
+static unsigned long telemetrySkipCount = 0;
+static unsigned long telemetrySeq = 0;
+static unsigned long telemetryZeroRoomStreak = 0;
+static unsigned long telemetryMaxZeroRoomStreak = 0;
+static unsigned long telemetryMaxLoopUs = 0;
+static unsigned long telemetryMaxImuDrainUs = 0;
+static unsigned long telemetryMaxImuDrainEvents = 0;
+static unsigned long lastTelemetryDiagMs = 0;
 
 // Data arrays for analysis
 struct LogData {
@@ -431,13 +457,10 @@ bool enableIMUReports() {
   return ok;
 }
 
-// SH2_RESET clears active report subscriptions. Re-send sensor config after any wasReset(),
-// with the same settle + second enable timing used at startup (without begin_I2C here:
-// the SHTP session must stay open; begin_I2C in loop() can strand I2C after a bad sequence).
+// SH2_RESET clears active report subscriptions. Re-send sensor config after any wasReset()
+// without begin_I2C (SHTP session must stay open). No delay() here — blocking recover in
+// loop() was a multi-second telemetry / motor-dispatch stall hazard (4-11).
 bool recoverIMUReportsAfterSh2Reset() {
-  delay(500);
-  if (!enableIMUReports()) return false;
-  delay(500);
   return enableIMUReports();
 }
 
@@ -658,20 +681,21 @@ void setup() {
   Serial.println("s - Stop logging");
   Serial.println("b/B - Download logged data (when logging enabled)");
   Serial.println("c/C - Clear log buffer");
-  Serial.println("SPACE - Pause/Resume data stream");
+  Serial.println("SPACE - Pause/Resume data stream (stream starts OFF; GUI sends '!' on connect)");
   Serial.println();
   Serial.println("Ready! Motors DISARMED — press 'o' to arm when robot is upright.");
+  Serial.println("USB stream idle until '!' or SPACE — prevents TX backlog before GUI connects.");
 }
 
 void loop() {
-  static unsigned long lastPrint = 0;
   static unsigned long lastIMUUpdate = 0;
   static unsigned long imuReadCount = 0;
   static unsigned long imuFailCount = 0;
   static unsigned long lastIMUStats = 0;
   static unsigned long prevIMUReadCount = 0;
   static unsigned long prevIMUStatsTime = 0;
-  
+  const unsigned long loopStartUs = micros();
+
   // Handle serial commands (process ALL available commands to prevent buffer overflow)
   while (Serial.available()) {
     char cmd = Serial.read();
@@ -683,6 +707,14 @@ void loop() {
   bool imuDataReceived = false;
   if (imuWorking) {
     if (bno08x.wasReset()) {
+      // A sensor reset invalidates the angle immediately. Disarm before the
+      // blocking report-recovery sequence so stale PID current cannot persist.
+      imuDataFresh = false;
+      imuTimeoutActive = true;
+      safetyCutoffActive = true;
+      motorOutputEnabled = false;
+      motorArmStartTime = 0;
+      motorCommandPending = true;
       if (ignoreNextImuReset) {
         Serial.println("\nℹ️  BNO085 startup reset acknowledged — re-enabling reports...");
         ignoreNextImuReset = false;
@@ -701,78 +733,111 @@ void loop() {
       lastGyroMicros = 0;
     }
 
-    while (bno08x.getSensorEvent(&sensorValue)) {
-      if (sensorValue.sensorId == SH2_ROTATION_VECTOR) {
-        imuDataReceived = true;
-        imuReadCount++;
-        lastIMUUpdate = millis();
-        if (!firstImuDataReceived) {
-          firstImuDataReceived = true;
-          firstImuDataTime = millis();
-        }
-
-        // Get quaternion
-        float qw = sensorValue.un.rotationVector.real;
-        float qx = sensorValue.un.rotationVector.i;
-        float qy = sensorValue.un.rotationVector.j;
-        float qz = sensorValue.un.rotationVector.k;
-
-        // Convert to Euler angles
-        float sinp = 2.0f * (qw * qy - qz * qx);
-        if (abs(sinp) >= 1)
-          pitch = copysign(PI / 2, sinp);
-        else
-          pitch = asin(sinp);
-
-        roll = atan2(2.0f * (qw * qx + qy * qz), 1.0f - 2.0f * (qx * qx + qy * qy));
-        yaw = atan2(2.0f * (qw * qz + qx * qy), 1.0f - 2.0f * (qy * qy + qz * qz));
-
-        pitch *= 180.0f / PI;
-        roll *= 180.0f / PI;
-        yaw *= 180.0f / PI;
-
-        // IMU orientation correction (mounted upside down) - matches working baseline
-        pitch = -pitch;
-        roll += 180.0f;
-        if (roll > 180.0f) roll -= 360.0f;
-        if (roll < -180.0f) roll += 360.0f;
-
-        // Low-pass filter remains in loop; angle ISR consumes angleInput at fixed 500 Hz.
-        static float angleFiltered = 0.0f;
-        static bool angleFilterInitialized = false;
-        if (!angleFilterInitialized) {
-          angleFiltered = roll;
-          angleFilterInitialized = true;
-        }
-        angleFiltered = angleFilterAlpha * roll + (1.0f - angleFilterAlpha) * angleFiltered;
-        angleInput = angleFiltered;
-        newImuData = true;
-      } else if (sensorValue.sensorId == SH2_GYROSCOPE_CALIBRATED) {
-        // Gyro Y axis = pitch rate. Sign: positive = tilting forward.
-        // IMU is mounted upside down, so negate to match roll orientation correction.
-        gyroPitchRate = -sensorValue.un.gyroscope.y;
-
-        unsigned long nowGyroMicros = micros();
-        if (lastGyroMicros > 0) {
-          float dt = (nowGyroMicros - lastGyroMicros) / 1000000.0f;
-          if (dt > 0.0f && dt < 0.03f) {
-            float rollRad = roll * (PI / 180.0f);
-            imuVelocity += gyroPitchRate * WHEEL_RADIUS * velScale * cosf(rollRad) * dt;
-            imuVelocity *= (1.0f - VEL_DECAY);
-            imuVelocity = constrain(imuVelocity, -VELOCITY_MAX, VELOCITY_MAX);
+    {
+      const unsigned long drainStartUs = micros();
+      int drainEvents = 0;
+      while (drainEvents < IMU_MAX_EVENTS_PER_LOOP &&
+             (micros() - drainStartUs) < IMU_MAX_DRAIN_US &&
+             bno08x.getSensorEvent(&sensorValue)) {
+        drainEvents++;
+        if (sensorValue.sensorId == SH2_ROTATION_VECTOR) {
+          imuDataReceived = true;
+          imuReadCount++;
+          lastIMUUpdate = millis();
+          imuDataFresh = true;
+          if (imuTimeoutActive) {
+            imuTimeoutActive = false;
+            // Require a complete settle interval before safety can clear.
+            firstImuDataReceived = false;
+            firstImuDataTime = 0;
           }
+          if (!firstImuDataReceived) {
+            firstImuDataReceived = true;
+            firstImuDataTime = millis();
+          }
+
+          // Get quaternion
+          float qw = sensorValue.un.rotationVector.real;
+          float qx = sensorValue.un.rotationVector.i;
+          float qy = sensorValue.un.rotationVector.j;
+          float qz = sensorValue.un.rotationVector.k;
+
+          // Convert to Euler angles
+          float sinp = 2.0f * (qw * qy - qz * qx);
+          if (abs(sinp) >= 1)
+            pitch = copysign(PI / 2, sinp);
+          else
+            pitch = asin(sinp);
+
+          roll = atan2(2.0f * (qw * qx + qy * qz), 1.0f - 2.0f * (qx * qx + qy * qy));
+          yaw = atan2(2.0f * (qw * qz + qx * qy), 1.0f - 2.0f * (qy * qy + qz * qz));
+
+          pitch *= 180.0f / PI;
+          roll *= 180.0f / PI;
+          yaw *= 180.0f / PI;
+
+          // IMU orientation correction (mounted upside down) - matches working baseline
+          pitch = -pitch;
+          roll += 180.0f;
+          if (roll > 180.0f) roll -= 360.0f;
+          if (roll < -180.0f) roll += 360.0f;
+
+          // Low-pass filter remains in loop; angle ISR consumes angleInput at fixed 500 Hz.
+          static float angleFiltered = 0.0f;
+          static bool angleFilterInitialized = false;
+          if (!angleFilterInitialized) {
+            angleFiltered = roll;
+            angleFilterInitialized = true;
+          }
+          angleFiltered = angleFilterAlpha * roll + (1.0f - angleFilterAlpha) * angleFiltered;
+          angleInput = angleFiltered;
+          newImuData = true;
+        } else if (sensorValue.sensorId == SH2_GYROSCOPE_CALIBRATED) {
+          // Gyro Y axis = pitch rate. Sign: positive = tilting forward.
+          // IMU is mounted upside down, so negate to match roll orientation correction.
+          gyroPitchRate = -sensorValue.un.gyroscope.y;
+
+          unsigned long nowGyroMicros = micros();
+          if (lastGyroMicros > 0) {
+            float dt = (nowGyroMicros - lastGyroMicros) / 1000000.0f;
+            if (dt > 0.0f && dt < 0.03f) {
+              float rollRad = roll * (PI / 180.0f);
+              imuVelocity += gyroPitchRate * WHEEL_RADIUS * velScale * cosf(rollRad) * dt;
+              imuVelocity *= (1.0f - VEL_DECAY);
+              imuVelocity = constrain(imuVelocity, -VELOCITY_MAX, VELOCITY_MAX);
+            }
+          }
+          lastGyroMicros = nowGyroMicros;
         }
-        lastGyroMicros = nowGyroMicros;
+      }
+      const unsigned long drainUs = micros() - drainStartUs;
+      if (drainUs > telemetryMaxImuDrainUs) telemetryMaxImuDrainUs = drainUs;
+      if ((unsigned long)drainEvents > telemetryMaxImuDrainEvents) {
+        telemetryMaxImuDrainEvents = (unsigned long)drainEvents;
       }
     }
 
     if (!imuDataReceived) {
       imuFailCount++;
 
-      bool dataLost  = (lastIMUUpdate > 0) && (millis() - lastIMUUpdate > 100);
+      bool dataLost  = (lastIMUUpdate > 0) && (millis() - lastIMUUpdate > IMU_DATA_TIMEOUT_MS);
       bool neverSent = (lastIMUUpdate == 0) && (millis() > 3000);
 
       if (dataLost || neverSent) {
+        if (!imuTimeoutActive) {
+          // Fail closed on the first stale-data detection. Keep imuWorking true
+          // so loop() can continue polling and recover, but require a manual
+          // re-arm after fresh data has settled.
+          imuTimeoutActive = true;
+          imuDataFresh = false;
+          firstImuDataReceived = false;
+          firstImuDataTime = 0;
+          safetyCutoffActive = true;
+          motorOutputEnabled = false;
+          motorArmStartTime = 0;
+          motorCommandPending = true;
+        }
+
         static unsigned long lastIMUWarning = 0;
         if (millis() - lastIMUWarning > 2000) {
           if (neverSent) {
@@ -789,19 +854,19 @@ void loop() {
 
           static unsigned long lastRecoveryAttempt = 0;
           if (millis() - lastRecoveryAttempt > 5000) {
-            Serial.println("   Attempting I2C bus recovery...");
-            Wire.end();
-            delay(10);
-            Wire.begin();
-            Wire.setClock(I2C_CLOCK_SPEED);
+            // Re-request reports on the existing SHTP transport. Wire teardown
+            // here previously stranded the BNO085 after a transient dropout.
+            Serial.println("   Re-requesting IMU reports...");
+            enableIMUReports();
             lastRecoveryAttempt = millis();
           }
         }
       }
     }
     
-    // Print I2C statistics every 5 seconds
-    if (millis() - lastIMUStats > 5000) {
+    // Print I2C statistics every 5 seconds — never while live-streaming.
+    // These ungated prints compete with R: frames, fill CDC TX, and delay settle.
+    if (!streamData && (millis() - lastIMUStats > 5000)) {
       unsigned long nowMs = millis();
       unsigned long totalLoops = imuReadCount + imuFailCount;
       float loopHitRate = (totalLoops > 0) ? (100.0f * imuReadCount / totalLoops) : 0.0f;
@@ -904,11 +969,10 @@ void loop() {
       }
     }
     
-    // Debug print for velocity computation (every 10th read = ~6.7Hz)
-    // Shows: raw ERPM, mechanical RPM, and computed m/s for sign/unit verification
+    // Debug print for velocity computation (~6.7Hz) — only when stream is off
     static int velocityDebugCounter = 0;
     velocityDebugCounter++;
-    if (velocityDebugCounter >= 10) {
+    if (!streamData && velocityDebugCounter >= 10) {
       velocityDebugCounter = 0;
       Serial.printf("🔍 VEL_COMP: L_rawRPM=%.1f L_mechRPM=%.2f L_mps=%.4f | R_rawRPM=%.1f R_mechRPM=%.2f R_mps=%.4f | Avg=%.4f m/s\n", 
                    lastLeftERPM, lastLeftMechRPM, leftVelocity,
@@ -980,10 +1044,10 @@ void loop() {
       lastAngleSetpointFromVel = angleSetpointFromVel;
     }
 
-    // Debug at 10 Hz (unchanged)
+    // Debug at ~4 Hz only when stream is off (avoid starving USB CDC / GUI R: lines)
     static int velocityDebugCounter = 0;
     velocityDebugCounter++;
-    if (velocityDebugCounter >= 5) {
+    if (!streamData && velocityDebugCounter >= 5) {
       velocityDebugCounter = 0;
       float velocityError = velocitySetpoint - velocityFeedback;
       Serial.printf("🔍 VEL: imu=%.3f vescRaw=%.3f vescFilt=%.3f err=%.3f angleFromVel=%.4f° setpt=%.3f totalSetpt=%.2f° scale=%.2f\n",
@@ -992,7 +1056,7 @@ void loop() {
     }
     static int signVerificationCounter = 0;
     signVerificationCounter++;
-    if (signVerificationCounter >= 20) {
+    if (!streamData && signVerificationCounter >= 20) {
       signVerificationCounter = 0;
       Serial.printf("✅ SIGN CHECK: setpt=%.3f m/s, imuVel=%.3f m/s, angleFromVel=%.4f° | Expected: +setpt with -vel → -angleFromVel (forward tilt)\n",
                    velocitySetpoint, velocityFeedback, angleSetpointFromVel);
@@ -1000,7 +1064,8 @@ void loop() {
   }
 
   if (imuWorking) {
-    bool imuSettled = firstImuDataReceived && (millis() - firstImuDataTime >= IMU_SETTLE_MS);
+    bool imuSettled = imuDataFresh && firstImuDataReceived &&
+                      (millis() - firstImuDataTime >= IMU_SETTLE_MS);
     bool isBalanceable = imuSettled && (abs(roll) < 25.0f);
     safetyCutoffActive = !isBalanceable;
 
@@ -1042,14 +1107,15 @@ void loop() {
         rearmYawPID();
       }
 
-      // === CHANGED === Rich debug every 100 ms when logging enabled (angleInput, setpoint, vel, deadband, useVelocityLoop, current).
+      // Rich debug only when stream is OFF (GUI needs the R: line bandwidth).
+      // When loggingEnabled, prefer DBG100; otherwise a slow DEBUG line.
       static unsigned long lastDebug = 0;
-      if (loggingEnabled && (millis() - lastDebug >= 100)) {
+      if (!streamData && loggingEnabled && (millis() - lastDebug >= 100)) {
         lastDebug = millis();
         Serial.printf("DBG100: angleIn=%.3f setpt=%.3f fromVel=%.3f filtVel=%.3f inDB=%d useVel=%d motor=%.3f\n",
                      angleInput, angleSetpoint, angleSetpointFromVel, filteredVelocity,
                      inDeadband ? 1 : 0, useVelocityLoop ? 1 : 0, motorCurrent);
-      } else if (!loggingEnabled && (millis() - lastDebug > 500)) {
+      } else if (!streamData && !loggingEnabled && (millis() - lastDebug > 500)) {
         lastDebug = millis();
         Serial.printf("🔧 DEBUG: Roll=%.2f°, Vel=%.3f/%.3f, VelPID=%.3f°, Out=%.4fA, Left=%.4fA, Right=%.4fA\n",
                      roll, filteredVelocity, velocitySetpoint, angleSetpointFromVel, motorCurrent,
@@ -1088,9 +1154,17 @@ void loop() {
   }
   interrupts();
   if (pendingMotorCommand && (millis() - lastMotorCommandWrite >= MOTOR_COMMAND_UPDATE_INTERVAL_MS)) {
-    bool allowMotorOutput = imuWorking && !safetyCutoffActive && motorOutputEnabled;
+    bool allowMotorOutput = imuWorking && imuDataFresh &&
+                            !safetyCutoffActive && motorOutputEnabled;
     if (allowMotorOutput) {
-      sendMotorCurrents(pendingLeftCurrent, pendingRightCurrent);
+      float armScale = 1.0f;
+      if (motorArmStartTime > 0) {
+        armScale = constrain(
+          (millis() - motorArmStartTime) / (float)MOTOR_ARM_RAMP_MS,
+          0.0f, 1.0f);
+      }
+      sendMotorCurrents(pendingLeftCurrent * armScale,
+                        pendingRightCurrent * armScale);
       forcedZeroSent = false;
     } else if (!forcedZeroSent) {
       sendMotorCurrents(0.0f, 0.0f);
@@ -1102,38 +1176,85 @@ void loop() {
     interrupts();
   }
   
-  // Print status
+  // Telemetry at ~20 Hz. MUST stay non-blocking: if CDC TX is full,
+  // Serial.printf() waits/partial-writes, which (1) corrupts lines into RRRR:...
+  // and (2) starves this loop so VESC setCurrent() stops — motors freeze at
+  // the last commanded current. Skip the whole frame when there isn't room.
   if (streamData && (millis() - lastPrint >= 50)) {
-    lastPrint = millis();
-    
-    if (imuWorking) {
-      float angleError = roll - angleSetpoint;
-      float yawError = yaw - yawSetpoint;
-      const char* modeStr = (controlMode == MODE_DIAGNOSTIC) ? "DIAG" : "PID";
-      // Log: Roll, Pitch, Yaw, AngleInput (EMA-filtered roll fed to balancePID), RollError, YawError, Vel (filtered), RawVel (avg before filter), VelSetpt, VelPID_Out, RollPID_Out, YawPID_Out, LeftMotor, RightMotor, Setpoint, Mode, YawCtrl, Logging, GyroRate
-      // AI: added in 4-8 so filter-vs-raw divergence is visible without a reflash.
-      Serial.printf("R:%.2f,P:%.2f,Y:%.2f,AI:%.2f,Err:%.2f,YawErr:%.2f,Vel:%.3f,RawVel:%.3f,VelSet:%.3f,VelPID:%.3f,RollOut:%.2f,YawOut:%.2f,Left:%.2f,Right:%.2f,Setpt:%.2f,Mode:%s,Yaw:%s,Log:%s,GyroRate:%.4f\n",
-                   roll, pitch, yaw, angleInput, angleError, yawError, filteredVelocity, avgVelocity, velocitySetpoint, angleSetpointFromVel,
-                   motorCurrent, yawOutput, leftMotorCurrent, rightMotorCurrent, angleSetpoint,
-                   modeStr, yawControlEnabled ? "ON" : "OFF", loggingEnabled ? "ON" : "OFF", gyroPitchRate);
+    lastPrint = millis();  // drop frame under backpressure; never backlog
+    const int usbRoom = Serial.availableForWrite();
+    telemetryAttemptCount++;
 
-      // Effective gains line once per second so every captured log is self-documenting.
-      static unsigned long lastGainsPrint = 0;
-      if (millis() - lastGainsPrint >= 1000) {
-        lastGainsPrint = millis();
-        Serial.printf("GAINS:Kp=%.2f,Ki=%.2f,Kd=%.3f,Setpt=%.2f,MaxI=%.1f,Filt=%.2f,VelLoop=%d,Dither=%.2f@%.0fHz\n",
-                      Kp, Ki, Kd, baseSetpoint, maxCurrent, angleFilterAlpha,
-                      useVelocityLoop ? 1 : 0, DITHER_AMPLITUDE, DITHER_FREQ_HZ);
+    if (imuWorking) {
+      // One R: line is ~200-220 bytes; require headroom so the write is atomic.
+      // On Teensy 4 USB, availableForWrite() returns free 2048-byte transfer
+      // slots (0/2048/4096/6144), so >=240 is effectively "at least one free".
+      if (usbRoom >= 240) {
+        if (telemetryZeroRoomStreak > telemetryMaxZeroRoomStreak) {
+          telemetryMaxZeroRoomStreak = telemetryZeroRoomStreak;
+        }
+        const unsigned long recoveredStreak = telemetryZeroRoomStreak;
+        telemetryZeroRoomStreak = 0;
+        telemetrySentCount++;
+        telemetrySeq++;
+        float angleError = roll - angleSetpoint;
+        float yawError = yaw - yawSetpoint;
+        const char* modeStr = (controlMode == MODE_DIAGNOSTIC) ? "DIAG" : "PID";
+        // Seq/ms distinguish "firmware never generated" vs "host delivered late".
+        Serial.printf("R:%.2f,P:%.2f,Y:%.2f,AI:%.2f,Err:%.2f,YawErr:%.2f,Vel:%.3f,RawVel:%.3f,VelSet:%.3f,VelPID:%.3f,RollOut:%.2f,YawOut:%.2f,Left:%.2f,Right:%.2f,Setpt:%.2f,Mode:%s,Yaw:%s,Log:%s,GyroRate:%.4f,Seq:%lu,Ms:%lu\n",
+                     roll, pitch, yaw, angleInput, angleError, yawError, filteredVelocity, avgVelocity, velocitySetpoint, angleSetpointFromVel,
+                     motorCurrent, yawOutput, leftMotorCurrent, rightMotorCurrent, angleSetpoint,
+                     modeStr, yawControlEnabled ? "ON" : "OFF", loggingEnabled ? "ON" : "OFF", gyroPitchRate,
+                     telemetrySeq, millis());
+
+        // After a long TX starvation streak, emit one compact recovery line.
+        if (recoveredStreak >= 10 && Serial.availableForWrite() >= 120) {
+          Serial.printf("TEL: sent=%lu skip=%lu streak=%lu maxStreak=%lu room=%d loopUs=%lu drainUs=%lu drainN=%lu\n",
+                        telemetrySentCount, telemetrySkipCount, recoveredStreak,
+                        telemetryMaxZeroRoomStreak, usbRoom, telemetryMaxLoopUs,
+                        telemetryMaxImuDrainUs, telemetryMaxImuDrainEvents);
+        }
+
+        static unsigned long lastGainsPrint = 0;
+        if (millis() - lastGainsPrint >= 1000 && Serial.availableForWrite() >= 100) {
+          lastGainsPrint = millis();
+          Serial.printf("GAINS:Kp=%.2f,Ki=%.2f,Kd=%.3f,Setpt:%.2f,MaxI=%.1f,Filt=%.2f,VelLoop=%d,Dither=%.2f@%.0fHz\n",
+                        Kp, Ki, Kd, baseSetpoint, maxCurrent, angleFilterAlpha,
+                        useVelocityLoop ? 1 : 0, DITHER_AMPLITUDE, DITHER_FREQ_HZ);
+        }
+      } else {
+        telemetrySkipCount++;
+        telemetryZeroRoomStreak++;
+        if (telemetryZeroRoomStreak > telemetryMaxZeroRoomStreak) {
+          telemetryMaxZeroRoomStreak = telemetryZeroRoomStreak;
+        }
       }
     } else {
       static unsigned long lastIMUWarning = 0;
-      if (millis() - lastIMUWarning > 2000) {
+      if (millis() - lastIMUWarning > 2000 && usbRoom >= 64) {
         Serial.println("⚠️  IMU NOT WORKING - Motors DISABLED");
         lastIMUWarning = millis();
       }
     }
   }
-  
+
+  // Periodic TEL summary while streaming (only when TX has room).
+  if (streamData && (millis() - lastTelemetryDiagMs >= 5000)) {
+    lastTelemetryDiagMs = millis();
+    const int room = Serial.availableForWrite();
+    if (room >= 120) {
+      Serial.printf("TEL: att=%lu sent=%lu skip=%lu maxStreak=%lu room=%d loopUs=%lu drainUs=%lu drainN=%lu\n",
+                    telemetryAttemptCount, telemetrySentCount, telemetrySkipCount,
+                    telemetryMaxZeroRoomStreak, room, telemetryMaxLoopUs,
+                    telemetryMaxImuDrainUs, telemetryMaxImuDrainEvents);
+    }
+  }
+
+  const unsigned long loopUs = micros() - loopStartUs;
+  if (loopUs > telemetryMaxLoopUs) {
+    telemetryMaxLoopUs = loopUs;
+  }
+
   // Heartbeat LED
   static unsigned long lastHeartbeat = 0;
   unsigned long heartbeatTime = millis() - lastHeartbeat;
@@ -1193,6 +1314,24 @@ void handleCommand(char cmd) {
         Serial.println("\n⏸️  Data streaming PAUSED");
       }
       break;
+
+    case '!':
+      // Force stream ON (GUI connect handshake). Avoids unreliable double-SPACE toggle.
+      // Do not Serial.flush() here — on Teensy 4 CDC that can stall loop() while TX drains.
+      streamData = true;
+      lastPrint = 0;  // emit first frame ASAP
+      telemetryAttemptCount = 0;
+      telemetrySentCount = 0;
+      telemetrySkipCount = 0;
+      telemetrySeq = 0;
+      telemetryZeroRoomStreak = 0;
+      telemetryMaxZeroRoomStreak = 0;
+      telemetryMaxLoopUs = 0;
+      telemetryMaxImuDrainUs = 0;
+      telemetryMaxImuDrainEvents = 0;
+      lastTelemetryDiagMs = 0;
+      Serial.println("\n✅ Data streaming FORCED ON");
+      break;
     
     // DIAGNOSTIC MODE
     case 'd':
@@ -1241,12 +1380,27 @@ void handleCommand(char cmd) {
 
     case 'o':
     case 'O':
-      motorOutputEnabled = !motorOutputEnabled;
-      if (!motorOutputEnabled) {
+      if (motorOutputEnabled) {
+        motorOutputEnabled = false;
+        motorArmStartTime = 0;
         sendMotorCurrents(0.0f, 0.0f);
         Serial.println("Motor Output: DISABLED");
       } else {
-        Serial.println("Motor Output: ENABLED");
+        bool imuSettled = imuDataFresh && firstImuDataReceived &&
+                          (millis() - firstImuDataTime >= IMU_SETTLE_MS);
+        float armError = fabs(angleInput - angleSetpoint);
+        if (!imuWorking || !imuSettled || safetyCutoffActive) {
+          Serial.println("Motor Output: ARM REJECTED — IMU not fresh and settled");
+        } else if (armError > MOTOR_ARM_MAX_ERROR_DEG) {
+          Serial.printf("Motor Output: ARM REJECTED — angle error %.2f° exceeds %.2f°\n",
+                        armError, MOTOR_ARM_MAX_ERROR_DEG);
+        } else {
+          motorOutputEnabled = true;
+          motorArmStartTime = millis();
+          motorCommandPending = true;
+          Serial.printf("Motor Output: ENABLED — current ramp %lu ms\n",
+                        MOTOR_ARM_RAMP_MS);
+        }
       }
       break;
     
@@ -1347,7 +1501,8 @@ void handleCommand(char cmd) {
     
     // MAX CURRENT tuning
     case 'm':
-      maxCurrent -= (fineAdjust ? MAXCURRENT_STEP_FINE : MAXCURRENT_STEP_COARSE); if (maxCurrent < 1.0) maxCurrent = 1.0;
+      // Floor 0.0 so we can A/B: arm + continuous VESC setCurrent(0) with no torque.
+      maxCurrent -= (fineAdjust ? MAXCURRENT_STEP_FINE : MAXCURRENT_STEP_COARSE); if (maxCurrent < 0.0) maxCurrent = 0.0;
       balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
       yawPID.SetOutputLimits(-maxCurrent, maxCurrent);
       Serial.printf("Max Current = %.1fA (decreased)\n", maxCurrent);
@@ -1489,20 +1644,39 @@ void handleCommand(char cmd) {
 void sendSyncData() {
   Serial.printf("SYNC:Kp=%.3f,Ki=%.3f,Kd=%.3f,Kp_vel=%.3f,Ki_vel=%.3f,Kd_vel=%.3f,"
                 "Kp_yaw=%.3f,Ki_yaw=%.3f,Kd_yaw=%.3f,setpoint=%.3f,maxCurrent=%.2f,"
-                "angleFilterAlpha=%.3f,"
+                "minCurrent=%.2f,angleFilterAlpha=%.3f,velScale=%.3f,"
                 "velSetpoint=%.3f,yawEnabled=%d,fineAdjust=%d,useVelLoop=%d,"
                 "leftMotorSign=%.1f,rightMotorSign=%.1f,leftVelSign=%.1f,rightVelSign=%.1f\n",
                 Kp, Ki, Kd,
                 Kp_vel, Ki_vel, Kd_vel,
                 Kp_yaw, Ki_yaw, Kd_yaw,
                 baseSetpoint, maxCurrent,
-                angleFilterAlpha,
+                minCurrent, angleFilterAlpha, velScale,
                 velocitySetpoint, yawControlEnabled ? 1 : 0, fineAdjust ? 1 : 0, useVelocityLoop ? 1 : 0,
                 LEFT_MOTOR_DIRECTION_SIGN, RIGHT_MOTOR_DIRECTION_SIGN,
                 LEFT_VELOCITY_SIGN, RIGHT_VELOCITY_SIGN);
 }
 
 void printTuningValues() {
+  // Full multi-line dump floods USB CDC while streaming and stalls VESC UART
+  // (motors freeze). Keep a one-liner when the live stream is on; use '@' SYNC
+  // for machine-readable params.
+  if (streamData) {
+    if (Serial.availableForWrite() < 160) {
+      return;
+    }
+    Serial.printf(
+      "TUNE: mot=%s velLoop=%d Kp=%.2f Ki=%.2f Kd=%.3f set=%.2f maxI=%.1f "
+      "KpV=%.2f KiV=%.2f velSet=%.3f fine=%d mode=%s\n",
+      motorOutputEnabled ? "ON" : "OFF",
+      useVelocityLoop ? 1 : 0,
+      Kp, Ki, Kd, baseSetpoint, maxCurrent,
+      Kp_vel, Ki_vel, velocitySetpoint,
+      fineAdjust ? 1 : 0,
+      (controlMode == MODE_DIAGNOSTIC) ? "DIAG" : "PID");
+    return;
+  }
+
   Serial.println("\n╔════════════════════════════════════════════════════╗");
   Serial.println("║         CURRENT TUNING VALUES                      ║");
   Serial.println("╚════════════════════════════════════════════════════╝");

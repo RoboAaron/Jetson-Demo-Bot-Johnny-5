@@ -90,6 +90,7 @@ Use the tuning GUI or serial commands so every run is captured in logs with `GAI
 | Item | Task |
 |------|------|
 | Tuning GUI lag (plot history, redraw cost) | [4-11](./4-11.md) |
+| Tuning GUI device list + Fine Adjust UX | [4-12](./4-12.md) |
 
 ---
 
@@ -97,3 +98,4 @@ Use the tuning GUI or serial commands so every run is captured in logs with `GAI
 
 - 2026-04-16: Initial roadmap from balance tuning session; proposed tasks 4-9–4-11 added to [tasks.md](./tasks.md).
 - 2026-04-16: Firmware `SETTINGS_MAGIC = 0xC45C4DF0` forces source defaults aligned with `robot_log_20260416_232745.txt` (`Kp=1.5`, `Kd=0.06`, `Setpt=-0.84`, `Filt=0.25`, `maxCurrent=2`).
+- 2026-08-11: Added task [4-12](./4-12.md) for device dropdown ranking/font and Fine Adjust placement.

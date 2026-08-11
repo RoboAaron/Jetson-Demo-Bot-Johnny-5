@@ -43,6 +43,106 @@ from serial import SerialException
 DEFAULT_BAUD = 2_000_000
 MAX_HISTORY = 200  # depth of circular history buffers
 
+# PJRC Teensy USB serial (Teensyduino). Description is often just "USB Serial".
+TEENSY_USB_VID = 0x16C0
+
+
+def _is_teensy_port(port):
+    """True if pyserial port looks like a Teensy (VID, manufacturer, or description)."""
+    if getattr(port, 'vid', None) == TEENSY_USB_VID:
+        return True
+    manufacturer = getattr(port, 'manufacturer', None) or ''
+    if 'Teensy' in manufacturer:
+        return True
+    description = port.description or ''
+    return 'Teensy' in description
+
+
+def _usb_bus_id_for_port(port, device_path):
+    """Best-effort USB bus/location string for display (e.g. usb3-4:1.0)."""
+    if device_path.startswith('/dev/'):
+        dev_name = device_path.replace('/dev/', '')
+        for sysfs_path in (
+            f"/sys/class/tty/{dev_name}/device/../../../../uevent",
+            f"/sys/class/tty/{dev_name}/device/../../../uevent",
+        ):
+            if not os.path.exists(sysfs_path):
+                continue
+            try:
+                with open(sysfs_path) as f:
+                    for line in f:
+                        if not line.startswith('DEVPATH='):
+                            continue
+                        parts = line.split('=', 1)[1].strip().split('/')
+                        for i, part in enumerate(parts):
+                            if part.startswith('usb') and i + 1 < len(parts):
+                                return f"{part}/{parts[i + 1]}"
+            except OSError:
+                pass
+
+    location = getattr(port, 'location', None)
+    if location:
+        loc = str(location)
+        if '/' in loc or '-' in loc:
+            return f"usb{loc}"
+    return None
+
+
+def _device_rank(device_path, display_name):
+    """Sort key: Teensy first, then ttyACM/ttyUSB, then other, ttyS last."""
+    if 'Teensy' in display_name:
+        tier = 0
+    elif 'ttyACM' in device_path or 'ttyUSB' in device_path:
+        tier = 1
+    elif 'ttyS' in device_path:
+        tier = 3
+    else:
+        tier = 2
+    return (tier, device_path)
+
+
+def enumerate_serial_devices():
+    """Discover serial ports ranked for robot connection.
+
+    Returns:
+        (devices, device_info): paths best-first, and path -> display name map.
+        Display names include a USB location hint when known and always the
+        device path (e.g. ``Teensy usb3-4:1.0 - /dev/ttyACM0``).
+    """
+    devices = []
+    device_info = {}
+
+    for port in serial.tools.list_ports.comports():
+        device_path = port.device
+        display_parts = []
+
+        if _is_teensy_port(port):
+            display_parts.append("Teensy")
+        elif port.description and port.description.lower() not in ('n/a', 'none'):
+            display_parts.append(port.description)
+
+        usb_bus_id = _usb_bus_id_for_port(port, device_path)
+        if usb_bus_id:
+            display_parts.append(usb_bus_id)
+
+        if display_parts:
+            display_name = f"{' '.join(display_parts)} - {device_path}"
+        else:
+            display_name = device_path
+
+        devices.append(device_path)
+        device_info[device_path] = display_name
+
+    # Paths list_ports may miss (rarely needed; ttyS* stay lowest rank)
+    for pattern in ('/dev/ttyACM*', '/dev/ttyUSB*', '/dev/ttyS*'):
+        for device_path in glob.glob(pattern):
+            if device_path not in devices:
+                devices.append(device_path)
+                device_info[device_path] = device_path
+
+    devices.sort(key=lambda d: _device_rank(d, device_info.get(d, d)))
+    return devices, device_info
+
 
 class TeensyComms:
     """Thread-safe serial interface to the Teensy balance controller.
@@ -77,6 +177,7 @@ class TeensyComms:
             'roll': 0.0,
             'pitch': 0.0,
             'yaw': 0.0,
+            'angle_input': 0.0,
             'position': 0.0,
             'velocity_setpoint': 0.0,
             'velocity_actual': 0.0,
@@ -85,6 +186,7 @@ class TeensyComms:
             'yaw_pid_output': 0.0,
             'left_motor_current': 0.0,
             'right_motor_current': 0.0,
+            'gyro_rate': 0.0,
             'balance_status': 'UNKNOWN',
             'logging': 'OFF',
         }
@@ -107,6 +209,7 @@ class TeensyComms:
             'Kp_position': 0.0,
             # Single-loop PID
             'Kp': 5.0, 'Ki': 0.1, 'Kd': 0.3,
+            'angle_filter_alpha': 0.25,
             # Yaw PID
             'Kp_yaw': 0.5, 'Ki_yaw': 0.0, 'Kd_yaw': 0.1,
             'yaw_control_enabled': True,
@@ -118,6 +221,9 @@ class TeensyComms:
             'velocity_damping': 0.0,
             'drive_offset': 0.0,
             'velocity_setpoint': 0.0,
+            'vel_scale': 1.0,
+            'use_vel_loop': False,
+            'fine_adjust': False,
         }
 
         self.roll_sign_inverted = False
@@ -179,75 +285,10 @@ class TeensyComms:
     # ------------------------------------------------------------------
 
     def find_devices(self):
-        """Return list of serial device paths, Teensy devices first."""
-        devices = []
-        device_info = {}
-
-        ports = serial.tools.list_ports.comports()
-        for port in ports:
-            device_path = port.device
-            display_parts = []
-
-            is_teensy = port.description and 'Teensy' in port.description
-            if is_teensy:
-                display_parts.append("Teensy 4.1")
-            elif port.description:
-                display_parts.append(port.description)
-
-            usb_bus_id = None
-            if device_path.startswith('/dev/'):
-                dev_name = device_path.replace('/dev/', '')
-                for sysfs_path in [
-                    f"/sys/class/tty/{dev_name}/device/../../../../uevent",
-                    f"/sys/class/tty/{dev_name}/device/../../../uevent",
-                ]:
-                    if os.path.exists(sysfs_path):
-                        try:
-                            with open(sysfs_path) as f:
-                                for line in f:
-                                    if line.startswith('DEVPATH='):
-                                        parts = line.split('=')[1].strip().split('/')
-                                        for i, part in enumerate(parts):
-                                            if part.startswith('usb') and i + 1 < len(parts):
-                                                usb_bus_id = f"{part}/{parts[i+1]}"
-                                                break
-                                        if usb_bus_id:
-                                            break
-                        except Exception:
-                            pass
-                        if usb_bus_id:
-                            break
-
-            if not usb_bus_id and hasattr(port, 'location') and port.location:
-                loc = str(port.location)
-                if '/' in loc or '-' in loc:
-                    usb_bus_id = f"usb{loc}"
-
-            if usb_bus_id:
-                display_parts.append(usb_bus_id)
-
-            display_name = (
-                ' '.join(display_parts) if len(display_parts) > 1
-                else f"{display_parts[0]} - {device_path}" if display_parts
-                else device_path
-            )
-            devices.append(device_path)
-            device_info[device_path] = display_name
-
-        for pattern in ('/dev/ttyACM*', '/dev/ttyUSB*', '/dev/ttyS*'):
-            for dev in glob.glob(pattern):
-                if dev not in devices:
-                    devices.append(dev)
-                    device_info[dev] = dev
-
+        """Return list of serial device paths, Teensy / USB ACM first."""
+        devices, device_info = enumerate_serial_devices()
         self.device_info = device_info
-
-        teensy = [d for d in devices if 'Teensy' in device_info.get(d, '')]
-        preferred = [d for d in devices if 'ACM' in d or 'USB' in d or 'ttyS' in d]
-        if teensy:
-            return teensy + [d for d in preferred if d not in teensy] + \
-                   [d for d in devices if d not in preferred and d not in teensy]
-        return preferred + [d for d in devices if d not in preferred] if preferred else devices
+        return devices
 
     # ------------------------------------------------------------------
     # Connection management
@@ -260,22 +301,35 @@ class TeensyComms:
         """
         self._debug_log(f"Connecting to {device}")
         try:
-            # Quick availability check
+            # Avoid DTR/RTS toggle on open (resets Teensy / multi-second setup stall).
+            self.ser = serial.Serial()
+            self.ser.port = device
+            self.ser.baudrate = DEFAULT_BAUD
+            self.ser.timeout = 0.1
+            self.ser.dsrdtr = False
+            self.ser.rtscts = False
             try:
-                test = serial.Serial(device, DEFAULT_BAUD, timeout=0.1)
-                test.close()
-            except SerialException as e:
-                if "Permission denied" in str(e) or "Access denied" in str(e):
-                    raise Exception(
-                        f"Port {device} is locked by another program. "
-                        "Close Arduino IDE, minicom, etc."
-                    )
-                raise
+                self.ser.setDTR(False)
+                self.ser.setRTS(False)
+            except Exception:
+                pass
+            self.ser.open()
+            try:
+                self.ser.setDTR(False)
+                self.ser.setRTS(False)
+            except Exception:
+                pass
+            time.sleep(0.05)
+            try:
+                self.ser.reset_input_buffer()
+                self.ser.reset_output_buffer()
+            except Exception:
+                pass
 
-            self.ser = serial.Serial(device, DEFAULT_BAUD, timeout=0.1)
             self.connected = True
             self.running = True
             self.start_time = time.time()
+            self.last_data_time = 0
 
             if self.log_enabled:
                 self._open_log_file()
@@ -284,7 +338,13 @@ class TeensyComms:
             self.thread.start()
             self._debug_log("Reader thread started")
 
-            time.sleep(0.3)  # let the port settle before requesting sync
+            time.sleep(0.2)
+            try:
+                self.ser.write(b'!')
+                self.ser.flush()
+            except Exception:
+                pass
+            time.sleep(0.1)
             self.request_sync()
             return True
 
@@ -474,13 +534,13 @@ class TeensyComms:
     def _read_loop(self):
         self._debug_log("Reader thread started")
         buf = ""
-        error_count = 0
-        max_errors = 10
-        loop_count = 0
+        hard_errors = 0
+        max_hard_errors = 20
         last_data_time = time.time()
+        last_flush_time = time.time()
+        soft_empty_reads = 0
 
         while self.running:
-            loop_count += 1
             try:
                 if not self.ser or not self.ser.is_open:
                     self._debug_log("Port closed, exiting reader", "ERROR")
@@ -490,68 +550,108 @@ class TeensyComms:
 
                 try:
                     waiting = self.ser.in_waiting
-                except Exception as e:
-                    error_count += 1
-                    self._debug_log(f"in_waiting error #{error_count}: {e}", "ERROR")
-                    if error_count >= max_errors:
+                except (SerialException, OSError) as e:
+                    hard_errors += 1
+                    self._debug_log(f"in_waiting error #{hard_errors}: {e}", "ERROR")
+                    if hard_errors >= max_hard_errors:
                         self.connected = False
                         if self.on_disconnect:
                             self.on_disconnect()
                         break
-                    time.sleep(0.5)
+                    time.sleep(0.05)
                     continue
 
-                if waiting > 0:
-                    try:
+                try:
+                    if waiting > 0:
                         raw = self.ser.read(waiting)
-                        data = raw.decode('utf-8', errors='ignore')
-                        buf += data
-                        error_count = 0
-                        last_data_time = time.time()
+                    else:
+                        raw = self.ser.read(1)
+                except SerialException as e:
+                    msg = str(e)
+                    if "returned no data" in msg or "multiple access" in msg:
+                        soft_empty_reads += 1
+                        if soft_empty_reads % 50 == 1:
+                            self._debug_log(
+                                f"Transient CDC empty read (count={soft_empty_reads}): {e}",
+                                "WARNING",
+                            )
+                        time.sleep(0.001)
+                        continue
+                    hard_errors += 1
+                    self._debug_log(f"Serial error #{hard_errors}: {e}", "ERROR")
+                    if hard_errors >= max_hard_errors:
+                        self.connected = False
+                        if self.on_disconnect:
+                            self.on_disconnect()
+                        break
+                    time.sleep(0.05)
+                    continue
+                except OSError as e:
+                    hard_errors += 1
+                    self._debug_log(f"OSError #{hard_errors}: {e}", "ERROR")
+                    if hard_errors >= max_hard_errors:
+                        self.connected = False
+                        if self.on_disconnect:
+                            self.on_disconnect()
+                        break
+                    time.sleep(0.05)
+                    continue
 
-                        if self.log_file and self.log_enabled:
-                            try:
-                                ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-                                prefix = "*** MOTOR CMD: " if 'Curr:' in data else ""
-                                self.log_file.write(f"[{ts}] {prefix}{data}")
-                                self.log_file.flush()
-                            except Exception:
-                                pass
+                if not raw:
+                    if time.time() - last_data_time > 5.0:
+                        # rate-limit via soft counter reuse
+                        soft_empty_reads += 1
+                        if soft_empty_reads % 200 == 1:
+                            self._debug_log(
+                                f"No data for {time.time() - last_data_time:.1f}s", "WARNING"
+                            )
+                    continue
 
-                        while '\n' in buf:
-                            line, buf = buf.split('\n', 1)
-                            self._process_line(line.strip())
+                hard_errors = 0
+                soft_empty_reads = 0
+                last_data_time = time.time()
+                data = raw.decode('utf-8', errors='ignore')
+                buf += data
 
-                    except (SerialException, OSError) as e:
-                        error_count += 1
-                        self._debug_log(f"Serial error #{error_count}: {e}", "ERROR")
-                        if error_count >= max_errors:
-                            self.connected = False
-                            if self.on_disconnect:
-                                self.on_disconnect()
-                            break
-                        time.sleep(0.5)
-                else:
-                    if time.time() - last_data_time > 5.0 and loop_count % 500 == 0:
-                        self._debug_log(
-                            f"No data for {time.time() - last_data_time:.1f}s", "WARNING"
-                        )
-                    time.sleep(0.01)
+                while '\n' in buf:
+                    line, buf = buf.split('\n', 1)
+                    line = line.strip()
+                    if not line:
+                        continue
+                    if self.log_file and self.log_enabled:
+                        try:
+                            ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+                            self.log_file.write(f"[{ts}] {line}\n")
+                        except Exception:
+                            pass
+                    self._process_line(line)
+
+                if self.log_file and self.log_enabled and (time.time() - last_flush_time) >= 0.25:
+                    try:
+                        self.log_file.flush()
+                    except Exception:
+                        pass
+                    last_flush_time = time.time()
 
             except Exception as e:
                 import traceback
-                error_count += 1
+                hard_errors += 1
                 self._debug_log(
-                    f"Unexpected error #{error_count}: {type(e).__name__}: {e}\n"
+                    f"Unexpected error #{hard_errors}: {type(e).__name__}: {e}\n"
                     f"{traceback.format_exc()}", "ERROR"
                 )
-                if error_count >= max_errors:
+                if hard_errors >= max_hard_errors:
                     self.connected = False
                     if self.on_disconnect:
                         self.on_disconnect()
                     break
-                time.sleep(0.5)
+                time.sleep(0.05)
 
+        if self.log_file:
+            try:
+                self.log_file.flush()
+            except Exception:
+                pass
         self._debug_log("Reader thread exited")
 
     # ------------------------------------------------------------------
@@ -568,37 +668,47 @@ class TeensyComms:
             self._parse_sync_data(line)
             return
 
-        # --- Phase-1 cascaded (velocity control active) ---
-        # New format with RawVel: Vel:...,RawVel:...,VelSet:...
+        if line.startswith('GAINS:'):
+            self._parse_gains_data(line)
+            return
+
+        # --- Current cascaded stream (optional AI + RawVel + optional GyroRate) ---
+        # Groups: 1R 2P 3Y 4AI? 5Err 6YawErr 7Vel 8RawVel 9VelSet 10VelPID
+        #         11RollOut 12YawOut 13Left 14Right 15Setpt 16Mode 17Yaw 18Log 19GyroRate?
         m = re.search(
-            r'R:([-\d.]+),P:([-\d.]+),Y:([-\d.]+),'
-            r'Err:([-\d.]+),YawErr:([-\d.]+),'
+            r'R:([-\d.]+),P:([-\d.]+),Y:([-\d.]+)'
+            r'(?:,AI:([-\d.]+))?'
+            r',Err:([-\d.]+),YawErr:([-\d.]+),'
             r'Vel:([-\d.]+),RawVel:([-\d.]+),VelSet:([-\d.]+),VelPID:([-\d.]+),'
             r'RollOut:([-\d.]+),YawOut:([-\d.]+),'
             r'Left:([-\d.]+),Right:([-\d.]+),'
-            r'Setpt:([-\d.]+),Mode:(\w+),Yaw:(\w+),Log:(\w+)',
+            r'Setpt:([-\d.]+),Mode:(\w+),Yaw:(\w+),Log:(\w+)'
+            r'(?:,GyroRate:([-\d.]+))?',
             line
         )
         if m:
             imu_update = {
                 'roll': float(m.group(1)), 'pitch': float(m.group(2)),
-                'yaw': float(m.group(3)), 'position': 0.0,
-                'velocity_actual': float(m.group(6)),
-                'velocity_raw': float(m.group(7)),
-                'velocity_setpoint': float(m.group(8)),
-                'current': float(m.group(10)),
-                'roll_pid_output': float(m.group(10)),
-                'yaw_pid_output': float(m.group(11)),
-                'left_motor_current': float(m.group(12)),
-                'right_motor_current': float(m.group(13)),
+                'yaw': float(m.group(3)),
+                'angle_input': float(m.group(4)) if m.group(4) is not None else float(m.group(1)),
+                'position': 0.0,
+                'velocity_actual': float(m.group(7)),
+                'velocity_raw': float(m.group(8)),
+                'velocity_setpoint': float(m.group(9)),
+                'current': float(m.group(11)),
+                'roll_pid_output': float(m.group(11)),
+                'yaw_pid_output': float(m.group(12)),
+                'left_motor_current': float(m.group(13)),
+                'right_motor_current': float(m.group(14)),
+                'gyro_rate': float(m.group(19)) if m.group(19) is not None else 0.0,
                 'balance_status': 'OK',
-                'logging': m.group(17),
+                'logging': m.group(18),
             }
-            mode_str = m.group(15)
-            tuning_updates['angle_setpoint'] = float(m.group(14))
-            tuning_updates['velocity_setpoint'] = float(m.group(8))
-            tuning_updates['velocity_pid_output'] = float(m.group(9))
-            tuning_updates['yaw_control_enabled'] = (m.group(16) == "ON")
+            mode_str = m.group(16)
+            tuning_updates['angle_setpoint'] = float(m.group(15))
+            tuning_updates['velocity_setpoint'] = float(m.group(9))
+            tuning_updates['velocity_pid_output'] = float(m.group(10))
+            tuning_updates['yaw_control_enabled'] = (m.group(17) == "ON")
         if not m:
             # Old cascaded format (no RawVel)
             m = re.search(
@@ -803,6 +913,34 @@ class TeensyComms:
     # SYNC handler
     # ------------------------------------------------------------------
 
+    def _parse_gains_data(self, line):
+        """Parse GAINS:Kp=...,Ki=...,Kd=...,Setpt=...,MaxI=...,Filt=...,VelLoop=..."""
+        key_map = {
+            'Kp': 'Kp', 'Ki': 'Ki', 'Kd': 'Kd',
+            'Setpt': 'angle_setpoint',
+            'MaxI': 'max_current',
+            'Filt': 'angle_filter_alpha',
+            'VelLoop': 'use_vel_loop',
+        }
+        updates = {}
+        for pair in line[6:].split(','):
+            if '=' not in pair:
+                continue
+            k, v = pair.split('=', 1)
+            gui_key = key_map.get(k.strip())
+            if not gui_key:
+                continue
+            try:
+                if gui_key == 'use_vel_loop':
+                    updates[gui_key] = (v.strip() == '1')
+                else:
+                    updates[gui_key] = float(v.strip())
+            except ValueError:
+                self._debug_log(f"Bad GAINS value: {k}={v}", "WARNING")
+        if updates:
+            with self.lock:
+                self.tuning_values.update(updates)
+
     def _parse_sync_data(self, line):
         """Parse SYNC:key=val,... parameter dump from firmware."""
         self._debug_log(f"Parsing SYNC: {line[:80]}")
@@ -811,9 +949,13 @@ class TeensyComms:
             'Kp_vel': 'Kp_vel', 'Ki_vel': 'Ki_vel', 'Kd_vel': 'Kd_vel',
             'Kp_yaw': 'Kp_yaw', 'Ki_yaw': 'Ki_yaw', 'Kd_yaw': 'Kd_yaw',
             'setpoint': 'angle_setpoint', 'maxCurrent': 'max_current',
+            'minCurrent': 'min_current',
+            'angleFilterAlpha': 'angle_filter_alpha',
+            'velScale': 'vel_scale',
             'velSetpoint': 'velocity_setpoint',
             'yawEnabled': 'yaw_control_enabled',
             'fineAdjust': 'fine_adjust',
+            'useVelLoop': 'use_vel_loop',
         }
         updates = {}
         for pair in line[5:].split(','):
@@ -823,7 +965,7 @@ class TeensyComms:
             gui_key = key_map.get(k.strip())
             if gui_key:
                 try:
-                    if gui_key in ('yaw_control_enabled', 'fine_adjust'):
+                    if gui_key in ('yaw_control_enabled', 'fine_adjust', 'use_vel_loop'):
                         updates[gui_key] = (v.strip() == '1')
                     else:
                         updates[gui_key] = float(v.strip())

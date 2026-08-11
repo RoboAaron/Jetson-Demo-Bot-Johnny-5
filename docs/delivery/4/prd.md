@@ -50,8 +50,11 @@ Achieve rock-solid balancing (99%+ reliability) through systematic improvements 
 - LQR controller (optional)
 
 ## UX/UI Considerations
-- Tuning interface: serial commands for live PID adjustment.
+- Tuning interface: serial commands for live PID adjustment; Python tuning GUI for monitoring and step controls.
+- Device connection: prefer Teensy/USB ACM over onboard `ttyS*` ports; readable device dropdown (see task [4-12](./4-12.md)).
+- Fine Adjust: global step-size mode — must not be nested under a single PID group ([4-12](./4-12.md)).
 - Test logging: data logging for analysis and validation.
+- GUI responsiveness: coalesce plot/telemetry updates ([4-11](./4-11.md)).
 
 ## Acceptance Criteria
 - ✅ **Phase 1 Cascaded Velocity Control**: Implemented and functional (needs sign/deadband fixes).

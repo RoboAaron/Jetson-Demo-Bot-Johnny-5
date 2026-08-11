@@ -16,14 +16,16 @@ from collections import deque
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.animation import FuncAnimation
-import glob
 from datetime import datetime
 import os
+
+from teensy_comms import enumerate_serial_devices
 
 # Constants
 DEFAULT_BAUD = 2000000
 MAX_PLOT_POINTS = 200
 UPDATE_INTERVAL_MS = 50  # GUI update rate (20 Hz)
+PLOT_UPDATE_INTERVAL_MS = 200  # Matplotlib redraw rate (5 Hz)
 
 class SerialReader:
     """Thread-safe serial communication handler"""
@@ -42,6 +44,7 @@ class SerialReader:
             'roll': 0.0,
             'pitch': 0.0,
             'yaw': 0.0,
+            'angle_input': 0.0,  # EMA-filtered roll fed to balancePID (AI:)
             'position': 0.0,
             'velocity_setpoint': 0.0,
             'velocity_actual': 0.0,
@@ -50,6 +53,7 @@ class SerialReader:
             'yaw_pid_output': 0.0,  # Yaw PID output
             'left_motor_current': 0.0,  # Final left motor current (after yaw correction)
             'right_motor_current': 0.0,  # Final right motor current (after yaw correction)
+            'gyro_rate': 0.0,
             'balance_status': 'UNKNOWN',
             'logging': 'OFF'
         }
@@ -96,7 +100,7 @@ class SerialReader:
             'vel_scale': 1.0,          # IMU velocity estimator scale (n/N)
             'use_vel_loop': False,   # Velocity loop ON/OFF (cascaded mode)
             'motor_output_enabled': True,  # Dry-run motor output state (o toggle)
-            'fine_adjust': False   # When True, Kd and other params use smaller steps (e.g. Kd step 0.002)
+            'fine_adjust': False   # When True, firmware uses smaller step sizes for live param keys
         }
         
         # Control direction state
@@ -146,141 +150,66 @@ class SerialReader:
             self.debug_log_file = None
     
     def _debug_log(self, message, level="INFO"):
-        """Write to debug log file"""
+        """Write to debug log file. Avoid flush-on-every-line — that stalls the reader thread."""
         if self.debug_log_file:
             try:
                 timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
                 self.debug_log_file.write(f"[{timestamp}] [{level}] {message}\n")
-                self.debug_log_file.flush()
-            except:
+                if level in ("ERROR", "WARNING"):
+                    self.debug_log_file.flush()
+            except Exception:
                 pass
-        # Also print to console for immediate feedback
         if level in ["ERROR", "WARNING"]:
             print(f"[{level}] {message}")
         
     def find_devices(self):
-        """Find available serial devices with USB bus identifiers"""
-        devices = []
-        device_info = {}  # Store device info: {device_path: display_name}
-        
-        # Use pyserial's list_ports to get detailed info
-        ports = serial.tools.list_ports.comports()
-        for port in ports:
-            device_path = port.device
-            
-            # Build display name with USB bus info if available
-            display_parts = []
-            
-            # Check if it's a Teensy
-            is_teensy = False
-            if port.description and 'Teensy' in port.description:
-                display_parts.append("Teensy 4.1")
-                is_teensy = True
-            elif port.description:
-                display_parts.append(port.description)
-            
-            # Try to get USB bus identifier (e.g., "usb3/3-1")
-            usb_bus_id = None
-            
-            # Method 1: Try to get from sysfs (Linux)
-            if device_path.startswith('/dev/'):
-                dev_name = device_path.replace('/dev/', '')
-                # Try to find USB device path
-                sysfs_paths = [
-                    f"/sys/class/tty/{dev_name}/device/../../../../uevent",
-                    f"/sys/class/tty/{dev_name}/device/../../../uevent",
-                ]
-                for sysfs_path in sysfs_paths:
-                    if os.path.exists(sysfs_path):
-                        try:
-                            with open(sysfs_path, 'r') as f:
-                                for line in f:
-                                    if line.startswith('DEVPATH='):
-                                        # Extract USB bus path like "usb3/3-1"
-                                        devpath = line.split('=')[1].strip()
-                                        # Format: /devices/pci0000:00/0000:00:14.0/usb3/3-1/...
-                                        parts = devpath.split('/')
-                                        for i, part in enumerate(parts):
-                                            if part.startswith('usb') and i + 1 < len(parts):
-                                                usb_bus_id = f"{part}/{parts[i+1]}"
-                                                break
-                                        if usb_bus_id:
-                                            break
-                        except:
-                            pass
-                        if usb_bus_id:
-                            break
-            
-            # Method 2: Try pyserial's location attribute
-            if not usb_bus_id and hasattr(port, 'location') and port.location:
-                # Location might be in format like "1-1.4" or similar
-                # Try to convert to "usb3/3-1" format
-                location = str(port.location)
-                if location:
-                    # Simple heuristic: if it looks like a USB path, use it
-                    if '/' in location or '-' in location:
-                        usb_bus_id = f"usb{location}"
-            
-            # Add USB bus identifier to display
-            if usb_bus_id:
-                display_parts.append(usb_bus_id)
-            
-            # Build final display name
-            if display_parts:
-                # Format: "Teensy 4.1 usb3/3-1" or "Teensy 4.1 usb3/3-1 - /dev/ttyS4"
-                if len(display_parts) > 1:
-                    display_name = f"{' '.join(display_parts)}"
-                else:
-                    display_name = f"{display_parts[0]} - {device_path}"
-            else:
-                display_name = device_path
-            
-            devices.append(device_path)
-            device_info[device_path] = display_name
-        
-        # Also check common paths that might not be in list_ports
-        for pattern in ['/dev/ttyACM*', '/dev/ttyUSB*', '/dev/ttyS*']:
-            for device_path in glob.glob(pattern):
-                if device_path not in devices:
-                    devices.append(device_path)
-                    device_info[device_path] = device_path
-        
-        # Store device info for display
+        """Find available serial devices; Teensy / USB ACM ranked first."""
+        devices, device_info = enumerate_serial_devices()
         self.device_info = device_info
-        
-        # Prefer ACM/USB over ttyS, and prefer Teensy devices
-        teensy_devices = [d for d in devices if 'Teensy' in device_info.get(d, '')]
-        preferred = [d for d in devices if 'ACM' in d or 'USB' in d or 'ttyS' in d]
-        if teensy_devices:
-            return teensy_devices + [d for d in preferred if d not in teensy_devices] + [d for d in devices if d not in preferred and d not in teensy_devices]
-        elif preferred:
-            return preferred + [d for d in devices if d not in preferred]
         return devices
     
     def connect(self, device):
         """Connect to serial device"""
         self._debug_log(f"Attempting to connect to {device}")
         try:
-            # Check if port is already in use
-            try:
-                self._debug_log(f"Testing port availability: {device}")
-                test_ser = serial.Serial(device, DEFAULT_BAUD, timeout=0.1)
-                test_ser.close()
-                self._debug_log("Port test successful - port is available")
-            except SerialException as e:
-                self._debug_log(f"Port test failed: {e}", "ERROR")
-                if "Permission denied" in str(e) or "Access denied" in str(e):
-                    raise Exception(f"Port {device} is locked by another program.\n\n"
-                                  "Close other programs using this port (Arduino IDE, minicom, etc.)")
-                raise
-            
             self._debug_log(f"Opening serial connection: {device} @ {DEFAULT_BAUD} baud")
-            self.ser = serial.Serial(device, DEFAULT_BAUD, timeout=0.1)
+            # Avoid DTR/RTS toggle on open — that resets Teensy and causes multi-second
+            # "No Data" while setup() re-runs (IMU init, etc.).
+            self.ser = serial.Serial()
+            self.ser.port = device
+            self.ser.baudrate = DEFAULT_BAUD
+            self.ser.timeout = 0.1
+            self.ser.dsrdtr = False
+            self.ser.rtscts = False
+            try:
+                self.ser.exclusive = True
+            except Exception:
+                pass
+            try:
+                self.ser.setDTR(False)
+                self.ser.setRTS(False)
+            except Exception:
+                pass
+            self.ser.open()
+            try:
+                self.ser.setDTR(False)
+                self.ser.setRTS(False)
+            except Exception:
+                pass
             self._debug_log(f"Serial port opened successfully. Port: {self.ser.port}, Baud: {self.ser.baudrate}")
+
+            # Discard any stale TX backlog the OS buffered before we attached.
+            time.sleep(0.05)
+            try:
+                self.ser.reset_input_buffer()
+                self.ser.reset_output_buffer()
+            except Exception:
+                pass
             
             self.connected = True
             self.running = True
             self.start_time = time.time()
+            self.last_data_time = 0
             self._debug_log("Connection state set: connected=True, running=True")
             
             # Open log file if logging is enabled
@@ -292,11 +221,7 @@ class SerialReader:
             self.thread.start()
             self._debug_log("Read thread started successfully")
             
-            # Request parameter sync from firmware after connection
-            # Small delay to let read thread start and serial stabilize
-            time.sleep(0.3)
-            self.request_sync()
-            
+            # Handshake is done by GUI.toggle_connection (! then @). Do not sync here.
             return True
         except SerialException as e:
             self._debug_log(f"SerialException during connect: {e}", "ERROR")
@@ -484,6 +409,7 @@ class SerialReader:
             't': 'Toggle Fine Adjust', 'T': 'Toggle Fine Adjust',
             'x': 'Show All Tuning Values', 'X': 'Show All Tuning Values',
             '@': 'Sync GUI with firmware parameters',
+            '!': 'Force data stream ON',
             ' ': 'Toggle Data Stream',
             'l': 'Start Logging', 'L': 'Start Logging',
             's': 'Stop Logging', 'S': 'Stop Logging',
@@ -493,134 +419,131 @@ class SerialReader:
         return cmd_names.get(cmd, f"Unknown command: '{cmd}'")
     
     def _read_loop(self):
-        """Main serial reading loop (runs in separate thread)"""
+        """Main serial reading loop (runs in separate thread).
+
+        The reader thread only parses and updates shared state. It never calls
+        Tk, so rendering cannot throttle USB ingestion.
+        """
         self._debug_log("Read loop started")
         buffer = ""
-        error_count = 0
-        max_errors = 10  # Disconnect after too many consecutive errors
-        loop_count = 0
+        hard_errors = 0
+        max_hard_errors = 20
         last_data_time = time.time()
-        
+        last_flush_time = time.time()
+        last_health_log = 0.0
+        bytes_read_total = 0
+
         while self.running:
-            loop_count += 1
             try:
-                # Check if serial port is still valid
-                if not self.ser:
-                    self._debug_log("Serial object is None, exiting read loop", "ERROR")
+                if not self.ser or not self.ser.is_open:
+                    self._debug_log("Serial port gone, exiting read loop", "ERROR")
                     if self.running:
                         self.connected = False
                     break
-                
-                if not self.ser.is_open:
-                    self._debug_log("Serial port is not open, exiting read loop", "ERROR")
-                    if self.running:
-                        self.connected = False
-                    break
-                
-                # Check if data is available (non-blocking)
+
                 try:
-                    bytes_waiting = self.ser.in_waiting
-                except Exception as e:
-                    self._debug_log(f"Error checking in_waiting: {e}", "ERROR")
-                    error_count += 1
-                    if error_count >= max_errors:
-                        self._debug_log(f"Too many errors checking in_waiting ({error_count}), disconnecting", "ERROR")
-                        if self.running:
-                            self.connected = False
-                        break
-                    time.sleep(0.5)
-                    continue
-                
-                if bytes_waiting > 0:
-                    try:
-                        bytes_to_read = bytes_waiting
-                        self._debug_log(f"Reading {bytes_to_read} bytes from serial port")
-                        raw_data = self.ser.read(bytes_to_read)
-                        data = raw_data.decode('utf-8', errors='ignore')
-                        buffer += data
-                        error_count = 0  # Reset error count on successful read
-                        last_data_time = time.time()
-                        
-                        if loop_count % 100 == 0:  # Log every 100th successful read
-                            self._debug_log(f"Read loop healthy: {len(data)} chars, buffer={len(buffer)} chars")
-                        
-                        # Write raw data to log file if enabled
-                        if self.log_file and self.log_enabled:
-                            try:
-                                # Write with timestamp
-                                timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]  # Include milliseconds
-                                
-                                # Highlight motor command data for easier analysis
-                                if 'Curr:' in data:
-                                    # This is motor current data - make it more visible
-                                    self.log_file.write(f"[{timestamp}] *** MOTOR CMD: {data}")
-                                else:
-                                    self.log_file.write(f"[{timestamp}] {data}")
-                                self.log_file.flush()  # Flush immediately to prevent data loss
-                            except Exception as e:
-                                print(f"Log write error: {e}")
-                        
-                        # Process complete lines
-                        while '\n' in buffer:
-                            line, buffer = buffer.split('\n', 1)
-                            self._process_line(line.strip())
-                    except SerialException as e:
-                        # Serial port error - device disconnected or locked
-                        error_count += 1
-                        self._debug_log(f"SerialException #{error_count}: {e}", "ERROR")
-                        if error_count >= max_errors:
-                            self._debug_log(f"Too many serial errors ({error_count}), disconnecting...", "ERROR")
-                            if self.running:
-                                self.connected = False
-                                # Notify GUI if available
-                                if hasattr(self, 'gui'):
-                                    self.gui.root.after(0, self._notify_disconnect)
-                            break
-                        if self.running and error_count % 5 == 0:  # Log every 5th error
-                            self._debug_log(f"Serial error ({error_count}/{max_errors}): {e}", "WARNING")
-                        time.sleep(0.5)  # Longer delay after serial errors
-                    except OSError as e:
-                        # I/O error - device disconnected
-                        error_count += 1
-                        self._debug_log(f"OSError #{error_count}: {e}", "ERROR")
-                        if error_count >= max_errors:
-                            self._debug_log(f"Device disconnected ({error_count} errors), disconnecting...", "ERROR")
-                            if self.running:
-                                self.connected = False
-                                # Notify GUI if available
-                                if hasattr(self, 'gui'):
-                                    self.gui.root.after(0, self._notify_disconnect)
-                            break
-                        if self.running and error_count % 5 == 0:
-                            self._debug_log(f"I/O error ({error_count}/{max_errors}): {e}", "WARNING")
-                        time.sleep(0.5)
-                else:
-                    # No data available, small delay
-                    # Check if we've been waiting too long (might indicate connection issue)
-                    time_since_data = time.time() - last_data_time
-                    if time_since_data > 5.0 and loop_count % 500 == 0:  # Log every 500 loops if no data for 5s
-                        self._debug_log(f"No data received for {time_since_data:.1f} seconds", "WARNING")
-                    time.sleep(0.01)
-                    
-            except Exception as e:
-                error_count += 1
-                self._debug_log(f"Unexpected exception #{error_count}: {type(e).__name__}: {e}", "ERROR")
-                import traceback
-                self._debug_log(f"Traceback: {traceback.format_exc()}", "ERROR")
-                if error_count >= max_errors:
-                    self._debug_log(f"Too many unexpected errors ({error_count}), disconnecting", "ERROR")
-                    if self.running:
+                    waiting = self.ser.in_waiting
+                except (SerialException, OSError) as e:
+                    hard_errors += 1
+                    self._debug_log(f"in_waiting error #{hard_errors}: {e}", "ERROR")
+                    if hard_errors >= max_hard_errors:
                         self.connected = False
-                        # Notify GUI if available
-                        if hasattr(self, 'gui'):
-                            self.gui.root.after(0, self._notify_disconnect)
+                        break
+                    time.sleep(0.05)
+                    continue
+
+                if waiting <= 0:
+                    now = time.time()
+                    if now - last_data_time > 5.0 and now - last_health_log > 5.0:
+                        self._debug_log(
+                            f"No data received for {now - last_data_time:.1f} seconds",
+                            "WARNING",
+                        )
+                        last_health_log = now
+                    time.sleep(0.005)
+                    continue
+
+                try:
+                    raw_data = self.ser.read(waiting)
+                except SerialException as e:
+                    hard_errors += 1
+                    self._debug_log(f"SerialException #{hard_errors}: {e}", "ERROR")
+                    if hard_errors >= max_hard_errors:
+                        self.connected = False
+                        break
+                    time.sleep(0.05)
+                    continue
+                except OSError as e:
+                    hard_errors += 1
+                    self._debug_log(f"OSError #{hard_errors}: {e}", "ERROR")
+                    if hard_errors >= max_hard_errors:
+                        self.connected = False
+                        break
+                    time.sleep(0.05)
+                    continue
+
+                if not raw_data:
+                    now = time.time()
+                    if now - last_data_time > 5.0 and now - last_health_log > 5.0:
+                        self._debug_log(
+                            f"No data received for {now - last_data_time:.1f} seconds",
+                            "WARNING",
+                        )
+                        last_health_log = now
+                    continue
+
+                hard_errors = 0
+                last_data_time = time.time()
+                bytes_read_total += len(raw_data)
+                buffer += raw_data.decode('utf-8', errors='ignore')
+
+                now = time.time()
+                if now - last_health_log > 2.0:
+                    self._debug_log(
+                        f"Read healthy: +{len(raw_data)}B total={bytes_read_total}B "
+                        f"buf={len(buffer)}B"
+                    )
+                    last_health_log = now
+
+                while '\n' in buffer:
+                    line, buffer = buffer.split('\n', 1)
+                    line = line.strip()
+                    if not line:
+                        continue
+                    if self.log_file and self.log_enabled:
+                        try:
+                            timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+                            self.log_file.write(f"[{timestamp}] {line}\n")
+                        except Exception as e:
+                            print(f"Log write error: {e}")
+                    self._process_line(line)
+
+                # Flush robot log occasionally (not per-line) so we don't stall drain.
+                if self.log_file and self.log_enabled and (time.time() - last_flush_time) >= 0.25:
+                    try:
+                        self.log_file.flush()
+                    except Exception:
+                        pass
+                    last_flush_time = time.time()
+
+            except Exception as e:
+                hard_errors += 1
+                self._debug_log(
+                    f"Unexpected exception #{hard_errors}: {type(e).__name__}: {e}",
+                    "ERROR",
+                )
+                if hard_errors >= max_hard_errors:
+                    self.connected = False
                     break
-                if self.running and error_count % 5 == 0:
-                    self._debug_log(f"Error ({error_count}/{max_errors}): {e}", "WARNING")
-                time.sleep(0.5)  # Delay after errors to prevent spam
-        
+                time.sleep(0.05)
+
+        if self.log_file:
+            try:
+                self.log_file.flush()
+            except Exception:
+                pass
         self._debug_log("Read loop exited")
-    
+
     def _process_line(self, line):
         """Process a line of serial data"""
         # Initialize dictionaries for updates (do this first!)
@@ -634,40 +557,57 @@ class SerialReader:
         if line.startswith('SYNC:'):
             self._parse_sync_data(line)
             return  # SYNC line is fully processed, no need for further parsing
+
+        # Per-second effective gains (firmware GAINS: line)
+        if line.startswith('GAINS:'):
+            self._parse_gains_data(line)
+            return
         
         # Do regex parsing OUTSIDE the lock to minimize lock time
         # Parse IMU data - support multiple formats:
-        # Phase 1 Cascaded: R:roll,P:pitch,Y:yaw,Err:rollError,YawErr:yawError,Vel:velocity,VelSet:velocitySetpoint,VelPID:velocityPID,RollOut:rollPID,YawOut:yawPID,Left:leftMotor,Right:rightMotor,Setpt:setpoint,Mode:mode,Yaw:yawCtrl,Log:logging
-        # Old cascaded: R:0.00,P:0.00,Y:0.00,Pos:0.00,VelSet:0.00,VelAct:0.00,Curr:0.00,Bal:OK,Log:OFF
-        # New single-loop: R:0.00,P:0.00,Y:0.00,Err:0.00,Curr:0.00,Setpt:0.00,Mode:PID,Log:OFF
+        # Current cascaded (4-8+): R:...,Y:...,AI:...,Err:...,Vel:...,RawVel:...,...,Log:...,GyroRate:...
+        # Older cascaded: R:...,Y:...,Err:... (no AI) / without RawVel / Pos+VelAct
+        # Single-loop: R:...,Err:...,Curr:...,Setpt:...
         
-        # Try Phase 1 cascaded format first (with velocity data)
-        # New format includes RawVel: R:...,Vel:filtered,RawVel:raw,VelSet:...,VelPID:...
-        match = re.search(r'R:([-\d.]+),P:([-\d.]+),Y:([-\d.]+),Err:([-\d.]+),YawErr:([-\d.]+),Vel:([-\d.]+),RawVel:([-\d.]+),VelSet:([-\d.]+),VelPID:([-\d.]+),RollOut:([-\d.]+),YawOut:([-\d.]+),Left:([-\d.]+),Right:([-\d.]+),Setpt:([-\d.]+),Mode:(\w+),Yaw:(\w+),Log:(\w+)', line)
+        # Current firmware stream: optional AI after Y, RawVel present, optional GyroRate at end.
+        # Groups: 1R 2P 3Y 4AI? 5Err 6YawErr 7Vel 8RawVel 9VelSet 10VelPID
+        #         11RollOut 12YawOut 13Left 14Right 15Setpt 16Mode 17Yaw 18Log 19GyroRate?
+        match = re.search(
+            r'R:([-\d.]+),P:([-\d.]+),Y:([-\d.]+)'
+            r'(?:,AI:([-\d.]+))?'
+            r',Err:([-\d.]+),YawErr:([-\d.]+),'
+            r'Vel:([-\d.]+),RawVel:([-\d.]+),VelSet:([-\d.]+),VelPID:([-\d.]+),'
+            r'RollOut:([-\d.]+),YawOut:([-\d.]+),'
+            r'Left:([-\d.]+),Right:([-\d.]+),'
+            r'Setpt:([-\d.]+),Mode:(\w+),Yaw:(\w+),Log:(\w+)'
+            r'(?:,GyroRate:([-\d.]+))?',
+            line
+        )
         if match:
-            # New cascaded format (with RawVel)
             imu_update = {
                 'roll': float(match.group(1)),
                 'pitch': float(match.group(2)),
                 'yaw': float(match.group(3)),
+                'angle_input': float(match.group(4)) if match.group(4) is not None else float(match.group(1)),
                 'position': 0.0,
-                'velocity_setpoint': float(match.group(8)),
-                'velocity_actual': float(match.group(6)),
-                'velocity_raw': float(match.group(7)),
-                'current': float(match.group(10)),
-                'roll_pid_output': float(match.group(10)),
-                'yaw_pid_output': float(match.group(11)),
-                'left_motor_current': float(match.group(12)),
-                'right_motor_current': float(match.group(13)),
+                'velocity_setpoint': float(match.group(9)),
+                'velocity_actual': float(match.group(7)),
+                'velocity_raw': float(match.group(8)),
+                'current': float(match.group(11)),
+                'roll_pid_output': float(match.group(11)),
+                'yaw_pid_output': float(match.group(12)),
+                'left_motor_current': float(match.group(13)),
+                'right_motor_current': float(match.group(14)),
+                'gyro_rate': float(match.group(19)) if match.group(19) is not None else 0.0,
                 'balance_status': 'OK',
-                'logging': match.group(17),
-                'control_mode': match.group(15)
+                'logging': match.group(18),
+                'control_mode': match.group(16)
             }
-            mode_str = match.group(15)
-            tuning_updates['angle_setpoint'] = float(match.group(14))
-            tuning_updates['velocity_setpoint'] = float(match.group(8))
-            tuning_updates['velocity_pid_output'] = float(match.group(9))
-            tuning_updates['yaw_control_enabled'] = (match.group(16) == "ON")
+            mode_str = match.group(16)
+            tuning_updates['angle_setpoint'] = float(match.group(15))
+            tuning_updates['velocity_setpoint'] = float(match.group(9))
+            tuning_updates['velocity_pid_output'] = float(match.group(10))
+            tuning_updates['yaw_control_enabled'] = (match.group(17) == "ON")
         else:
             # Old cascaded format (no RawVel)
             match = re.search(r'R:([-\d.]+),P:([-\d.]+),Y:([-\d.]+),Err:([-\d.]+),YawErr:([-\d.]+),Vel:([-\d.]+),VelSet:([-\d.]+),VelPID:([-\d.]+),RollOut:([-\d.]+),YawOut:([-\d.]+),Left:([-\d.]+),Right:([-\d.]+),Setpt:([-\d.]+),Mode:(\w+),Yaw:(\w+),Log:(\w+)', line)
@@ -760,6 +700,47 @@ class SerialReader:
                             tuning_updates['angle_setpoint'] = setpoint_from_stream
                             if match.group(7) is not None:
                                 tuning_updates['drive_offset'] = float(match.group(7))
+
+        # Field-based fallback: recover if full-line regex failed but key fields exist
+        if imu_update is None and 'R:' in line and 'RollOut:' in line:
+            def _f(key):
+                m = re.search(rf'{key}:([-\d.]+)', line)
+                return float(m.group(1)) if m else None
+            def _s(key):
+                m = re.search(rf'{key}:(\w+)', line)
+                return m.group(1) if m else None
+            roll = _f('R')
+            roll_out = _f('RollOut')
+            if roll is not None and roll_out is not None:
+                imu_update = {
+                    'roll': roll,
+                    'pitch': _f('P') or 0.0,
+                    'yaw': _f('Y') or 0.0,
+                    'angle_input': _f('AI') if _f('AI') is not None else roll,
+                    'position': 0.0,
+                    'velocity_setpoint': _f('VelSet') or 0.0,
+                    'velocity_actual': _f('Vel') or 0.0,
+                    'velocity_raw': _f('RawVel') or 0.0,
+                    'current': roll_out,
+                    'roll_pid_output': roll_out,
+                    'yaw_pid_output': _f('YawOut') or 0.0,
+                    'left_motor_current': _f('Left') or 0.0,
+                    'right_motor_current': _f('Right') or 0.0,
+                    'gyro_rate': _f('GyroRate') or 0.0,
+                    'balance_status': 'OK',
+                    'logging': _s('Log') or 'OFF',
+                    'control_mode': _s('Mode') or 'PID',
+                }
+                mode_str = imu_update['control_mode']
+                if _f('Setpt') is not None:
+                    tuning_updates['angle_setpoint'] = _f('Setpt')
+                if _f('VelSet') is not None:
+                    tuning_updates['velocity_setpoint'] = _f('VelSet')
+                if _f('VelPID') is not None:
+                    tuning_updates['velocity_pid_output'] = _f('VelPID')
+                yaw_ctrl = _s('Yaw')
+                if yaw_ctrl in ('ON', 'OFF'):
+                    tuning_updates['yaw_control_enabled'] = (yaw_ctrl == 'ON')
         
         # Now update data structures with minimal lock time
         if imu_update:
@@ -773,18 +754,11 @@ class SerialReader:
                 self.plot_data['pitch'].append(imu_update['pitch'])
                 self.plot_data['current'].append(imu_update['current'])
             
-            # Update GUI mode label OUTSIDE the lock (GUI operations are thread-safe)
-            if mode_str and hasattr(self, 'gui') and hasattr(self.gui, 'mode_label'):
-                try:
-                    self.gui.root.after(0, lambda m=mode_str: self.gui.mode_label.config(text=m))
-                except:
-                    pass
-            
         # Parse data streaming status messages (no lock needed)
-        if 'Data streaming RESUMED' in line or '✅ Data streaming RESUMED' in line:
+        if 'Data streaming RESUMED' in line or 'Data streaming FORCED ON' in line:
             print("INFO: Data streaming is now ON")
         elif 'Data streaming PAUSED' in line or '⏸️  Data streaming PAUSED' in line:
-            print("WARNING: Data streaming is PAUSED. Click 'Toggle Stream' button to resume.")
+            print("WARNING: Data streaming is PAUSED. Click 'Toggle Stream' or reconnect (sends '!').")
         
         # Parse all tuning values and stats OUTSIDE the lock
         # (tuning_updates and comm_updates already initialized at start of function)
@@ -947,71 +921,89 @@ class SerialReader:
                     self.tuning_values.update(tuning_updates)
                 if comm_updates:
                     self.comm_stats.update(comm_updates)
-            # Force immediate GUI refresh when toggle status is updated so labels stay in sync
-            toggle_keys = ('use_vel_loop', 'yaw_control_enabled', 'motor_output_enabled', 'fine_adjust')
-            if any(k in tuning_updates for k in toggle_keys) and getattr(self, 'gui', None):
-                try:
-                    self.gui.root.after(0, self.gui.update_display)
-                except Exception:
-                    pass
     
+    def _parse_key_value_line(self, line, prefix, key_map, bool_keys=()):
+        """Parse PREFIX:key=value,... into tuning_values using key_map."""
+        if not line.startswith(prefix):
+            return {}
+        data_str = line[len(prefix):].strip()
+        updates = {}
+        for pair in data_str.split(','):
+            if '=' not in pair:
+                continue
+            key, value = pair.split('=', 1)
+            key = key.strip()
+            value = value.strip()
+            gui_key = key_map.get(key)
+            if not gui_key:
+                continue
+            try:
+                if gui_key in bool_keys:
+                    updates[gui_key] = (value == '1')
+                else:
+                    updates[gui_key] = float(value)
+            except ValueError:
+                self._debug_log(f"Could not parse {prefix} value: {key}={value}", "WARNING")
+        return updates
+
+    def _parse_gains_data(self, line):
+        """Parse GAINS: line into displayed angle/motor/velocity-loop state.
+
+        Example:
+          GAINS:Kp=1.50,Ki=0.00,Kd=0.060,Setpt=-0.84,MaxI=2.0,Filt=0.25,VelLoop=0,Dither=0.08@40Hz
+        """
+        key_map = {
+            'Kp': 'Kp',
+            'Ki': 'Ki',
+            'Kd': 'Kd',
+            'Setpt': 'angle_setpoint',
+            'MaxI': 'max_current',
+            'Filt': 'angle_filter_alpha',
+            'VelLoop': 'use_vel_loop',
+        }
+        gains_updates = self._parse_key_value_line(
+            line, 'GAINS:', key_map, bool_keys=('use_vel_loop',)
+        )
+        if gains_updates:
+            with self.lock:
+                self.tuning_values.update(gains_updates)
+
     def _parse_sync_data(self, line):
         """Parse SYNC line from firmware and update all tuning values
         Format: SYNC:Kp=1.50,Ki=0.00,Kd=0.03,Kp_vel=1.00,Ki_vel=0.00,Kd_vel=0.00,
                 Kp_yaw=0.00,Ki_yaw=0.00,Kd_yaw=0.00,setpoint=-0.70,maxCurrent=6.50,
-                velSetpoint=0.00,yawEnabled=1,fineAdjust=0
+                minCurrent=0.00,angleFilterAlpha=0.25,velScale=1.00,
+                velSetpoint=0.00,yawEnabled=1,fineAdjust=0,useVelLoop=0
         """
         self._debug_log(f"Parsing SYNC data: {line[:80]}...")
-        
-        # Remove "SYNC:" prefix
-        data_str = line[5:].strip()
-        
-        # Parse key=value pairs
-        sync_updates = {}
-        for pair in data_str.split(','):
-            if '=' in pair:
-                key, value = pair.split('=', 1)
-                key = key.strip()
-                value = value.strip()
-                
-                # Map firmware keys to GUI tuning_values keys
-                key_map = {
-                    'Kp': 'Kp',
-                    'Ki': 'Ki',
-                    'Kd': 'Kd',
-                    'Kp_vel': 'Kp_vel',
-                    'Ki_vel': 'Ki_vel',
-                    'Kd_vel': 'Kd_vel',
-                    'Kp_yaw': 'Kp_yaw',
-                    'Ki_yaw': 'Ki_yaw',
-                    'Kd_yaw': 'Kd_yaw',
-                    'setpoint': 'angle_setpoint',
-                    'maxCurrent': 'max_current',
-                    'angleFilterAlpha': 'angle_filter_alpha',
-                    'velSetpoint': 'velocity_setpoint',
-                    'yawEnabled': 'yaw_control_enabled',
-                    'fineAdjust': 'fine_adjust',
-                    'useVelLoop': 'use_vel_loop',
-                    'leftMotorSign': 'left_motor_sign',
-                    'rightMotorSign': 'right_motor_sign',
-                    'leftVelSign': 'left_vel_sign',
-                    'rightVelSign': 'right_vel_sign'
-                }
-                
-                gui_key = key_map.get(key)
-                if gui_key:
-                    try:
-                        # Handle boolean values
-                        if gui_key in ['yaw_control_enabled', 'fine_adjust']:
-                            sync_updates[gui_key] = (value == '1')
-                        elif gui_key == 'use_vel_loop':
-                            sync_updates[gui_key] = (value == '1')
-                        else:
-                            sync_updates[gui_key] = float(value)
-                    except ValueError:
-                        self._debug_log(f"Could not parse SYNC value: {key}={value}", "WARNING")
-        
-        # Update tuning values with sync data
+        key_map = {
+            'Kp': 'Kp',
+            'Ki': 'Ki',
+            'Kd': 'Kd',
+            'Kp_vel': 'Kp_vel',
+            'Ki_vel': 'Ki_vel',
+            'Kd_vel': 'Kd_vel',
+            'Kp_yaw': 'Kp_yaw',
+            'Ki_yaw': 'Ki_yaw',
+            'Kd_yaw': 'Kd_yaw',
+            'setpoint': 'angle_setpoint',
+            'maxCurrent': 'max_current',
+            'minCurrent': 'min_current',
+            'angleFilterAlpha': 'angle_filter_alpha',
+            'velScale': 'vel_scale',
+            'velSetpoint': 'velocity_setpoint',
+            'yawEnabled': 'yaw_control_enabled',
+            'fineAdjust': 'fine_adjust',
+            'useVelLoop': 'use_vel_loop',
+            'leftMotorSign': 'left_motor_sign',
+            'rightMotorSign': 'right_motor_sign',
+            'leftVelSign': 'left_vel_sign',
+            'rightVelSign': 'right_vel_sign'
+        }
+        sync_updates = self._parse_key_value_line(
+            line, 'SYNC:', key_map,
+            bool_keys=('yaw_control_enabled', 'fine_adjust', 'use_vel_loop')
+        )
         if sync_updates:
             with self.lock:
                 self.tuning_values.update(sync_updates)
@@ -1106,6 +1098,10 @@ class RobotTuningGUI:
         self.base_font_size = base_size
         
         print(f"Display: {screen_w}x{screen_h}, tk_scaling={tk_scale:.2f}, ui_scale={ui_scale:.2f}x, font_base={base_size}pt, window={win_w}x{win_h}")
+
+        # Combobox font= only styles the closed entry; popdown Listbox needs option_add
+        combo_font = f"{{{self.default_font[0]}}} {self.default_font[1]}"
+        self.root.option_add("*TCombobox*Listbox.font", combo_font)
     
         # Set up log directory (in same directory as script)
         script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -1114,6 +1110,7 @@ class RobotTuningGUI:
         self.serial_reader.gui = self  # Allow SerialReader to update GUI elements
         self.log_dir = log_dir
         self.update_job = None
+        self.last_plot_update_time = 0.0
         
         self.setup_ui()
         self.refresh_devices()
@@ -1130,7 +1127,9 @@ class RobotTuningGUI:
         # Device selection (left side)
         ttk.Label(toolbar, text="Device:", font=self.medium_font).pack(side=tk.LEFT, padx=pad)
         self.device_var = tk.StringVar()
-        self.device_combo = ttk.Combobox(toolbar, textvariable=self.device_var, width=35, state="readonly", font=self.default_font)
+        self.device_combo = ttk.Combobox(
+            toolbar, textvariable=self.device_var, width=52, state="readonly", font=self.default_font
+        )
         self.device_combo.pack(side=tk.LEFT, padx=pad)
         self.device_combo.bind('<<ComboboxSelected>>', self._on_device_selected)
         
@@ -1285,6 +1284,17 @@ class RobotTuningGUI:
         self.last_param_values = {}  # Track previous values for change detection
         self.fine_adjust_enabled = tk.BooleanVar(value=False)
         self.fine_adjust_state = False
+
+        # Global step-size mode (firmware `t`) — applies to all ↑/↓ params, not Angle PID only
+        fine_frame = ttk.LabelFrame(parent, text="Adjustment Mode", padding="8")
+        fine_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(fine_frame, text="Fine Adjust:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
+        ttk.Checkbutton(
+            fine_frame,
+            text="Enable (smaller steps for all ↑/↓ params) (t)",
+            variable=self.fine_adjust_enabled,
+            command=self.toggle_fine_adjust
+        ).pack(side=tk.LEFT, padx=3)
         
         # Angle PID Control (Inner Loop)
         pid_frame = ttk.LabelFrame(parent, text="Angle PID Control (Inner Loop)", padding="8")
@@ -1295,16 +1305,6 @@ class RobotTuningGUI:
         # Note: 'd' toggles diagnostic mode, 'j' decreases Kd, 'D' increases Kd
         self.create_param_control(pid_frame, "Kd", 'j', 'D', 'Kd', 0.05)
         self.create_param_control(pid_frame, "Filter Alpha", 'a', 'A', 'angle_filter_alpha', 0.05)
-        
-        fine_frame = ttk.Frame(pid_frame)
-        fine_frame.pack(fill=tk.X, pady=3)
-        ttk.Label(fine_frame, text="Fine Adjust:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
-        ttk.Checkbutton(
-            fine_frame,
-            text="Enable (Kd step 0.002)",
-            variable=self.fine_adjust_enabled,
-            command=self.toggle_fine_adjust
-        ).pack(side=tk.LEFT, padx=3)
         
         # Diagnostic Mode Toggle
         diag_frame = ttk.Frame(pid_frame)
@@ -1446,6 +1446,7 @@ class RobotTuningGUI:
     
     def refresh_devices(self):
         """Refresh list of available devices"""
+        previous_selection = self.device_var.get()
         devices = self.serial_reader.find_devices()
         # Get device info from SerialReader
         self.device_info = getattr(self.serial_reader, 'device_info', {})
@@ -1463,9 +1464,16 @@ class RobotTuningGUI:
         # Store mapping of display name to device path
         self.device_map = {display: device for device, display in zip(devices, display_values)}
         
-        if devices:
+        if not devices:
+            self.device_var.set('')
+            return
+
+        # Keep current selection if still present; otherwise auto-select best-ranked (index 0)
+        if previous_selection in display_values:
+            self.device_var.set(previous_selection)
+        else:
             self.device_combo.current(0)
-            self._on_device_selected()
+        self._on_device_selected()
     
     def _on_device_selected(self, event=None):
         """Handle device selection - update tooltip or status"""
@@ -1508,13 +1516,14 @@ class RobotTuningGUI:
                     self.log_status_label.config(text=f"Logging: ON ({log_file})", foreground="green")
                 else:
                     self.log_status_label.config(text="Logging: OFF", foreground="gray")
-                # Request current tuning values and ensure data streaming is enabled
-                self.serial_reader.send_command('x')
-                # Ensure data streaming is enabled (send space twice to guarantee ON state)
-                time.sleep(0.1)
-                self.serial_reader.send_command(' ')  # Toggle stream
-                time.sleep(0.1)
-                self.serial_reader.send_command(' ')  # Toggle again to ensure ON
+                # Force stream ON (!), then SYNC (@).
+                # Reader thread is already draining; give '!' time to flush TX + ACK
+                # before asking for SYNC (was often lost in the old TX backlog).
+                time.sleep(0.05)
+                self.serial_reader.send_command('!')
+                time.sleep(0.2)
+                self.serial_reader.send_command('@')
+                self.show_status_message("Stream ON + syncing…", duration=2500, color="blue")
     
     def toggle_logging(self):
         """Toggle logging on/off"""
@@ -1566,7 +1575,7 @@ class RobotTuningGUI:
 Angle PID (Balance):
   p/P - Decrease/Increase Kp
   i/I - Decrease/Increase Ki
-  j/D - Decrease/Increase Kd (step 0.002 when Fine Adjust ON; NOTE: 'd' = diagnostic mode)
+  j/D - Decrease/Increase Kd (smaller step when Fine Adjust ON; NOTE: 'd' = diagnostic mode)
   a/A - Decrease/Increase Filter Alpha (0=max smooth, 1=no filter)
 
 Velocity Control (Phase 1 Cascaded):
@@ -1588,7 +1597,7 @@ Motor Settings:
   m/M - Decrease/Increase Max Current
   q/Q - Decrease/Increase Min Current
   z/Z - Decrease/Increase Angle Setpoint
-  t/T - Toggle fine adjust (Kd step 0.002 when ON)
+  t/T - Toggle Fine Adjust (smaller steps for all ↑/↓ params when ON)
 
 Save/Load Settings:
   k/K - Save settings to EEPROM
@@ -1793,9 +1802,16 @@ GUI Features:
             motor_status = "SWAPPED" if data.get('motor_directions_swapped', True) else "ORIGINAL"
             self.motor_dir_label.config(text=motor_status, font=self.medium_font)
         
-        # Update plot
+        # Plot independently at 5 Hz. Labels still consume the newest state at
+        # 20 Hz, but expensive Matplotlib rendering cannot starve serial reads.
         plot_data = data['plot']
-        if plot_data['time'] and len(plot_data['time']) > 0:
+        now = time.monotonic()
+        plot_due = (
+            now - self.last_plot_update_time
+            >= PLOT_UPDATE_INTERVAL_MS / 1000.0
+        )
+        if plot_due and plot_data['time']:
+            self.last_plot_update_time = now
             self.line_roll.set_data(plot_data['time'], plot_data['roll'])
             self.line_pitch.set_data(plot_data['time'], plot_data['pitch'])
             self.line_current.set_data(plot_data['time'], plot_data['current'])
@@ -1812,7 +1828,7 @@ GUI Features:
                     y_max = max(all_data) + 2
                     self.ax.set_ylim(y_min, y_max)
             
-            self.canvas.draw()
+            self.canvas.draw_idle()
     
     def show_status_message(self, message, duration=2000, color="gray"):
         """Show a temporary status message"""
