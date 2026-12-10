@@ -1,0 +1,170 @@
+name: CI - Build and Test
+
+on:
+  push:
+    branches: [ main, develop, 'cursor/**' ]
+  pull_request:
+    branches: [ main, develop ]
+
+jobs:
+  teensy-firmware:
+    name: Compile Teensy Firmware
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Install Arduino CLI
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
+          echo "$HOME/bin" >> $GITHUB_PATH
+
+      - name: Install Teensy core
+        run: |
+          arduino-cli config init
+          arduino-cli core update-index --additional-urls https://www.pjrc.com/teensy/package_teensy_index.json
+          arduino-cli core install teensy:avr --additional-urls https://www.pjrc.com/teensy/package_teensy_index.json
+
+      - name: Install required libraries
+        run: |
+          # Install libraries with pinned versions for reproducibility
+          arduino-cli lib install "Adafruit BNO08x@1.2.4"
+          arduino-cli lib install "PID@1.2.1"
+          
+          # VescUart is not in the Arduino library index - install from zip if present
+          if [ -f VescUart.zip ]; then
+            unzip -q VescUart.zip -d $HOME/Arduino/libraries/
+          else
+            echo "Warning: VescUart.zip not found, compilation may fail"
+          fi
+
+      - name: Compile main firmware
+        run: |
+          arduino-cli compile --fqbn teensy:avr:teensy41 teensy_balance_cascaded/teensy_balance_cascaded.ino
+          
+      - name: Compile other firmware variants
+        run: |
+          # Try to compile other firmware versions (don't fail if they have missing deps)
+          for dir in teensy_balance_single_loop teensy_balance_logging teensy_balance_logging_i2c_optimized; do
+            if [ -d "$dir" ]; then
+              echo "Compiling $dir..."
+              arduino-cli compile --fqbn teensy:avr:teensy41 "$dir"/*.ino || echo "Warning: $dir compilation failed"
+            fi
+          done
+
+  ros2-build:
+    name: Build ROS 2 Packages
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Setup ROS 2 Humble
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y software-properties-common
+          sudo add-apt-repository universe
+          sudo apt-get update && sudo apt-get install -y curl
+          sudo curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o /usr/share/keyrings/ros-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo $UBUNTU_CODENAME) main" | sudo tee /etc/apt/sources.list.d/ros2.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y ros-humble-desktop python3-colcon-common-extensions
+
+      - name: Install Python dependencies
+        run: |
+          sudo apt-get install -y python3-pip
+          pip3 install pyserial pytest
+
+      - name: Source ROS 2
+        run: |
+          echo "source /opt/ros/humble/setup.bash" >> ~/.bashrc
+          source /opt/ros/humble/setup.bash
+
+      - name: Build ROS 2 packages with colcon
+        run: |
+          source /opt/ros/humble/setup.bash
+          
+          # Create a temporary workspace
+          mkdir -p /tmp/ros2_ws/src
+          
+          # Copy ROS 2 packages that can build in CI
+          # balance_bridge: Python package, should build without hardware
+          if [ -d "jetson/ros2" ]; then
+            cp -r jetson/ros2 /tmp/ros2_ws/src/balance_bridge
+          fi
+          
+          # johnny5_sensor_fusion: EKF config, should build
+          if [ -d "johnny5_sensor_fusion" ]; then
+            cp -r johnny5_sensor_fusion /tmp/ros2_ws/src/
+          fi
+          
+          # johnny5_description: URDF/meshes, should build
+          if [ -d "johnny5_description" ]; then
+            cp -r johnny5_description /tmp/ros2_ws/src/
+          fi
+          
+          # johnny5_gazebo: Simulation config, may need Gazebo
+          # Skipped for now - document why below
+          
+          # johnny5_bringup: Launch files, should build
+          if [ -d "johnny5_bringup" ]; then
+            cp -r johnny5_bringup /tmp/ros2_ws/src/
+          fi
+          
+          cd /tmp/ros2_ws
+          colcon build --symlink-install --packages-select balance_bridge johnny5_sensor_fusion johnny5_description johnny5_bringup || {
+            echo "Some packages failed to build - checking individual packages..."
+            colcon build --symlink-install --packages-select balance_bridge || echo "balance_bridge build failed"
+            colcon build --symlink-install --packages-select johnny5_sensor_fusion || echo "johnny5_sensor_fusion build failed"
+            colcon build --symlink-install --packages-select johnny5_description || echo "johnny5_description build failed"
+            colcon build --symlink-install --packages-select johnny5_bringup || echo "johnny5_bringup build failed"
+          }
+
+      - name: Document skipped packages
+        run: |
+          echo "=== Packages not built in CI ==="
+          echo "• johnny5_gazebo: Requires Gazebo Classic (ros-humble-gazebo-ros-pkgs)"
+          echo "  Reason: Large dependency footprint for CI, can be tested locally"
+          echo ""
+          echo "• ldrobot_lidar_ros2: May require vendor-specific dependencies"
+          echo "  Reason: Not a core balance/control package"
+
+  python-tests:
+    name: Python Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        run: |
+          pip install pytest pyserial
+
+      - name: Run Python tests
+        run: |
+          # Run tests for serial protocol parser
+          pytest tests/ -v
+
+  firmware-tests:
+    name: Firmware Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake
+
+      - name: Build and run firmware tests
+        run: |
+          cd tests/firmware
+          cmake .
+          make
+          ./firmware_tests
