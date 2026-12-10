@@ -16,7 +16,7 @@ This document lists all tasks associated with PBI 4.
 | 4-6 | [Comprehensive Testing and Validation](./4-6.md) | Proposed | Test across all scenarios (smooth floor, uneven surfaces, inclines, disturbances) to achieve 99%+ reliability. |
 | 4-7 | [Balance Recovery — EEPROM Reset, Dither, Gain Logging](./4-7.md) | Done | Force source defaults via SETTINGS_MAGIC bump, replace piecewise stiction comp with zero-mean 40 Hz dither, and add per-second effective-gains line to the serial stream. |
 | 4-8 | [PID State Reset on Safety Transitions + PID Logic Validation](./4-8.md) | InProgress | Fix PID re-arm state and ensure stale/lost IMU data immediately gates motor output before controlled recovery. |
-| 4-9 | [Angle Loop — Gyro-Rate D-Term (Low-Lag Damping)](./4-9.md) | Proposed | Add gyro-based derivative for inner angle loop to cut filter lag on aggressive pushes; document axis/sign and avoid double D with `PID_v1`. |
+| 4-9 | [Angle Loop — Gyro-Rate D-Term (Low-Lag Damping)](./4-9.md) | InProgress | Add gyro-based derivative for inner angle loop to cut filter lag on aggressive pushes; document axis/sign and avoid double D with `PID_v1`. |
 | 4-10 | [Traction Surface Retune + Optional Plant ID](./4-10.md) | Proposed | Re-tune on non-cardboard floor; optional step-response logs for current vs wheel acceleration / authority limits. |
 | 4-11 | [Tuning GUI — Performance and Responsiveness](./4-11.md) | InProgress | Fix multi-second GUI lag: coalesce telemetry display updates, throttle plots, and prevent serial read backlog. |
 | 4-12 | [Tuning GUI — Device Selection and Fine Adjust UX](./4-12.md) | Review | Prefer Teensy/ACM over ttyS, fix Combobox popdown font, and move Fine Adjust out of Angle PID to a global control. |
@@ -36,3 +36,5 @@ History:
 - 2026-08-11: **4-12** InProgress → Review (device ranking + Fine Adjust UX implemented; ranking verified on host).
 - 2026-08-11: **4-11** — headless A/B isolated firmware `loop()` stall (not DTR/GUI); IMU drain cap + non-blocking `wasReset()` recover; side effects documented in [4-11.md](./4-11.md) (incl. intentional deviation from [4-2](./4-2.md) settle delays).
 - 2026-08-11: **4-11** Phase C + GUI log `robot_log_20260811_140849.txt` verify ~19.3 Hz; remain InProgress (5-min CoS / Help text). Recovery branch merged to `main`.
+- 2026-08-16: **4-8** — per-read HINT gate + non-blocking IMU report recovery (no `enableIMUReports()` in `loop()`). Field confirm still pending.
+- 2026-08-21: **4-8** — timeout no longer queues `enableReport`; re-enable only on `wasReset()` while HINT is high. **4-9** Proposed → InProgress (operator): gyro-rate D, `PID_v1` Kd forced 0.

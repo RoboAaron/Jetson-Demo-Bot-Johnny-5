@@ -33,6 +33,7 @@
 
 // Global objects
 const int8_t BNO085_RST_PIN = 17;  // Teensy pin 17 → BNO085 RST (active-low). Set to -1 if not wired.
+const int8_t BNO085_INT_PIN = 16;  // H_INTN: active-low, 10kΩ pull-up to 3.3V
 Adafruit_BNO08x bno08x(BNO085_RST_PIN);
 sh2_SensorValue_t sensorValue;
 VescUart vescLeft;
@@ -52,9 +53,13 @@ float pitch = 0.0;
 volatile float yaw = 0.0f;
 volatile float roll = 0.0f;
 volatile bool newImuData = false;
-volatile float gyroPitchRate = 0.0f;  // rad/s, positive = tilting forward
+volatile float gyroPitchRate = 0.0f;  // rad/s, positive = tilting forward (velocity estimator)
+volatile float gyroRollRate = 0.0f;   // rad/s, same sign as increasing roll (angle-loop D)
 volatile float imuVelocity = 0.0f;    // m/s, pitch-rate integrated estimate (Option A)
 unsigned long lastGyroMicros = 0;
+// Gyro X = sensor-frame roll axis (matches quaternion roll). Upside-down mount
+// adds +180° to roll (offset only) and negates pitch/gyro Y; it does not flip gyro X.
+const float GYRO_ROLL_RATE_SIGN = 1.0f;
 
 // VESC communication tracking (for diagnostics)
 unsigned long vescFailCount = 0;
@@ -115,13 +120,13 @@ double pidMotorCurrent = 0.0;
 // Angle PID defaults tuned to match the filtered single-loop controller.
 double Kp = 1.5;    // Field default after PID latch fix (232745); tune on your floor
 double Ki = 0.0;    // Integral gain (start 0, add small later if needed)
-double Kd = 0.06;   // Field default with Filt=0.25; raise for more damping if pushes still ring
+double Kd = 0.06;   // Gyro-rate D (A per deg/s). PID_v1 Kd is always 0 (4-9).
 
 // Angle input low-pass filter for derivative-noise suppression.
 // Alpha = 0.3 gives roughly a 24 Hz cutoff at the 500 Hz angle PID rate.
 float angleFilterAlpha = 0.25f;  // Field default: less lag than 0.15 during pushes (232745)
 
-PID balancePID(&pidAngleInput, &pidMotorCurrent, &pidAngleSetpoint, Kp, Ki, Kd, DIRECT);
+PID balancePID(&pidAngleInput, &pidMotorCurrent, &pidAngleSetpoint, Kp, Ki, 0.0, DIRECT);
 
 // YAW CONTROL: Prevents unwanted rotation (from single-loop)
 double yawSetpoint = 0.0;    // Target yaw angle (degrees) - initialized when balancing starts
@@ -149,7 +154,8 @@ const float GEAR_RATIO = 1.0;        // Gear ratio (from VESC XML: gear_ratio=1,
 const float RPM_TO_MPS = (WHEEL_DIAMETER * PI) / 60.0;
 
 // Motor control parameters
-float maxCurrent = 2.0f;  // Field default for low-traction / cardboard (232745); raise on grippy floor
+// Boot conservative; raise with GUI 'M' / fine 'M' toward the proven hold authority (~2.0 A).
+float maxCurrent = 0.5f;
 float minCurrent = 0.0;  // DEPRECATED: Use stiction compensation instead (kept for EEPROM compatibility)
 
 // Stiction (static friction) compensation
@@ -214,7 +220,8 @@ struct SavedSettings {
   bool yawControlEnabled;
   float angleFilterAlpha;
 };
-const uint32_t SETTINGS_MAGIC = 0xC45C4DF0;  // Bump forces proven defaults: Kp=1.5,Kd=0.06,base=-0.84,Filt=0.25,maxI=2.0 + 4-8 rearm/dither/GAINS line
+// Bump invalidates EEPROM so flash loads source defaults (not a prior MaxI=2.0 save).
+const uint32_t SETTINGS_MAGIC = 0xC45C4DF1;  // Kp=1.5,Kd=0.06,base=-0.84,Filt=0.25,maxI=0.5 (safe ramp)
 
 bool loadSettings();
 void saveSettings();
@@ -250,16 +257,18 @@ const float RIGHT_VELOCITY_SIGN = -1.0;       // Must match RIGHT_MOTOR_DIRECTIO
 const float VELOCITY_SIGN_DISAGREE_THRESHOLD = 0.05;  // m/s threshold to detect sign mismatch
 
 // I2C Configuration
-const uint32_t I2C_CLOCK_SPEED = 400000;  // 400kHz Fast Mode — required for 400Hz rotation vector bandwidth
+const uint32_t I2C_CLOCK_SPEED = 400000;  // 400kHz Fast Mode
 const uint8_t BNO085_PRIMARY_ADDRESS = 0x4B;
 const uint8_t BNO085_ALTERNATE_ADDRESS = 0x4A;
-const uint32_t IMU_UPDATE_RATE_HZ = 400;  // 400Hz rotation vector
-const uint32_t IMU_REPORT_INTERVAL_US = 2500;  // 2500 µs = 400Hz
-const uint32_t GYRO_REPORT_INTERVAL_US = 10000; // 10000 µs = 100Hz (gyro not used in control loop yet)
+const uint32_t IMU_UPDATE_RATE_HZ = 200;  // 200Hz rotation vector
+const uint32_t IMU_REPORT_INTERVAL_US = 5000;  // 5000 µs = 200Hz
+const uint32_t GYRO_REPORT_INTERVAL_US = 10000; // 10000 µs = 100Hz (angle-loop D + velocity estimator)
 // Cap SH2 drain so a FIFO backlog cannot stall loop() for seconds (4-11 Phase B:
 // skip=0/room=6144 but Ms deltas ~0.5–13 s and loopUs max ~13 s → main-loop block).
 const int IMU_MAX_EVENTS_PER_LOOP = 12;
 const unsigned long IMU_MAX_DRAIN_US = 2000;  // 2 ms soft budget per loop()
+// Split enableReport across loop() passes. Never call both RV+gyro enables in one pass.
+const unsigned long IMU_RECOVER_STEP_MS = 20;
 
 // PID Update Rates
 const uint32_t PID_SAMPLE_TIME_MS = 2;  // 2ms = 500Hz (angle loop - fast)
@@ -291,6 +300,17 @@ static unsigned long telemetryMaxLoopUs = 0;
 static unsigned long telemetryMaxImuDrainUs = 0;
 static unsigned long telemetryMaxImuDrainEvents = 0;
 static unsigned long lastTelemetryDiagMs = 0;
+static unsigned long hintHighCount = 0;  // Times we skipped because INT was HIGH
+static unsigned long hintLowCount = 0;   // Times INT was LOW and we entered drain
+static unsigned long maxLoopUs = 0;
+
+// Non-blocking SH2 report re-enable (loop() must not call enableIMUReports()).
+static const uint8_t IMU_RECOVER_IDLE = 0;
+static const uint8_t IMU_RECOVER_ENABLE_RV = 1;
+static const uint8_t IMU_RECOVER_ENABLE_GYRO = 2;
+static uint8_t imuRecoverStep = IMU_RECOVER_IDLE;
+static unsigned long imuRecoverStepMs = 0;
+static unsigned long lastLoopUs = 0;
 
 // Data arrays for analysis
 struct LogData {
@@ -356,6 +376,12 @@ static inline void rearmBalancePID() {
   balancePID.SetMode(AUTOMATIC);
 }
 
+// 4-9: angle Kd is applied as gyro-rate D in the ISR. PID_v1 must keep Kd=0
+// or filtered-AI dInput double-counts and rails MaxI on 2 ms angle steps.
+static inline void applyBalanceTunings() {
+  balancePID.SetTunings(Kp, Ki, 0.0);
+}
+
 static inline void rearmVelocityPID() {
   angleSetpointFromVel = 0.0;
   lastAngleSetpointFromVel = 0.0f;
@@ -398,6 +424,12 @@ void runAngleControlISR() {
     pidAngleInput = angleInput;
     pidAngleSetpoint = angleSetpoint;
     balancePID.Compute();
+    {
+      float rollRateDegS = gyroRollRate * GYRO_ROLL_RATE_SIGN * (180.0f / PI);
+      pidMotorCurrent -= Kd * (double)rollRateDegS;
+      if (pidMotorCurrent > (double)maxCurrent) pidMotorCurrent = (double)maxCurrent;
+      if (pidMotorCurrent < -(double)maxCurrent) pidMotorCurrent = -(double)maxCurrent;
+    }
     motorCurrent = (float)pidMotorCurrent;
     outputCurrent = motorCurrent;
   }
@@ -457,11 +489,49 @@ bool enableIMUReports() {
   return ok;
 }
 
-// SH2_RESET clears active report subscriptions. Re-send sensor config after any wasReset()
-// without begin_I2C (SHTP session must stay open). No delay() here — blocking recover in
-// loop() was a multi-second telemetry / motor-dispatch stall hazard (4-11).
-bool recoverIMUReportsAfterSh2Reset() {
-  return enableIMUReports();
+static inline bool bnoHintAsserted() {
+  return digitalRead(BNO085_INT_PIN) == LOW;
+}
+
+static void printImuRecoverStatus(const char* what, bool ok) {
+  if (streamData && Serial.availableForWrite() < 64) return;
+  Serial.printf("   IMU recover %s: %s\n", what, ok ? "ok" : "fail");
+}
+
+// SH2_RESET clears subscriptions. Queue a split re-enable; never call
+// enableIMUReports() from loop() (that pair of I2C writes stalled ~100 ms
+// and coincided with BNO resets in robot_log_20260816_162244.txt).
+static void requestImuReportRecover(bool restart) {
+  if (!restart && imuRecoverStep != IMU_RECOVER_IDLE) return;
+  imuRecoverStep = IMU_RECOVER_ENABLE_RV;
+  imuRecoverStepMs = 0;
+}
+
+static void serviceImuReportRecover() {
+  if (imuRecoverStep == IMU_RECOVER_IDLE) return;
+
+  const unsigned long now = millis();
+  if (imuRecoverStepMs != 0 && (now - imuRecoverStepMs) < IMU_RECOVER_STEP_MS) {
+    return;
+  }
+
+  // Never I2C-write while H_INTN is low (cargo pending). Timeout recovery
+  // used to force enableReport here and clock-stretch ~100 ms on a sick bus.
+  if (bnoHintAsserted()) return;
+
+  imuRecoverStepMs = now;
+  if (imuRecoverStep == IMU_RECOVER_ENABLE_RV) {
+    bool ok = bno08x.enableReport(SH2_ROTATION_VECTOR, IMU_REPORT_INTERVAL_US);
+    printImuRecoverStatus("RV", ok);
+    if (ok) imuRecoverStep = IMU_RECOVER_ENABLE_GYRO;
+    return;
+  }
+
+  if (imuRecoverStep == IMU_RECOVER_ENABLE_GYRO) {
+    bool ok = bno08x.enableReport(SH2_GYROSCOPE_CALIBRATED, GYRO_REPORT_INTERVAL_US);
+    printImuRecoverStatus("gyro", ok);
+    if (ok) imuRecoverStep = IMU_RECOVER_IDLE;
+  }
 }
 
 bool initializeIMUAtAddress(uint8_t address) {
@@ -495,6 +565,9 @@ void setup() {
   pinMode(BNO085_RST_PIN, OUTPUT);
   digitalWrite(BNO085_RST_PIN, LOW);  // Oscillator cannot start while RST is LOW
 
+  // H_INTN: external 10kΩ pull-up to 3.3V. Do not use INPUT_PULLUP.
+  pinMode(BNO085_INT_PIN, INPUT);
+
   // Pull up unused pin near I2C lines to reduce floating wire antenna effect
   pinMode(15, INPUT_PULLUP);
 
@@ -524,6 +597,7 @@ void setup() {
   Wire.setClock(I2C_CLOCK_SPEED);
   Serial.printf("   ✓ I2C initialized at %d kHz\n", I2C_CLOCK_SPEED / 1000);
   Serial.printf("   ✓ BNO085 RST pin: %d (held LOW since power-on)\n", BNO085_RST_PIN);
+  Serial.printf("   ✓ BNO085 INT pin: %d (H_INTN active-low, external 10kΩ pull-up)\n", BNO085_INT_PIN);
   Serial.println();
 
   // Initialize VESCs (while BNO085 is still held in reset)
@@ -606,6 +680,7 @@ void setup() {
   Serial.println("🎛️  Initializing PID controllers...");
   balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
   balancePID.SetSampleTime(PID_SAMPLE_TIME_MS);  // 500Hz update rate
+  applyBalanceTunings();
   rearmBalancePID();  // Clean initial Initialize() (see 4-8 state-reset helpers)
 
   // === CHANGED === Velocity PID: start in MANUAL when velocity loop disabled (useVelocityLoop false).
@@ -626,7 +701,7 @@ void setup() {
 
   Serial.printf("   ✅ Angle PID: %d Hz update rate\n", 1000 / PID_SAMPLE_TIME_MS);
   Serial.printf("   ✅ Velocity PID: %d Hz update rate\n", 1000 / VELOCITY_PID_SAMPLE_TIME_MS);
-  Serial.printf("   ✅ Angle Gains: Kp=%.2f, Ki=%.2f, Kd=%.3f\n", Kp, Ki, Kd);
+  Serial.printf("   ✅ Angle Gains: Kp=%.2f, Ki=%.2f, Kd=%.3f (gyro-rate D)\n", Kp, Ki, Kd);
   Serial.printf("   ✅ Velocity Gains: Kp=%.2f, Ki=%.2f, Kd=%.2f\n", Kp_vel, Ki_vel, Kd_vel);
   Serial.printf("   ✅ Max Current: %.1fA\n", maxCurrent);
   anglePIDTimer.begin(runAngleControlISR, 2000);  // 500 Hz hardware timer ISR
@@ -639,7 +714,7 @@ void setup() {
   Serial.println();
   Serial.println("📊 CONTROL ARCHITECTURE:");
   Serial.println("   • Cascaded PID: Velocity → Angle → Motor Current");
-  Serial.println("   • IMU: 400Hz @ 400kHz I2C");
+  Serial.printf("   • IMU: %dHz RV @ 400kHz I2C (HINT-gated)\n", IMU_UPDATE_RATE_HZ);
   Serial.println("   • Angle PID: 500Hz (inner loop)");
   Serial.println("   • Velocity PID: 20Hz (outer loop)");
   Serial.println();
@@ -706,40 +781,18 @@ void loop() {
   // Get IMU data with failure tracking
   bool imuDataReceived = false;
   if (imuWorking) {
-    if (bno08x.wasReset()) {
-      // A sensor reset invalidates the angle immediately. Disarm before the
-      // blocking report-recovery sequence so stale PID current cannot persist.
-      imuDataFresh = false;
-      imuTimeoutActive = true;
-      safetyCutoffActive = true;
-      motorOutputEnabled = false;
-      motorArmStartTime = 0;
-      motorCommandPending = true;
-      if (ignoreNextImuReset) {
-        Serial.println("\nℹ️  BNO085 startup reset acknowledged — re-enabling reports...");
-        ignoreNextImuReset = false;
-      } else {
-        Serial.println("\n⚠️  BNO085 SPONTANEOUS RESET DETECTED — re-enabling reports...");
-      }
-      if (recoverIMUReportsAfterSh2Reset()) {
-        Serial.println("   ✅ Reports re-enabled after reset");
-      } else {
-        Serial.println("   ❌ Failed to re-enable reports after reset");
-        imuWorking = false;
-      }
-      firstImuDataReceived = false;
-      firstImuDataTime = 0;
-      imuVelocity = 0.0f;
-      lastGyroMicros = 0;
-    }
-
-    {
+    // Per-read HINT gate: Adafruit getSensorEvent() always does an I2C header
+    // read. The last false-return in a while(getSensorEvent()) empty-polls and
+    // can clock-stretch on i.MX RT1062. Never call it unless H_INTN is LOW.
+    if (bnoHintAsserted()) {
+      hintLowCount++;
       const unsigned long drainStartUs = micros();
       int drainEvents = 0;
       while (drainEvents < IMU_MAX_EVENTS_PER_LOOP &&
-             (micros() - drainStartUs) < IMU_MAX_DRAIN_US &&
-             bno08x.getSensorEvent(&sensorValue)) {
+             (micros() - drainStartUs) < IMU_MAX_DRAIN_US) {
+        if (!bnoHintAsserted()) break;
         drainEvents++;
+        if (!bno08x.getSensorEvent(&sensorValue)) continue;
         if (sensorValue.sensorId == SH2_ROTATION_VECTOR) {
           imuDataReceived = true;
           imuReadCount++;
@@ -794,8 +847,9 @@ void loop() {
           newImuData = true;
         } else if (sensorValue.sensorId == SH2_GYROSCOPE_CALIBRATED) {
           // Gyro Y axis = pitch rate. Sign: positive = tilting forward.
-          // IMU is mounted upside down, so negate to match roll orientation correction.
+          // IMU is mounted upside down, so negate to match pitch orientation correction.
           gyroPitchRate = -sensorValue.un.gyroscope.y;
+          gyroRollRate = sensorValue.un.gyroscope.x;
 
           unsigned long nowGyroMicros = micros();
           if (lastGyroMicros > 0) {
@@ -815,6 +869,8 @@ void loop() {
       if ((unsigned long)drainEvents > telemetryMaxImuDrainEvents) {
         telemetryMaxImuDrainEvents = (unsigned long)drainEvents;
       }
+    } else {
+      hintHighCount++;
     }
 
     if (!imuDataReceived) {
@@ -836,6 +892,8 @@ void loop() {
           motorOutputEnabled = false;
           motorArmStartTime = 0;
           motorCommandPending = true;
+          // Timeout: fail-closed and keep HINT-gated polling. Do not
+          // enableReport — that write stalled ~100 ms on a sick bus.
         }
 
         static unsigned long lastIMUWarning = 0;
@@ -851,19 +909,36 @@ void loop() {
           Serial.println("   Possible causes: Loose wiring, I2C speed too high, weak pull-ups");
           printTuningValues();
           lastIMUWarning = millis();
-
-          static unsigned long lastRecoveryAttempt = 0;
-          if (millis() - lastRecoveryAttempt > 5000) {
-            // Re-request reports on the existing SHTP transport. Wire teardown
-            // here previously stranded the BNO085 after a transient dropout.
-            Serial.println("   Re-requesting IMU reports...");
-            enableIMUReports();
-            lastRecoveryAttempt = millis();
-          }
         }
       }
     }
-    
+
+    // wasReset() is a flag from the last sh2_service(), not an I2C call.
+    // Handle it after drain so this pass's reset cargo is visible, then
+    // re-enable reports one sensor per loop() (no blocking enableIMUReports).
+    if (bno08x.wasReset()) {
+      imuDataFresh = false;
+      imuTimeoutActive = true;
+      safetyCutoffActive = true;
+      motorOutputEnabled = false;
+      motorArmStartTime = 0;
+      motorCommandPending = true;
+      firstImuDataReceived = false;
+      firstImuDataTime = 0;
+      imuVelocity = 0.0f;
+      gyroRollRate = 0.0f;
+      lastGyroMicros = 0;
+      if (ignoreNextImuReset) {
+        Serial.println("\nℹ️  BNO085 startup reset acknowledged — queuing report re-enable...");
+        ignoreNextImuReset = false;
+      } else {
+        Serial.println("\n⚠️  BNO085 SPONTANEOUS RESET DETECTED — queuing report re-enable...");
+      }
+      requestImuReportRecover(true);
+    }
+
+    serviceImuReportRecover();
+ 
     // Print I2C statistics every 5 seconds — never while live-streaming.
     // These ungated prints compete with R: frames, fill CDC TX, and delay settle.
     if (!streamData && (millis() - lastIMUStats > 5000)) {
@@ -883,7 +958,12 @@ void loop() {
       }
       Serial.printf("📊 IMU Loop Metric: no-new-event loops=%lu (hit=%.1f%%, diagnostic only)\n",
                     imuFailCount, loopHitRate);
-      
+      Serial.printf("📊 HINT: low=%lu (entered) high=%lu (skipped) ratio=%.1f%%\n",
+                    hintLowCount, hintHighCount,
+                    (hintLowCount + hintHighCount > 0) ?
+                      100.0f * hintLowCount / (hintLowCount + hintHighCount) : 0.0f);
+      maxLoopUs = 0;
+
       if (BYPASS_VESC_FEEDBACK_WHEN_VEL_OFF && !velocityLoopActive) {
         Serial.println("📊 VESC Stats: Feedback bypassed (velocity loop OFF)");
       } else {
@@ -1201,11 +1281,11 @@ void loop() {
         float yawError = yaw - yawSetpoint;
         const char* modeStr = (controlMode == MODE_DIAGNOSTIC) ? "DIAG" : "PID";
         // Seq/ms distinguish "firmware never generated" vs "host delivered late".
-        Serial.printf("R:%.2f,P:%.2f,Y:%.2f,AI:%.2f,Err:%.2f,YawErr:%.2f,Vel:%.3f,RawVel:%.3f,VelSet:%.3f,VelPID:%.3f,RollOut:%.2f,YawOut:%.2f,Left:%.2f,Right:%.2f,Setpt:%.2f,Mode:%s,Yaw:%s,Log:%s,GyroRate:%.4f,Seq:%lu,Ms:%lu\n",
+        Serial.printf("R:%.2f,P:%.2f,Y:%.2f,AI:%.2f,Err:%.2f,YawErr:%.2f,Vel:%.3f,RawVel:%.3f,VelSet:%.3f,VelPID:%.3f,RollOut:%.2f,YawOut:%.2f,Left:%.2f,Right:%.2f,Setpt:%.2f,Mode:%s,Yaw:%s,Log:%s,GyroRate:%.4f,Seq:%lu,Ms:%lu,LoopUs:%lu,MaxLoopUs:%lu\n",
                      roll, pitch, yaw, angleInput, angleError, yawError, filteredVelocity, avgVelocity, velocitySetpoint, angleSetpointFromVel,
                      motorCurrent, yawOutput, leftMotorCurrent, rightMotorCurrent, angleSetpoint,
-                     modeStr, yawControlEnabled ? "ON" : "OFF", loggingEnabled ? "ON" : "OFF", gyroPitchRate,
-                     telemetrySeq, millis());
+                     modeStr, yawControlEnabled ? "ON" : "OFF", loggingEnabled ? "ON" : "OFF", gyroRollRate,
+                     telemetrySeq, millis(), lastLoopUs, maxLoopUs);
 
         // After a long TX starvation streak, emit one compact recovery line.
         if (recoveredStreak >= 10 && Serial.availableForWrite() >= 120) {
@@ -1218,7 +1298,7 @@ void loop() {
         static unsigned long lastGainsPrint = 0;
         if (millis() - lastGainsPrint >= 1000 && Serial.availableForWrite() >= 100) {
           lastGainsPrint = millis();
-          Serial.printf("GAINS:Kp=%.2f,Ki=%.2f,Kd=%.3f,Setpt:%.2f,MaxI=%.1f,Filt=%.2f,VelLoop=%d,Dither=%.2f@%.0fHz\n",
+          Serial.printf("GAINS:Kp=%.2f,Ki=%.2f,Kd=%.3f,Dsrc=gyro,Setpt:%.2f,MaxI=%.1f,Filt=%.2f,VelLoop=%d,Dither=%.2f@%.0fHz\n",
                         Kp, Ki, Kd, baseSetpoint, maxCurrent, angleFilterAlpha,
                         useVelocityLoop ? 1 : 0, DITHER_AMPLITUDE, DITHER_FREQ_HZ);
         }
@@ -1248,12 +1328,13 @@ void loop() {
                     telemetryMaxZeroRoomStreak, room, telemetryMaxLoopUs,
                     telemetryMaxImuDrainUs, telemetryMaxImuDrainEvents);
     }
+    maxLoopUs = 0;
   }
 
-  const unsigned long loopUs = micros() - loopStartUs;
-  if (loopUs > telemetryMaxLoopUs) {
-    telemetryMaxLoopUs = loopUs;
-  }
+  unsigned long thisLoopUs = micros() - loopStartUs;
+  if (thisLoopUs > maxLoopUs) maxLoopUs = thisLoopUs;
+  if (thisLoopUs > telemetryMaxLoopUs) telemetryMaxLoopUs = thisLoopUs;
+  lastLoopUs = thisLoopUs;
 
   // Heartbeat LED
   static unsigned long lastHeartbeat = 0;
@@ -1439,39 +1520,39 @@ void handleCommand(char cmd) {
     // ANGLE PID TUNING
     case 'p':
       Kp -= (fineAdjust ? KP_STEP_FINE : KP_STEP_COARSE); if (Kp < 0) Kp = 0;
-      balancePID.SetTunings(Kp, Ki, Kd);
+      applyBalanceTunings();
       Serial.printf("Angle Kp = %.2f (decreased)\n", Kp);
       break;
       
     case 'P':
       Kp += (fineAdjust ? KP_STEP_FINE : KP_STEP_COARSE);
-      balancePID.SetTunings(Kp, Ki, Kd);
+      applyBalanceTunings();
       Serial.printf("Angle Kp = %.2f (increased)\n", Kp);
       break;
     
     case 'i':
       Ki -= (fineAdjust ? KI_STEP_FINE : KI_STEP_COARSE); if (Ki < 0) Ki = 0;
-      balancePID.SetTunings(Kp, Ki, Kd);
+      applyBalanceTunings();
       Serial.printf("Angle Ki = %.2f (decreased)\n", Ki);
       break;
       
     case 'I':
       Ki += (fineAdjust ? KI_STEP_FINE : KI_STEP_COARSE);
-      balancePID.SetTunings(Kp, Ki, Kd);
+      applyBalanceTunings();
       Serial.printf("Angle Ki = %.2f (increased)\n", Ki);
       break;
     
     case 'j':
     case 'J':
       Kd -= (fineAdjust ? KD_STEP_FINE : KD_STEP_COARSE); if (Kd < 0) Kd = 0;
-      balancePID.SetTunings(Kp, Ki, Kd);
-      Serial.printf("Angle Kd = %.3f (decreased)\n", Kd);
+      applyBalanceTunings();
+      Serial.printf("Angle Kd = %.3f (decreased, gyro-rate D)\n", Kd);
       break;
       
     case 'D':
       Kd += (fineAdjust ? KD_STEP_FINE : KD_STEP_COARSE);
-      balancePID.SetTunings(Kp, Ki, Kd);
-      Serial.printf("Angle Kd = %.3f (increased)\n", Kd);
+      applyBalanceTunings();
+      Serial.printf("Angle Kd = %.3f (increased, gyro-rate D)\n", Kd);
       break;
 
     case 'a':
@@ -1539,7 +1620,7 @@ void handleCommand(char cmd) {
     case 'g':
     case 'G':
       if (loadSettings()) {
-        balancePID.SetTunings(Kp, Ki, Kd);
+        applyBalanceTunings();
         balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
         velocityPID.SetTunings(Kp_vel, Ki_vel, Kd_vel);
         yawPID.SetTunings(Kp_yaw, Ki_yaw, Kd_yaw);
@@ -1629,6 +1710,11 @@ void handleCommand(char cmd) {
       Serial.printf("  Control Mode: %s  Yaw Control: %s\n", 
                     (controlMode == MODE_DIAGNOSTIC) ? "DIAGNOSTIC" : "PID",
                     yawControlEnabled ? "ENABLED" : "DISABLED");
+      Serial.printf("  INT pin %d: %s  HINT low=%lu high=%lu  loopUs=%lu  maxLoopUs=%lu  RV=%lu Hz\n",
+                    BNO085_INT_PIN,
+                    digitalRead(BNO085_INT_PIN) == LOW ? "LOW (ready)" : "HIGH (idle)",
+                    hintLowCount, hintHighCount, lastLoopUs, maxLoopUs,
+                    (unsigned long)IMU_UPDATE_RATE_HZ);
       Serial.println("════════════════════════════════════════════════════\n");
       break;
       
@@ -1690,7 +1776,7 @@ void printTuningValues() {
   Serial.printf("  Velocity Deadband: ±%.3f m/s (IMU signal)  Filter alpha: %.2f  VEL_SCALE: %.2f\n",
                 VELOCITY_DEADBAND, VELOCITY_FILTER_ALPHA, velScale);
   Serial.println("ANGLE PID CONTROL (Inner Loop - Balance):");
-  Serial.printf("  Angle Kp: %.2f  Angle Ki: %.2f  Angle Kd: %.3f\n", Kp, Ki, Kd);
+  Serial.printf("  Angle Kp: %.2f  Angle Ki: %.2f  Angle Kd: %.3f (gyro-rate D, A per deg/s)\n", Kp, Ki, Kd);
   Serial.printf("  Angle Filter Alpha: %.2f (~%.0f Hz cutoff)\n", angleFilterAlpha, -logf(1.0f - angleFilterAlpha) / (2.0f * PI * (PID_SAMPLE_TIME_MS / 1000.0f)));
   Serial.printf("  Base Angle Setpoint: %.2f°\n", baseSetpoint);
   Serial.printf("  Active Setpoint: %.2f° (base + velocity offset)\n", angleSetpoint);
@@ -1858,7 +1944,7 @@ bool loadSettings() {
   }
   
   velocityPID.SetTunings(Kp_vel, Ki_vel, Kd_vel);
-  balancePID.SetTunings(Kp, Ki, Kd);
+  applyBalanceTunings();
   yawPID.SetTunings(Kp_yaw, Ki_yaw, Kd_yaw);
   if (!useVelocityLoop || FORCE_SINGLE_LOOP_MODE) {
     angleSetpointFromVel = 0.0;
