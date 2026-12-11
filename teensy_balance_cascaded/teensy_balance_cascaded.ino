@@ -46,7 +46,7 @@ bool imuWorking = false;
 bool ignoreNextImuReset = false;
 bool firstImuDataReceived = false;
 unsigned long firstImuDataTime = 0;
-const unsigned long IMU_SETTLE_MS = 500;
+// IMU_SETTLE_MS now defined in balance_state_logic.h
 const unsigned long IMU_DATA_TIMEOUT_MS = 100;
 volatile bool imuDataFresh = false;
 bool imuTimeoutActive = false;
@@ -176,8 +176,7 @@ const bool BYPASS_VESC_FEEDBACK_WHEN_VEL_OFF = true;
 bool fineAdjust = false;
 // Dry-run mode: keep computing/logging commanded currents but suppress motor commands.
 bool motorOutputEnabled = false;
-const float MOTOR_ARM_MAX_ERROR_DEG = 1.0f;
-const unsigned long MOTOR_ARM_RAMP_MS = 750;
+// MOTOR_ARM_MAX_ERROR_DEG and MOTOR_ARM_RAMP_MS now defined in balance_state_logic.h
 unsigned long motorArmStartTime = 0;
 const float KP_STEP_COARSE = 0.5;
 const float KP_STEP_FINE = 0.1;
@@ -222,7 +221,7 @@ struct SavedSettings {
   float angleFilterAlpha;
 };
 // Bump invalidates EEPROM so flash loads source defaults (not a prior MaxI=2.0 save).
-const uint32_t SETTINGS_MAGIC = 0xC45C4DF1;  // Kp=1.5,Kd=0.06,base=-0.84,Filt=0.25,maxI=0.5 (safe ramp)
+// SETTINGS_MAGIC now defined in balance_state_logic.h: 0xC45C4DF1 (Kp=1.5,Kd=0.06,base=-0.84,Filt=0.25,maxI=0.5 safe ramp)
 
 bool loadSettings();
 void saveSettings();
@@ -1251,8 +1250,8 @@ void loop() {
     if (allowMotorOutput) {
       // Use shared motor ramp scale logic
       BalanceState rampState = {
-        .motor_arm_start_time = motorArmStartTime,
-        .current_time = millis()
+        .current_time = millis(),
+        .motor_arm_start_time = motorArmStartTime
       };
       float armScale = get_motor_arm_ramp_scale(&rampState);
       sendMotorCurrents(pendingLeftCurrent * armScale,
