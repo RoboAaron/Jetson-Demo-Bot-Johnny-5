@@ -117,7 +117,7 @@ Coverage:
 - PID freeze/rearm logic (the `rearmBalancePID()` state-reset fix from 4-8)
 - Motor arming conditions and ramp scaling
 
-The testable logic is extracted into `tests/firmware/balance_logic.h` without changing robot behavior.
+**How it works:** The testable logic lives in `teensy_balance_cascaded/balance_state_logic.h`. The firmware includes it directly, and the tests use it via a symlink (`tests/firmware/balance_logic.h`). This guarantees tests always verify the actual code that runs on the robot, with zero risk of drift.
 
 #### Firmware Compilation
 

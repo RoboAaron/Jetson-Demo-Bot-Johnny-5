@@ -2,10 +2,12 @@
  * test_balance_logic.c
  * 
  * Unit tests for balance controller state machine logic.
- * Tests the extracted logic in balance_logic.h without hardware dependencies.
+ * Tests the shared logic from teensy_balance_cascaded/balance_state_logic.h
+ * without hardware dependencies. This ensures tests always verify the actual
+ * code that runs on the robot.
  */
 
-#include "balance_logic.h"
+#include "balance_logic.h"  // Symlink to ../../teensy_balance_cascaded/balance_state_logic.h
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

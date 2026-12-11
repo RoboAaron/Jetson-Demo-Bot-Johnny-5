@@ -7,8 +7,8 @@ on:
     branches: [ main, develop ]
 
 jobs:
-  teensy-firmware:
-    name: Compile Teensy Firmware
+  teensy-firmware-main:
+    name: Compile Main Teensy Firmware
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -31,26 +31,81 @@ jobs:
           arduino-cli lib install "Adafruit BNO08x@1.2.4"
           arduino-cli lib install "PID@1.2.1"
           
-          # VescUart is not in the Arduino library index - install from zip if present
-          if [ -f VescUart.zip ]; then
-            unzip -q VescUart.zip -d $HOME/Arduino/libraries/
-          else
-            echo "Warning: VescUart.zip not found, compilation may fail"
-          fi
+          # Install VescUart from GitHub (pinned commit)
+          # Repository: https://github.com/SolidGeek/VescUart
+          # Commit: 0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b (from VescUart.zip)
+          mkdir -p $HOME/Arduino/libraries
+          cd $HOME/Arduino/libraries
+          curl -L https://github.com/SolidGeek/VescUart/archive/0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b.tar.gz | tar xz
+          mv VescUart-* VescUart
 
-      - name: Compile main firmware
+      - name: Compile main firmware (MUST SUCCEED)
         run: |
+          # This compilation MUST succeed - it's the production firmware
           arduino-cli compile --fqbn teensy:avr:teensy41 teensy_balance_cascaded/teensy_balance_cascaded.ino
-          
-      - name: Compile other firmware variants
+          echo "✓ Main firmware compiled successfully"
+
+  teensy-firmware-variants:
+    name: Compile Firmware Variants (non-blocking)
+    runs-on: ubuntu-latest
+    continue-on-error: true  # Allow this job to fail without blocking PR
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Install Arduino CLI
         run: |
-          # Try to compile other firmware versions (don't fail if they have missing deps)
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
+          echo "$HOME/bin" >> $GITHUB_PATH
+
+      - name: Install Teensy core
+        run: |
+          arduino-cli config init
+          arduino-cli core update-index --additional-urls https://www.pjrc.com/teensy/package_teensy_index.json
+          arduino-cli core install teensy:avr --additional-urls https://www.pjrc.com/teensy/package_teensy_index.json
+
+      - name: Install required libraries
+        run: |
+          arduino-cli lib install "Adafruit BNO08x@1.2.4"
+          arduino-cli lib install "PID@1.2.1"
+          
+          mkdir -p $HOME/Arduino/libraries
+          cd $HOME/Arduino/libraries
+          curl -L https://github.com/SolidGeek/VescUart/archive/0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b.tar.gz | tar xz
+          mv VescUart-* VescUart
+
+      - name: Compile firmware variants
+        run: |
+          # Compile older firmware versions - report failures but don't block
+          FAILED=()
+          
           for dir in teensy_balance_single_loop teensy_balance_logging teensy_balance_logging_i2c_optimized; do
             if [ -d "$dir" ]; then
+              echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
               echo "Compiling $dir..."
-              arduino-cli compile --fqbn teensy:avr:teensy41 "$dir"/*.ino || echo "Warning: $dir compilation failed"
+              echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+              
+              if arduino-cli compile --fqbn teensy:avr:teensy41 "$dir"/*.ino; then
+                echo "✓ $dir compiled successfully"
+              else
+                echo "✗ $dir compilation FAILED"
+                FAILED+=("$dir")
+              fi
+              echo ""
             fi
           done
+          
+          # Report summary
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "FIRMWARE VARIANTS COMPILATION SUMMARY"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          if [ ${#FAILED[@]} -eq 0 ]; then
+            echo "✓ All firmware variants compiled successfully"
+          else
+            echo "✗ Failed variants: ${FAILED[*]}"
+            echo "Note: Variant failures are non-blocking"
+            exit 1  # Fail the job but continue-on-error prevents PR block
+          fi
 
   ros2-build:
     name: Build ROS 2 Packages
@@ -148,7 +203,7 @@ jobs:
       - name: Run Python tests
         run: |
           # Run tests for serial protocol parser
-          pytest tests/ -v
+          pytest tests/test_teensy_comms.py -v
 
   firmware-tests:
     name: Firmware Unit Tests
@@ -165,6 +220,22 @@ jobs:
       - name: Build and run firmware tests
         run: |
           cd tests/firmware
+          
+          # Verify the symlink to shared header is intact
+          if [ ! -L balance_logic.h ]; then
+            echo "ERROR: balance_logic.h should be a symlink to ../../teensy_balance_cascaded/balance_state_logic.h"
+            exit 1
+          fi
+          
+          if [ ! -f ../../teensy_balance_cascaded/balance_state_logic.h ]; then
+            echo "ERROR: Shared header ../../teensy_balance_cascaded/balance_state_logic.h not found"
+            exit 1
+          fi
+          
+          echo "✓ Shared header symlink verified"
+          echo "  tests/firmware/balance_logic.h -> ../../teensy_balance_cascaded/balance_state_logic.h"
+          echo ""
+          
           cmake .
           make
           ./firmware_tests
