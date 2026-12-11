@@ -39,9 +39,9 @@ jobs:
           # Use pio ci to compile .ino directly without directory restructuring
           pio ci \
             --board teensy41 \
-            --project-option="lib_deps=adafruit/Adafruit BNO08x@1.2.4, br3ttb/PID@1.2.1, https://github.com/SolidGeek/VescUart.git#0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b" \
-            teensy_balance_cascaded/teensy_balance_cascaded.ino \
-            teensy_balance_cascaded/balance_state_logic.h
+            --lib teensy_balance_cascaded/balance_state_logic.h \
+            --project-option="lib_deps=adafruit/Adafruit BNO08x, br3ttb/PID, https://github.com/SolidGeek/VescUart.git#0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b" \
+            teensy_balance_cascaded/teensy_balance_cascaded.ino
           
           echo ""
           echo "✓ Main firmware compiled successfully"
