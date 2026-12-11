@@ -122,6 +122,17 @@ class JetsonBridge:
     def halt(self) -> bool:
         """Immediately send zero velocity and steering."""
         return self.set_velocity(0.0, 0.0)
+    
+    def send_kill(self) -> bool:
+        """Send #KILL command to Teensy (remote kill failsafe, PBI-3)."""
+        if self._comms.ser and self._comms.ser.is_open:
+            try:
+                self._comms.ser.write(b'#KILL\n')
+                self._comms.ser.flush()
+                return True
+            except Exception:
+                return False
+        return False
 
     # ------------------------------------------------------------------
     # State read-back

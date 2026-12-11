@@ -51,6 +51,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import Twist, TransformStamped
 from nav_msgs.msg import Odometry
 from std_msgs.msg import String, Float32
+from sensor_msgs.msg import Joy
 from tf2_ros import TransformBroadcaster
 
 # Import JetsonBridge.
@@ -94,6 +95,10 @@ class BalanceBridgeNode(Node):
         self._cmd_sub = self.create_subscription(
             Twist, '/cmd_vel', self._cmd_vel_cb, 10
         )
+        self._joy_sub = self.create_subscription(
+            Joy, '/joy', self._joy_cb, 10
+        )
+        self._last_kill_button = 0  # Track Circle button state (PBI-3)
 
         # ── Publications ──────────────────────────────────────────────────
         self._state_pub = self.create_publisher(String,   '/robot_state', 10)
@@ -132,6 +137,21 @@ class BalanceBridgeNode(Node):
             self.get_logger().warn(
                 "set_velocity failed — Teensy not connected?", throttle_duration_sec=5.0
             )
+    
+    # ── /joy callback (remote kill, PBI-3) ────────────────────────────────
+    
+    def _joy_cb(self, msg: Joy):
+        """Monitor PS3 Circle button for remote kill."""
+        if len(msg.buttons) < 2:
+            return
+        circle_button = msg.buttons[1]  # Circle = buttons[1] per esp32_joy_node
+        # Trigger on button press (rising edge: 0 → 1)
+        if circle_button == 1 and self._last_kill_button == 0:
+            self.get_logger().warn("⚠️  PS3 Circle pressed — sending #KILL to Teensy")
+            ok = self._bridge.send_kill()
+            if not ok:
+                self.get_logger().error("Failed to send #KILL — Teensy not connected?")
+        self._last_kill_button = circle_button
 
     # ── State publication ─────────────────────────────────────────────────
 
