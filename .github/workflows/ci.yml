@@ -85,16 +85,16 @@ jobs:
               
               # Create minimal platformio.ini if it doesn't exist
               if [ ! -f "$dir/platformio.ini" ]; then
-                cat > "$dir/platformio.ini" << 'EOF'
-[env:teensy41]
-platform = teensy
-board = teensy41
-framework = arduino
-lib_deps =
-    adafruit/Adafruit BNO08x @ 1.2.4
-    br3ttb/PID @ 1.2.1
-    https://github.com/SolidGeek/VescUart.git#0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b
-EOF
+                cat > "$dir/platformio.ini" <<-'PLATFORMIO_INI'
+          [env:teensy41]
+          platform = teensy
+          board = teensy41
+          framework = arduino
+          lib_deps =
+              adafruit/Adafruit BNO08x @ 1.2.4
+              br3ttb/PID @ 1.2.1
+              https://github.com/SolidGeek/VescUart.git#0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b
+          PLATFORMIO_INI
               fi
               
               cd "$dir"
