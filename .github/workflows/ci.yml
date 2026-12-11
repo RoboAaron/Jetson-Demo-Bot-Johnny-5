@@ -1,0 +1,255 @@
+name: CI - Build and Test
+
+on:
+  push:
+    branches: [ main, develop, 'cursor/**' ]
+  pull_request:
+    branches: [ main, develop ]
+
+jobs:
+  teensy-firmware-main:
+    name: Compile Main Teensy Firmware
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: ${{ runner.os }}-pio-${{ hashFiles('**/platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Install PlatformIO
+        run: |
+          python -m pip install --upgrade pip
+          pip install platformio
+
+      - name: Compile main firmware with PlatformIO (MUST SUCCEED)
+        run: |
+          # Use pio ci to compile .ino directly without directory restructuring
+          pio ci \
+            --board teensy41 \
+            --lib teensy_balance_cascaded/balance_state_logic.h \
+            --project-option="lib_deps=adafruit/Adafruit BNO08x, br3ttb/PID, https://github.com/SolidGeek/VescUart.git#0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b" \
+            teensy_balance_cascaded/teensy_balance_cascaded.ino
+          
+          echo ""
+          echo "✓ Main firmware compiled successfully"
+          echo "  Firmware uses shared balance_state_logic.h (tests verify same code)"
+
+  teensy-firmware-variants:
+    name: Compile Firmware Variants (non-blocking)
+    runs-on: ubuntu-latest
+    continue-on-error: true  # Allow this job to fail without blocking PR
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: ${{ runner.os }}-pio-variants-${{ hashFiles('**/platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Install PlatformIO
+        run: |
+          python -m pip install --upgrade pip
+          pip install platformio
+
+      - name: Compile firmware variants
+        run: |
+          # Compile older firmware versions - report failures but don't block
+          FAILED=()
+          
+          for dir in teensy_balance_single_loop teensy_balance_logging teensy_balance_logging_i2c_optimized; do
+            if [ -d "$dir" ]; then
+              echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+              echo "Compiling $dir..."
+              echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+              
+              # Find the .ino file and any .h files in the directory
+              INO_FILE=$(find "$dir" -maxdepth 1 -name "*.ino" | head -1)
+              H_FILES=$(find "$dir" -maxdepth 1 -name "*.h")
+              
+              if [ -n "$INO_FILE" ]; then
+                # Use pio ci to compile without directory restructuring
+                if pio ci \
+                  --board teensy41 \
+                  --project-option="lib_deps=adafruit/Adafruit BNO08x, br3ttb/PID, https://github.com/SolidGeek/VescUart.git#0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b" \
+                  $INO_FILE $H_FILES; then
+                  echo "✓ $dir compiled successfully"
+                else
+                  echo "✗ $dir compilation FAILED"
+                  FAILED+=("$dir")
+                fi
+              else
+                echo "✗ No .ino file found in $dir"
+                FAILED+=("$dir")
+              fi
+              echo ""
+            fi
+          done
+          
+          # Report summary
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "FIRMWARE VARIANTS COMPILATION SUMMARY"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          if [ ${#FAILED[@]} -eq 0 ]; then
+            echo "✓ All firmware variants compiled successfully"
+          else
+            echo "✗ Failed variants: ${FAILED[*]}"
+            echo "Note: Variant failures are non-blocking"
+            exit 1  # Fail the job but continue-on-error prevents PR block
+          fi
+
+  ros2-build:
+    name: Build ROS 2 Packages
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Setup ROS 2 Humble
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y software-properties-common
+          sudo add-apt-repository universe
+          sudo apt-get update && sudo apt-get install -y curl
+          sudo curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o /usr/share/keyrings/ros-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo $UBUNTU_CODENAME) main" | sudo tee /etc/apt/sources.list.d/ros2.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y ros-humble-desktop python3-colcon-common-extensions
+
+      - name: Install Python dependencies
+        run: |
+          sudo apt-get install -y python3-pip
+          pip3 install pyserial pytest
+
+      - name: Source ROS 2
+        run: |
+          echo "source /opt/ros/humble/setup.bash" >> ~/.bashrc
+          source /opt/ros/humble/setup.bash
+
+      - name: Build ROS 2 packages with colcon
+        run: |
+          source /opt/ros/humble/setup.bash
+          
+          # Create a temporary workspace
+          mkdir -p /tmp/ros2_ws/src
+          
+          # Copy ROS 2 packages that can build in CI
+          if [ -d "jetson/ros2" ]; then
+            cp -r jetson/ros2 /tmp/ros2_ws/src/balance_bridge
+          fi
+          
+          if [ -d "johnny5_sensor_fusion" ]; then
+            cp -r johnny5_sensor_fusion /tmp/ros2_ws/src/
+          fi
+          
+          if [ -d "johnny5_description" ]; then
+            cp -r johnny5_description /tmp/ros2_ws/src/
+          fi
+          
+          if [ -d "johnny5_bringup" ]; then
+            cp -r johnny5_bringup /tmp/ros2_ws/src/
+          fi
+          
+          cd /tmp/ros2_ws
+          colcon build --symlink-install --packages-select balance_bridge johnny5_sensor_fusion johnny5_description johnny5_bringup
+
+      - name: Document skipped packages
+        run: |
+          echo "=== Packages not built in CI ==="
+          echo "• johnny5_gazebo: Requires Gazebo Classic (ros-humble-gazebo-ros-pkgs)"
+          echo "  Reason: Large dependency footprint for CI, can be tested locally"
+          echo ""
+          echo "• ldrobot_lidar_ros2: May require vendor-specific dependencies"
+          echo "  Reason: Not a core balance/control package"
+
+  python-tests:
+    name: Python Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        run: |
+          pip install pytest pyserial
+
+      - name: Run Python tests
+        run: |
+          pytest tests/test_teensy_comms.py -v
+
+  firmware-tests:
+    name: Firmware Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake
+
+      - name: Verify shared header integration
+        run: |
+          cd tests/firmware
+          
+          # Verify the symlink to shared header is intact
+          if [ ! -L balance_logic.h ]; then
+            echo "ERROR: balance_logic.h should be a symlink to ../../teensy_balance_cascaded/balance_state_logic.h"
+            exit 1
+          fi
+          
+          if [ ! -f ../../teensy_balance_cascaded/balance_state_logic.h ]; then
+            echo "ERROR: Shared header ../../teensy_balance_cascaded/balance_state_logic.h not found"
+            exit 1
+          fi
+          
+          echo "✓ Shared header symlink verified"
+          echo "  tests/firmware/balance_logic.h -> ../../teensy_balance_cascaded/balance_state_logic.h"
+          echo ""
+          
+          # Verify firmware includes the header
+          if ! grep -q '#include "balance_state_logic.h"' ../../teensy_balance_cascaded/teensy_balance_cascaded.ino; then
+            echo "ERROR: teensy_balance_cascaded.ino does not include balance_state_logic.h"
+            exit 1
+          fi
+          
+          echo "✓ Firmware includes shared header"
+          echo "  teensy_balance_cascaded.ino: #include \"balance_state_logic.h\""
+          echo ""
+          echo "✓ NO DRIFT RISK: Firmware and tests use the same code"
+
+      - name: Build and run firmware tests
+        run: |
+          cd tests/firmware
+          cmake .
+          make
+          ./firmware_tests
