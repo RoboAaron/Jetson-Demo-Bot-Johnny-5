@@ -1185,12 +1185,10 @@ void loop() {
     
     // Update command timeout (PBI-3)
     if (cmd_timeout_update(&cmdTimeoutState, millis(), motorOutputEnabled)) {
-      if (cmd_timeout_should_disable_motors(&cmdTimeoutState)) {
-        Serial.println("⚠️  COMMAND TIMEOUT: No motion commands for 1000ms, disabling motors");
-        motorOutputEnabled = false;
-      } else if (cmd_timeout_should_zero_velocity(&cmdTimeoutState)) {
-        Serial.println("⚠️  COMMAND TIMEOUT: No motion commands for 250ms, zeroing velocity");
+      if (cmd_timeout_should_zero_setpoints(&cmdTimeoutState)) {
+        Serial.println("⚠️  COMMAND TIMEOUT: No motion commands for 250ms, zeroing setpoints");
         velocitySetpoint = 0.0;
+        // yawSetpoint = 0.0;  // Would zero yaw setpoint here if implemented
       }
     }
 
@@ -1399,25 +1397,44 @@ void loop() {
 void handleCommand(char cmd) {
   switch (cmd) {
     case '#':
-      // Multi-character commands starting with '#' (PBI-3)
+      // Line commands: #VEL=<vel>,STEER=<steer> or #KILL
       {
-        char buf[8] = {0};
+        char buf[LINE_CMD_MAX_LEN] = {0};
         buf[0] = '#';
         int idx = 1;
         unsigned long startMs = millis();
-        while (idx < 7 && (millis() - startMs) < 10 && Serial.available()) {
-          buf[idx++] = Serial.read();
+        
+        // Read until '\n' or timeout (50ms), waiting for bytes
+        while (idx < (LINE_CMD_MAX_LEN - 1) && (millis() - startMs) < 50) {
+          if (Serial.available()) {
+            char c = Serial.read();
+            if (c == '\n' || c == '\r') {
+              break;  // End of line
+            }
+            buf[idx++] = c;
+          }
         }
-        if (strcmp(buf, "#KILL") == 0) {
+        buf[idx] = '\0';
+        
+        // Parse and dispatch
+        ParsedLineCommand parsed = parse_line_command(buf);
+        
+        if (parsed.type == LINE_CMD_KILL) {
           remote_kill_update(&remoteKillState, true);
-          Serial.println("⚠️  REMOTE KILL ACTIVATED (PS3 Circle button)");
+          Serial.println("⚠️  REMOTE KILL ACTIVATED");
           if (motorOutputEnabled) {
             motorOutputEnabled = false;
             sendMotorCurrents(0.0f, 0.0f);
             Serial.println("   Motors DISABLED");
           }
+        } else if (parsed.type == LINE_CMD_VEL) {
+          // Jetson motion command: set velocity and yaw
+          velocitySetpoint = parsed.vel_mps;
+          // yawSetpoint would go here if implemented; for now just record command
+          cmd_timeout_record_command(&cmdTimeoutState, millis());
+          // Quiet: Jetson sends these at high rate, don't spam serial
         } else {
-          Serial.printf("Unknown command: %s\n", buf);
+          Serial.printf("Unknown line command: %s\n", buf);
         }
       }
       break;
@@ -1550,6 +1567,14 @@ void handleCommand(char cmd) {
           Serial.println("Motor Output: ARM REJECTED — tip-over latch active");
           Serial.println("  Robot tipped past 25° while armed. Press 'o' again to clear and retry.");
           tipover_latch_clear(&tipoverLatchState);
+          break;
+        }
+        
+        // Check remote kill (PBI-3)
+        if (remote_kill_should_disable_motors(&remoteKillState)) {
+          Serial.println("Motor Output: ARM REJECTED — remote kill active");
+          Serial.println("  Press 'o' again to clear remote kill and retry.");
+          remote_kill_clear(&remoteKillState);
           break;
         }
         

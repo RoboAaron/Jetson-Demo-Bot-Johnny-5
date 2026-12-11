@@ -116,7 +116,8 @@ Coverage:
 - Balance state transitions (angle limits, safety cutoff)
 - PID freeze/rearm logic (the `rearmBalancePID()` state-reset fix from 4-8)
 - Motor arming conditions and ramp scaling
-- Safety failsafes: command timeout (250ms/1000ms), latched tip-over stop, remote kill (PBI-3)
+- Safety failsafes: command timeout (250ms), latched tip-over stop, remote kill (PBI-3)
+- Line command parser (#VEL and #KILL)
 
 **How it works:** The testable logic lives in `teensy_balance_cascaded/balance_state_logic.h`. The firmware includes it directly, and the tests use it via a symlink (`tests/firmware/balance_logic.h`). This guarantees tests always verify the actual code that runs on the robot, with zero risk of drift.
 
@@ -124,7 +125,7 @@ Run safety failsafe tests separately:
 
 ```bash
 cd tests/firmware
-./safety_tests  # 14 tests for command timeout, tip-over latch, remote kill
+./safety_tests  # 21 tests: command timeout, tip-over latch, remote kill, line parser
 ```
 
 #### Robot Parameters Tests
@@ -197,7 +198,7 @@ GitHub Actions runs all tests automatically on every push and pull request:
 - ✓ ROS 2 package builds (balance_bridge, sensor_fusion, description, bringup)
 - ✓ Python protocol tests (teensy_comms.py)
 - ✓ Firmware logic tests (balance state machine, 42 tests)
-- ✓ Safety failsafe tests (command timeout, tip-over latch, remote kill, 14 tests)
+- ✓ Safety failsafe tests (command timeout, tip-over latch, remote kill, line parser, 21 tests)
 - ✓ Robot parameters tests (config validation)
 - ✓ Log replay regression tests (controller behavior stability)
 

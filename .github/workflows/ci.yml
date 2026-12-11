@@ -266,7 +266,7 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           ./firmware_tests
           
-          # Run safety failsafe tests (PBI-3: 14 tests)
+          # Run safety failsafe tests (PBI-3: 21 tests)
           echo ""
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "Safety Failsafe Tests (PBI-3)"
@@ -274,4 +274,4 @@ jobs:
           ./safety_tests
           
           echo ""
-          echo "✓ All firmware tests passed (56 tests total)"
+          echo "✓ All firmware tests passed (63 tests total)"
