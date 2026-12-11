@@ -199,11 +199,18 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install pytest pyserial
+          pip install pytest pyserial pyyaml
 
       - name: Run Python tests
         run: |
+          # Run existing teensy comms tests
           pytest tests/test_teensy_comms.py -v
+          
+          # Run robot params tests (PBI-3)
+          pytest tests/python/test_robot_params.py -v
+          
+          # Run log replay regression tests (PBI-3)
+          pytest tests/python/test_log_replay.py -v
 
   firmware-tests:
     name: Firmware Unit Tests
@@ -252,4 +259,19 @@ jobs:
           cd tests/firmware
           cmake .
           make
+          
+          # Run existing balance logic tests (42 tests)
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "Balance State Logic Tests"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           ./firmware_tests
+          
+          # Run safety failsafe tests (PBI-3: 14 tests)
+          echo ""
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "Safety Failsafe Tests (PBI-3)"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          ./safety_tests
+          
+          echo ""
+          echo "✓ All firmware tests passed (56 tests total)"

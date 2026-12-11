@@ -116,8 +116,36 @@ Coverage:
 - Balance state transitions (angle limits, safety cutoff)
 - PID freeze/rearm logic (the `rearmBalancePID()` state-reset fix from 4-8)
 - Motor arming conditions and ramp scaling
+- Safety failsafes: command timeout (250ms/1000ms), latched tip-over stop, remote kill (PBI-3)
 
 **How it works:** The testable logic lives in `teensy_balance_cascaded/balance_state_logic.h`. The firmware includes it directly, and the tests use it via a symlink (`tests/firmware/balance_logic.h`). This guarantees tests always verify the actual code that runs on the robot, with zero risk of drift.
+
+Run safety failsafe tests separately:
+
+```bash
+cd tests/firmware
+./safety_tests  # 14 tests for command timeout, tip-over latch, remote kill
+```
+
+#### Robot Parameters Tests
+
+Validate `johnny5_bringup/config/robot_params.yaml` structure and loader:
+
+```bash
+pytest tests/python/test_robot_params.py -v
+```
+
+Verifies the single source of truth for physical robot characteristics is loadable and contains required fields. See `docs/hardware/ROBOT_CHARACTERISTICS.md` for details.
+
+#### Log Replay Regression Tests
+
+Replay recorded IMU/controller logs to detect unintended behavior changes:
+
+```bash
+pytest tests/python/test_log_replay.py -v
+```
+
+Uses `tests/sample_log.txt` as a minimal baseline. For thorough regression testing, capture longer logs during tuning sessions (100+ lines recommended).
 
 #### Firmware Compilation
 
@@ -168,6 +196,9 @@ GitHub Actions runs all tests automatically on every push and pull request:
 - ✓ Teensy firmware compilation (main firmware + variants)
 - ✓ ROS 2 package builds (balance_bridge, sensor_fusion, description, bringup)
 - ✓ Python protocol tests (teensy_comms.py)
-- ✓ Firmware logic tests (balance state machine)
+- ✓ Firmware logic tests (balance state machine, 42 tests)
+- ✓ Safety failsafe tests (command timeout, tip-over latch, remote kill, 14 tests)
+- ✓ Robot parameters tests (config validation)
+- ✓ Log replay regression tests (controller behavior stability)
 
 See `.github/workflows/ci.yml` for details.

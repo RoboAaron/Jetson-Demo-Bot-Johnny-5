@@ -178,6 +178,11 @@ bool fineAdjust = false;
 bool motorOutputEnabled = false;
 // MOTOR_ARM_MAX_ERROR_DEG and MOTOR_ARM_RAMP_MS now defined in balance_state_logic.h
 unsigned long motorArmStartTime = 0;
+
+// Safety failsafe state (PBI-3: tip-over safety)
+CommandTimeoutState cmdTimeoutState;
+TipOverLatchState tipoverLatchState;
+RemoteKillState remoteKillState;
 const float KP_STEP_COARSE = 0.5;
 const float KP_STEP_FINE = 0.1;
 const float KI_STEP_COARSE = 0.05;
@@ -758,6 +763,17 @@ void setup() {
   Serial.println("c/C - Clear log buffer");
   Serial.println("SPACE - Pause/Resume data stream (stream starts OFF; GUI sends '!' on connect)");
   Serial.println();
+  
+  // Initialize safety failsafes (PBI-3)
+  cmd_timeout_init(&cmdTimeoutState, millis());
+  tipover_latch_init(&tipoverLatchState);
+  remote_kill_init(&remoteKillState);
+  Serial.println("✓ Safety failsafes initialized");
+  Serial.println("  • Command timeout: 250ms (zero vel) / 1000ms (disable)");
+  Serial.println("  • Tip-over latch: blocks re-arm after 25° cutoff");
+  Serial.println("  • Remote kill: PS3 Circle button (via #KILL command)");
+  Serial.println();
+  
   Serial.println("Ready! Motors DISARMED — press 'o' to arm when robot is upright.");
   Serial.println("USB stream idle until '!' or SPACE — prevents TX backlog before GUI connects.");
 }
@@ -1160,6 +1176,23 @@ void loop() {
       .pid_frozen = pidFrozen
     };
     safetyCutoffActive = should_safety_cutoff(&state);
+    
+    // Update tip-over latch (PBI-3)
+    if (tipover_latch_update(&tipoverLatchState, motorOutputEnabled, safetyCutoffActive)) {
+      Serial.println("⚠️  TIP-OVER LATCH: Robot tipped past 25° while armed");
+      Serial.println("   Motors latched OFF. Press 'o' to clear latch and re-arm when upright.");
+    }
+    
+    // Update command timeout (PBI-3)
+    if (cmd_timeout_update(&cmdTimeoutState, millis(), motorOutputEnabled)) {
+      if (cmd_timeout_should_disable_motors(&cmdTimeoutState)) {
+        Serial.println("⚠️  COMMAND TIMEOUT: No motion commands for 1000ms, disabling motors");
+        motorOutputEnabled = false;
+      } else if (cmd_timeout_should_zero_velocity(&cmdTimeoutState)) {
+        Serial.println("⚠️  COMMAND TIMEOUT: No motion commands for 250ms, zeroing velocity");
+        velocitySetpoint = 0.0;
+      }
+    }
 
     // Track balance state transitions to prevent continuous PID rearming.
     // Without this guard, rearmVelocityPID()/rearmYawPID() would zero their
@@ -1245,8 +1278,15 @@ void loop() {
   }
   interrupts();
   if (pendingMotorCommand && (millis() - lastMotorCommandWrite >= MOTOR_COMMAND_UPDATE_INTERVAL_MS)) {
+    // Check remote kill (PBI-3)
+    bool remoteKillActive = remote_kill_should_disable_motors(&remoteKillState);
+    if (remoteKillActive && motorOutputEnabled) {
+      motorOutputEnabled = false;
+      Serial.println("⚠️  REMOTE KILL: Disabling motors (PS3 Circle button pressed)");
+    }
+    
     bool allowMotorOutput = imuWorking && imuDataFresh &&
-                            !safetyCutoffActive && motorOutputEnabled;
+                            !safetyCutoffActive && motorOutputEnabled && !remoteKillActive;
     if (allowMotorOutput) {
       // Use shared motor ramp scale logic
       BalanceState rampState = {
@@ -1358,6 +1398,30 @@ void loop() {
 
 void handleCommand(char cmd) {
   switch (cmd) {
+    case '#':
+      // Multi-character commands starting with '#' (PBI-3)
+      {
+        char buf[8] = {0};
+        buf[0] = '#';
+        int idx = 1;
+        unsigned long startMs = millis();
+        while (idx < 7 && (millis() - startMs) < 10 && Serial.available()) {
+          buf[idx++] = Serial.read();
+        }
+        if (strcmp(buf, "#KILL") == 0) {
+          remote_kill_update(&remoteKillState, true);
+          Serial.println("⚠️  REMOTE KILL ACTIVATED (PS3 Circle button)");
+          if (motorOutputEnabled) {
+            motorOutputEnabled = false;
+            sendMotorCurrents(0.0f, 0.0f);
+            Serial.println("   Motors DISABLED");
+          }
+        } else {
+          Serial.printf("Unknown command: %s\n", buf);
+        }
+      }
+      break;
+    
     case 'l':
     case 'L':
       startLogging();
@@ -1456,17 +1520,20 @@ void handleCommand(char cmd) {
     case '6':
       velocitySetpoint -= (fineAdjust ? VELOCITY_STEP_FINE : VELOCITY_STEP_COARSE);
       if (velocitySetpoint < -VELOCITY_MAX) velocitySetpoint = -VELOCITY_MAX;
+      cmd_timeout_record_command(&cmdTimeoutState, millis());  // PBI-3
       Serial.printf("Velocity Setpoint = %.3f m/s (decreased)\n", velocitySetpoint);
       break;
 
     case 'V':
       velocitySetpoint += (fineAdjust ? VELOCITY_STEP_FINE : VELOCITY_STEP_COARSE);
       if (velocitySetpoint > VELOCITY_MAX) velocitySetpoint = VELOCITY_MAX;
+      cmd_timeout_record_command(&cmdTimeoutState, millis());  // PBI-3
       Serial.printf("Velocity Setpoint = %.3f m/s (increased)\n", velocitySetpoint);
       break;
 
     case '0':
       velocitySetpoint = 0.0;
+      cmd_timeout_record_command(&cmdTimeoutState, millis());  // PBI-3
       Serial.println("Velocity Setpoint = 0.000 m/s (stop and balance)");
       break;
 
@@ -1478,6 +1545,14 @@ void handleCommand(char cmd) {
         sendMotorCurrents(0.0f, 0.0f);
         Serial.println("Motor Output: DISABLED");
       } else {
+        // Check tip-over latch first (PBI-3)
+        if (tipover_latch_should_block_arm(&tipoverLatchState)) {
+          Serial.println("Motor Output: ARM REJECTED — tip-over latch active");
+          Serial.println("  Robot tipped past 25° while armed. Press 'o' again to clear and retry.");
+          tipover_latch_clear(&tipoverLatchState);
+          break;
+        }
+        
         // Use shared motor arming logic
         BalanceState armState = {
           .imu_working = imuWorking,
