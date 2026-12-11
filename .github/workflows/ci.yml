@@ -91,8 +91,8 @@ jobs:
           board = teensy41
           framework = arduino
           lib_deps =
-              adafruit/Adafruit BNO08x @ 1.2.4
-              br3ttb/PID @ 1.2.1
+              adafruit/Adafruit BNO08x
+              br3ttb/PID
               https://github.com/SolidGeek/VescUart.git#0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b
           PLATFORMIO_INI
               fi
