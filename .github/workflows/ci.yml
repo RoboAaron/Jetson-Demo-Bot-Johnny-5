@@ -90,6 +90,8 @@ jobs:
           platform = teensy
           board = teensy41
           framework = arduino
+          src_dir = .
+          src_filter = +<*.ino> +<*.h> +<*.cpp>
           lib_deps =
               adafruit/Adafruit BNO08x
               br3ttb/PID
