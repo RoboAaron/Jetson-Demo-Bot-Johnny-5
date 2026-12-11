@@ -30,6 +30,7 @@
 #include <VescUart.h>
 #include <PID_v1.h>
 #include <EEPROM.h>
+#include "balance_state_logic.h"
 
 // Global objects
 const int8_t BNO085_RST_PIN = 17;  // Teensy pin 17 → BNO085 RST (active-low). Set to -1 if not wired.
@@ -1144,18 +1145,30 @@ void loop() {
   }
 
   if (imuWorking) {
-    bool imuSettled = imuDataFresh && firstImuDataReceived &&
-                      (millis() - firstImuDataTime >= IMU_SETTLE_MS);
-    bool isBalanceable = imuSettled && (abs(roll) < 25.0f);
-    safetyCutoffActive = !isBalanceable;
+    // Use shared balance state logic
+    BalanceState state = {
+      .imu_working = imuWorking,
+      .imu_data_fresh = imuDataFresh,
+      .first_imu_data_received = firstImuDataReceived,
+      .first_imu_data_time = firstImuDataTime,
+      .current_time = millis(),
+      .roll = roll,
+      .angle_input = angleInput,
+      .angle_setpoint = angleSetpoint,
+      .safety_cutoff_active = safetyCutoffActive,
+      .motor_output_enabled = motorOutputEnabled,
+      .motor_arm_start_time = motorArmStartTime,
+      .pid_frozen = pidFrozen
+    };
+    safetyCutoffActive = should_safety_cutoff(&state);
 
     // Track balance state transitions to prevent continuous PID rearming.
     // Without this guard, rearmVelocityPID()/rearmYawPID() would zero their
     // outputs every loop() pass (~500 Hz), making the velocity loop a no-op.
-    static bool wasNotBalanceable = true;
+    static BalanceStateTransition transition = {.was_not_balanceable = true};
 
-    if (!isBalanceable) {
-      wasNotBalanceable = true;
+    if (!is_balanceable(&state)) {
+      transition.was_not_balanceable = true;
       velocityPID.SetMode(MANUAL);
       yawPID.SetMode(MANUAL);
       motorCurrent = 0.0f;
@@ -1167,7 +1180,7 @@ void loop() {
 
       static unsigned long lastSafetyDebug = 0;
       if (millis() - lastSafetyDebug > 1000) {
-        if (!imuSettled) {
+        if (!imu_is_settled(&state)) {
           Serial.printf("⏳ IMU settling... firstData=%s, elapsed=%lu ms (need %lu ms)\n",
                        firstImuDataReceived ? "yes" : "no",
                        firstImuDataReceived ? (millis() - firstImuDataTime) : 0UL,
@@ -1181,8 +1194,7 @@ void loop() {
       // Only rearm velocity/yaw PIDs once on the transition from
       // not-balanceable → balanceable (mirrors the pidFrozen guard
       // used for balancePID in the ISR).
-      if (wasNotBalanceable) {
-        wasNotBalanceable = false;
+      if (is_balance_state_rising_edge(&state, &transition)) {
         if (velocityLoopActive && !FORCE_SINGLE_LOOP_MODE) rearmVelocityPID();
         rearmYawPID();
       }
@@ -1237,12 +1249,12 @@ void loop() {
     bool allowMotorOutput = imuWorking && imuDataFresh &&
                             !safetyCutoffActive && motorOutputEnabled;
     if (allowMotorOutput) {
-      float armScale = 1.0f;
-      if (motorArmStartTime > 0) {
-        armScale = constrain(
-          (millis() - motorArmStartTime) / (float)MOTOR_ARM_RAMP_MS,
-          0.0f, 1.0f);
-      }
+      // Use shared motor ramp scale logic
+      BalanceState rampState = {
+        .motor_arm_start_time = motorArmStartTime,
+        .current_time = millis()
+      };
+      float armScale = get_motor_arm_ramp_scale(&rampState);
       sendMotorCurrents(pendingLeftCurrent * armScale,
                         pendingRightCurrent * armScale);
       forcedZeroSent = false;
@@ -1467,20 +1479,38 @@ void handleCommand(char cmd) {
         sendMotorCurrents(0.0f, 0.0f);
         Serial.println("Motor Output: DISABLED");
       } else {
-        bool imuSettled = imuDataFresh && firstImuDataReceived &&
-                          (millis() - firstImuDataTime >= IMU_SETTLE_MS);
-        float armError = fabs(angleInput - angleSetpoint);
-        if (!imuWorking || !imuSettled || safetyCutoffActive) {
-          Serial.println("Motor Output: ARM REJECTED — IMU not fresh and settled");
-        } else if (armError > MOTOR_ARM_MAX_ERROR_DEG) {
-          Serial.printf("Motor Output: ARM REJECTED — angle error %.2f° exceeds %.2f°\n",
-                        armError, MOTOR_ARM_MAX_ERROR_DEG);
-        } else {
+        // Use shared motor arming logic
+        BalanceState armState = {
+          .imu_working = imuWorking,
+          .imu_data_fresh = imuDataFresh,
+          .first_imu_data_received = firstImuDataReceived,
+          .first_imu_data_time = firstImuDataTime,
+          .current_time = millis(),
+          .roll = roll,
+          .angle_input = angleInput,
+          .angle_setpoint = angleSetpoint,
+          .safety_cutoff_active = safetyCutoffActive,
+          .motor_output_enabled = motorOutputEnabled,
+          .motor_arm_start_time = motorArmStartTime,
+          .pid_frozen = pidFrozen
+        };
+        
+        ArmRejectionReason reason = check_motor_arm_allowed(&armState);
+        if (reason == ARM_OK) {
           motorOutputEnabled = true;
           motorArmStartTime = millis();
           motorCommandPending = true;
           Serial.printf("Motor Output: ENABLED — current ramp %lu ms\n",
                         MOTOR_ARM_RAMP_MS);
+        } else {
+          // Report rejection reason
+          if (reason == ARM_REJECT_IMU_NOT_WORKING || reason == ARM_REJECT_IMU_NOT_SETTLED || reason == ARM_REJECT_SAFETY_CUTOFF) {
+            Serial.println("Motor Output: ARM REJECTED — IMU not fresh and settled");
+          } else if (reason == ARM_REJECT_ANGLE_ERROR) {
+            float armError = fabs(angleInput - angleSetpoint);
+            Serial.printf("Motor Output: ARM REJECTED — angle error %.2f° exceeds %.2f°\n",
+                          armError, MOTOR_ARM_MAX_ERROR_DEG);
+          }
         }
       }
       break;

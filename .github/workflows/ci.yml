@@ -14,36 +14,35 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v3
 
-      - name: Install Arduino CLI
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
-          echo "$HOME/bin" >> $GITHUB_PATH
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.9'
 
-      - name: Install Teensy core
-        run: |
-          arduino-cli config init
-          arduino-cli core update-index --additional-urls https://www.pjrc.com/teensy/package_teensy_index.json
-          arduino-cli core install teensy:avr --additional-urls https://www.pjrc.com/teensy/package_teensy_index.json
+      - name: Cache PlatformIO
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: ${{ runner.os }}-pio-${{ hashFiles('**/platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
 
-      - name: Install required libraries
+      - name: Install PlatformIO
         run: |
-          # Install libraries with pinned versions for reproducibility
-          arduino-cli lib install "Adafruit BNO08x@1.2.4"
-          arduino-cli lib install "PID@1.2.1"
+          python -m pip install --upgrade pip
+          pip install platformio
+
+      - name: Compile main firmware with PlatformIO (MUST SUCCEED)
+        run: |
+          cd teensy_balance_cascaded
+          # Build the firmware - this MUST succeed
+          pio run
           
-          # Install VescUart from GitHub (pinned commit)
-          # Repository: https://github.com/SolidGeek/VescUart
-          # Commit: 0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b (from VescUart.zip)
-          mkdir -p $HOME/Arduino/libraries
-          cd $HOME/Arduino/libraries
-          curl -L https://github.com/SolidGeek/VescUart/archive/0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b.tar.gz | tar xz
-          mv VescUart-* VescUart
-
-      - name: Compile main firmware (MUST SUCCEED)
-        run: |
-          # This compilation MUST succeed - it's the production firmware
-          arduino-cli compile --fqbn teensy:avr:teensy41 teensy_balance_cascaded/teensy_balance_cascaded.ino
+          echo ""
           echo "✓ Main firmware compiled successfully"
+          echo "  Firmware uses shared balance_state_logic.h (tests verify same code)"
 
   teensy-firmware-variants:
     name: Compile Firmware Variants (non-blocking)
@@ -53,26 +52,25 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v3
 
-      - name: Install Arduino CLI
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
-          echo "$HOME/bin" >> $GITHUB_PATH
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.9'
 
-      - name: Install Teensy core
-        run: |
-          arduino-cli config init
-          arduino-cli core update-index --additional-urls https://www.pjrc.com/teensy/package_teensy_index.json
-          arduino-cli core install teensy:avr --additional-urls https://www.pjrc.com/teensy/package_teensy_index.json
+      - name: Cache PlatformIO
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: ${{ runner.os }}-pio-variants-${{ hashFiles('**/platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
 
-      - name: Install required libraries
+      - name: Install PlatformIO
         run: |
-          arduino-cli lib install "Adafruit BNO08x@1.2.4"
-          arduino-cli lib install "PID@1.2.1"
-          
-          mkdir -p $HOME/Arduino/libraries
-          cd $HOME/Arduino/libraries
-          curl -L https://github.com/SolidGeek/VescUart/archive/0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b.tar.gz | tar xz
-          mv VescUart-* VescUart
+          python -m pip install --upgrade pip
+          pip install platformio
 
       - name: Compile firmware variants
         run: |
@@ -85,12 +83,28 @@ jobs:
               echo "Compiling $dir..."
               echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
               
-              if arduino-cli compile --fqbn teensy:avr:teensy41 "$dir"/*.ino; then
+              # Create minimal platformio.ini if it doesn't exist
+              if [ ! -f "$dir/platformio.ini" ]; then
+                cat > "$dir/platformio.ini" << 'EOF'
+[env:teensy41]
+platform = teensy
+board = teensy41
+framework = arduino
+lib_deps =
+    adafruit/Adafruit BNO08x @ 1.2.4
+    br3ttb/PID @ 1.2.1
+    https://github.com/SolidGeek/VescUart.git#0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b
+EOF
+              fi
+              
+              cd "$dir"
+              if pio run; then
                 echo "✓ $dir compiled successfully"
               else
                 echo "✗ $dir compilation FAILED"
                 FAILED+=("$dir")
               fi
+              cd ..
               echo ""
             fi
           done
@@ -143,37 +157,24 @@ jobs:
           mkdir -p /tmp/ros2_ws/src
           
           # Copy ROS 2 packages that can build in CI
-          # balance_bridge: Python package, should build without hardware
           if [ -d "jetson/ros2" ]; then
             cp -r jetson/ros2 /tmp/ros2_ws/src/balance_bridge
           fi
           
-          # johnny5_sensor_fusion: EKF config, should build
           if [ -d "johnny5_sensor_fusion" ]; then
             cp -r johnny5_sensor_fusion /tmp/ros2_ws/src/
           fi
           
-          # johnny5_description: URDF/meshes, should build
           if [ -d "johnny5_description" ]; then
             cp -r johnny5_description /tmp/ros2_ws/src/
           fi
           
-          # johnny5_gazebo: Simulation config, may need Gazebo
-          # Skipped for now - document why below
-          
-          # johnny5_bringup: Launch files, should build
           if [ -d "johnny5_bringup" ]; then
             cp -r johnny5_bringup /tmp/ros2_ws/src/
           fi
           
           cd /tmp/ros2_ws
-          colcon build --symlink-install --packages-select balance_bridge johnny5_sensor_fusion johnny5_description johnny5_bringup || {
-            echo "Some packages failed to build - checking individual packages..."
-            colcon build --symlink-install --packages-select balance_bridge || echo "balance_bridge build failed"
-            colcon build --symlink-install --packages-select johnny5_sensor_fusion || echo "johnny5_sensor_fusion build failed"
-            colcon build --symlink-install --packages-select johnny5_description || echo "johnny5_description build failed"
-            colcon build --symlink-install --packages-select johnny5_bringup || echo "johnny5_bringup build failed"
-          }
+          colcon build --symlink-install --packages-select balance_bridge johnny5_sensor_fusion johnny5_description johnny5_bringup
 
       - name: Document skipped packages
         run: |
@@ -202,7 +203,6 @@ jobs:
 
       - name: Run Python tests
         run: |
-          # Run tests for serial protocol parser
           pytest tests/test_teensy_comms.py -v
 
   firmware-tests:
@@ -217,7 +217,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake
 
-      - name: Build and run firmware tests
+      - name: Verify shared header integration
         run: |
           cd tests/firmware
           
@@ -236,6 +236,20 @@ jobs:
           echo "  tests/firmware/balance_logic.h -> ../../teensy_balance_cascaded/balance_state_logic.h"
           echo ""
           
+          # Verify firmware includes the header
+          if ! grep -q '#include "balance_state_logic.h"' ../../teensy_balance_cascaded/teensy_balance_cascaded.ino; then
+            echo "ERROR: teensy_balance_cascaded.ino does not include balance_state_logic.h"
+            exit 1
+          fi
+          
+          echo "✓ Firmware includes shared header"
+          echo "  teensy_balance_cascaded.ino: #include \"balance_state_logic.h\""
+          echo ""
+          echo "✓ NO DRIFT RISK: Firmware and tests use the same code"
+
+      - name: Build and run firmware tests
+        run: |
+          cd tests/firmware
           cmake .
           make
           ./firmware_tests
