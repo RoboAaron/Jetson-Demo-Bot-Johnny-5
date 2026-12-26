@@ -5,6 +5,8 @@
 **FSESC status:** Functional (verified via VESC Tool over USB).
 **IMU status:** Unknown — test after replacement Teensy arrives.
 
+Current IMU and motor-drive interference findings, including the 2026-12-26 isolation tests, are in [imu_drive_interference.md](./imu_drive_interference.md).
+
 ---
 
 ## 1. Root-Cause Analysis
