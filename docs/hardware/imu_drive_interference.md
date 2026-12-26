@@ -1,6 +1,6 @@
 # IMU and drive interference — troubleshooting record
 
-**Last updated:** 2026-12-26, 4:58 PM CT  
+**Last updated:** 2026-12-26, 5:02 PM CT  
 **Status:** Isolation tests point to the IMU’s location on the robot while the drive is active. The root electrical mechanism is not yet split. Balance hold is still blocked until the IMU stays up with the sensor mounted for driving.
 
 This note records what was tested, what those tests rule in or out, and what the next fix has to survive. It is written so another model can review the same facts.
@@ -129,6 +129,16 @@ A later firmware option, only after the reset is gone, is `SH2_GAME_ROTATION_VEC
 
 Do not raise `IMU_DATA_TIMEOUT_MS` to hide this. The sensor is stopping. A longer timeout would keep driving on a stale angle.
 
+### Wood decks versus aluminum decks
+
+The current prototype uses wood decks. The planned chassis uses a 3 mm aluminum bottom plate, with the top plate still undecided between aluminum and Lexan. See `robotics_design_methodology.md` and PBI 6.
+
+Changing the deck material alone is unlikely to clear this fault. Test 3 changed IMU distance, and the IMU stayed up. Wood versus aluminum was not the variable.
+
+Aluminum can help with high-frequency electric-field noise if the plate is bonded as a quiet shield or ground plane and the IMU wiring stays off the noisy side. Aluminum does not block the low-frequency magnetic field from the hub-motor magnets or from motor current. A 3 mm aluminum deck is far thinner than the thickness needed to attenuate those low-frequency fields.
+
+The aluminum rebuild helps only if it also changes layout: power stage and phase wires on the lower deck, IMU on a higher quiet deck, phase wires twisted and kept away from the IMU cable, and the IMU ground not tied into a noisy motor-current return. If the IMU stays in the same bay, next to the FSESC and phase bundle, expect the same resets.
+
 ---
 
 ## 7. Brief for Antigravity, Claude, or ChatGPT
@@ -184,3 +194,5 @@ Please return:
 - Review `robot_log_20261226_165409.txt` if that run was the higher-current spin.
 - Bring the laptop INT-pin change (`BNO085_INT_PIN = 20`) back into the repo when that firmware is the one being flashed.
 - After a mount survives the distance walk-back, retest a quiet balance hold before any gain change.
+- After the aluminum decks are installed, repeat the powered armed IMU test before treating the deck material as a fix.
+- Top-plate material is still open: 6 mm Lexan versus 3 mm aluminum.
