@@ -107,12 +107,12 @@ Keep **two separate fault tracks** open until evidence converges:
 - **After replacing the first 2 solid-core wires (`3.3 V`, `GND`):** Zero USB disconnects (`gui_debug_20261227_000533.log`, `gui_debug_20261227_000614.log`), while the silent `int=1` / `MaxLoopUs=67 µs` dropout with zero I2C stall still reproduced twice during motion (`robot_log_20261227_000535.txt`, `robot_log_20261227_000616.txt`).
 - **After replacing the remaining 2 solid-core IMU wires (all 4 solid-core wires replaced; 0 solid-core wires remain on the robot):** `robot_log_20261227_002009.txt` ran `> 149 s` (`Seq: 2969`, `Ms: 164133`) through `−25°` to `+97°` tilt/motion with **0 IMU timeouts, 0 spontaneous resets, and 0 USB errors** (`MaxLoopUs = 4475 µs`).
 
-#### 2.2.2 Stage 3 Firmware Cleanups & Nonblocking VESC Link Monitor (Implemented & Host-Verified — Pending Flash Check)
+#### 2.2.2 Stage 3 Firmware Cleanups & Nonblocking VESC Link Monitor (Implemented, Host-Verified & Flash-Verified)
 1. **Nonblocking independent L/R VESC link monitor (`serviceNonblockingVescLink()`):** Added CRC-16 (`vesc_crc16`), byte-by-byte short-frame parser (`VescRxParser`), ERPM decoder (`vesc_parse_get_values_erpm`), and time-based timeout (`motor_link_check_timeout`, `350 ms`) in `balance_state_logic.h`, active in **both** single-loop and cascaded modes (eliminating blocking 100 ms `VescUart::getVescValues()` waits). Uses plain `sendVescGetValuesRequest(bool isLeft)` (no templates, compatible with Arduino `ctags`). `REQUIRE_VESC_LINK_TO_ARM = false` during Stage 3 USB-only bench testing — **flip to `true` for Stage 4 once both UARTs are reconnected**.
-2. **Double startup reset grace window (`imuSettledSinceBoot` + `startupResetGraceUntilMs = setupDoneMs + 3000 ms`):** Absorbs expected disarmed boot resets before the first full settle completes (including resets arriving in the same loop pass as initial RV/gyro packets, resolving the `robot_log_20261227_000606.txt:74-84` `reason=8` boot latch). Any reset while armed, after initial settle, or after 3 s still stops and latches `FAULT_IMU_RESET`.
+2. **Double startup reset grace window (`imuSettledSinceBoot` + `startupResetGraceUntilMs = setupDoneMs + 3000 ms`):** Absorbs expected disarmed boot resets before the first full settle completes (including resets arriving in the same loop pass as initial RV/gyro packets, resolving the `robot_log_20261227_000606.txt:74-84` `reason=8` boot latch). Any reset while armed, after initial settle, or after 3 s still stops and latches `FAULT_IMU_RESET`. **Flash-verified (2026-12-27):** fresh-boot upright `#ARM` succeeded on Teensy 4.1 **without `#CLEAR`**.
 3. **Truthful `IMU_DIAG:`:** Removed misleading `sda=0 scl=0` (`digitalRead(18/19)` always returns `0` on Teensy 4.1 `LPI2C1`/`ALT3`) and added `replayed=`, `invalid=`, and `i2cProbe=`.
 4. **Disarmed single direct I2C probe on `int=1` timeout:** Strictly *after* `forceImmediateMotorStop()`, runs one bounded `bno08x.getSensorEvent()` when disarmed and `INT == HIGH` (`i2cProbe=1` if BNO085 still answers → open `INT` wire; `0` → silent/unpowered chip).
-5. **Read-only `LPI2C1_MCCR0` boot print:** Guarded by `#if defined(__IMXRT1062__)`, logs configured post-init I2C clock rate (`100 kHz` vs `400 kHz`) without a scope or logic analyzer.
+5. **Read-only `LPI2C1_MCCR0` boot print:** Guarded by `#if defined(__IMXRT1062__)`, logs configured post-init I2C clock rate (`100 kHz` vs `400 kHz`) without a scope or logic analyzer. **Flash-verified (2026-12-27):** `Post-init LPI2C1_MCCR0=0x1928373B` (`CLKLO=59 CLKHI=55`, `MCFGR1.PRESCALE(1)` ÷2 → **confirmed `100 kHz` Standard Mode** per `WireIMXRT.cpp:488-491`; analog rise time unmeasured).
 
 ### 2.3 Flash & USB-Only Containment Smoke Test (10S OFF, Both UARTs Disconnected)
 *(With UARTs disconnected, "motors stopped" verifies **software authorization and attempted `setCurrent(0)`**, not physical wheel torque.)*
@@ -154,7 +154,7 @@ Keep **two separate fault tracks** open until evidence converges:
 
 ### 2.5 Measure `SCL` Clock Baseline
 - Measure actual `SCL` frequency (expected **`100 kHz`** because `Adafruit_BusIO::begin()` calls `Wire.begin()` after `Wire.setClock(400000)`) and rise time with an isolated / non-ground-loop setup before ever testing `400 kHz` post-init.
-- *Without a scope/logic analyzer:* verify the configured rate via the `Post-init LPI2C1_MCCR0=...` boot banner line added in §2.2.2 (rise time remains unmeasured until a scope is available).
+- **Register-verified on Teensy 4.1 (`f632f85`, 2026-12-27):** `Post-init LPI2C1_MCCR0=0x1928373B` (`DATAVD=25, SETHOLD=40, CLKHI=55, CLKLO=59`, `MCFGR1.PRESCALE(1)` ÷2) matches Teensyduino's exact **`100 kHz` Standard Mode** table in `WireIMXRT.cpp:488-491`. *(The boot print's quick `~206 kHz` estimate omitted the `÷2` prescaler.)* Analog rise time remains unmeasured until a scope/logic analyzer is available.
 
 ### 2.6 Rollback & Recovery Reference
 - **Pre-Stage-3-cleanups / nonblocking-VESC snapshot:** commit `75b032e` on `work/safety-containment-20261226` (last flashed build verified in §2.3 & §2.4).
@@ -168,10 +168,20 @@ Keep **two separate fault tracks** open until evidence converges:
 ## 3. Stage 4 — Powered-Test Safety Review Gate (Required Before Any 10S Connection)
 
 Do **not** reconnect 10S or spin wheels until a qualified reviewer signs off on:
-1. **Nonblocking independent L/R VESC link monitor** — implemented & host-verified (§2.2.2); **pending:** flash verification, live L/R UART test, and flipping `REQUIRE_VESC_LINK_TO_ARM = true` once both UARTs are reconnected.
+1. **Nonblocking independent L/R VESC link monitor** — implemented, host-verified, and flash-verified on USB-only bench (§2.2.2); **pending:** live L/R UART test and flipping `REQUIRE_VESC_LINK_TO_ARM = true` once both UARTs are reconnected.
 2. **Battery path & protection:** exact FSESC model, firmware versions, COMM pinouts, branch fuses, prospective short-circuit fault current, conductor sizing, DC load-break switch rating (`Nilight 90015A` transient suitability), and coordinated DC main fuse (matching exact Littelfuse BF1 142 revision or Class T).
 3. **Power domains & battery safety:** both UART power orders measured for **injection current** (not just rail voltage); per-cell LiPo monitoring; reviewed regenerative-energy path (`FSESC` max 60 V incl. spikes).
 4. **Independent shutdown & timing:** hardware E-stop, physical wheel-clear restraint, actual VESC watchdog timeout/brake readback, and end-to-end torque-decay timing budget. *(Note: `195 ms` = `95 ms` stale window + `100 ms` watchdog applies only when two faults overlap — i.e., a stale sample window followed by a lost stop frame; for IMU loss alone, zero current is transmitted ~`100 ms` after the last valid sample.)*
+
+### 3.1 Proposed Stage 4A Powered-Test Sequence (Wheels Raised, Restrained)
+*(Execute strictly after Stage 4 safety gate sign-off.)*
+1. **Hardware prep:** Wheels physically raised and restrained; per-cell LiPo voltage checked; accessible power cutoff / E-stop in reach; IMU mounted in original under-chassis location.
+2. **VESC Tool check (before arming Teensy):** Confirm watchdog timeout `~100 ms` and timeout brake current `0 A` on both Left and Right VESCs; record exact firmware versions and current limits.
+3. **UART reconnect & firmware flip:** With **10S OFF**, reconnect both motor UART harnesses (`Serial1` `0/1`, `Serial2` `7/8`, UART-side `GND`), flip `REQUIRE_VESC_LINK_TO_ARM = true`, re-compile, and flash.
+4. **Strict power order (no unpowered-Teensy back-feed):** **Teensy USB ON *before* 10S ON; 10S OFF *before* Teensy USB OFF.**
+5. **Step 1 — Disarmed link baseline (5 min, `Arm:0`):** Turn 10S ON with Teensy already powered; confirm `VESC Link: L=OK R=OK` and run **5 min disarmed** checking for `0` IMU timeouts and `0` spontaneous resets.
+6. **Step 2 — Low-current containment check (`MaxI = 0.5 A`, wheels raised):** `#ARM`, verify brief tilt response, verify `#DISARM`, `#KILL` + `#CLEAR`, and single-UART unplug (`LEFT/RIGHT VESC LINK LOST` latches both sides OFF).
+7. **Step 3 — Old-failure-condition test (`MaxI = 2.0 A`, wheels raised):** Test mounted IMU stability vs. prior ~19 s dropout. **Stop immediately on any timeout/reset** and save the full log including the new `IMU_DIAG:` (`i2cProbe=`, `replayed=`, `invalid=`).
 
 ---
 
