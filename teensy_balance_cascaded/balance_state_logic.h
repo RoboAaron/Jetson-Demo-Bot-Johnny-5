@@ -467,9 +467,17 @@ static inline bool imu_validate_gyro(float gx, float gy, float gz) {
 static inline bool imu_record_rv_sample(ImuFreshnessState* state,
                                         unsigned long arrival_ms,
                                         uint64_t sensor_ts_us) {
-    if (state->rv_received && sensor_ts_us != 0 && sensor_ts_us == state->last_rv_sensor_ts_us) {
-        state->replayed_sample_count++;
-        return false;
+    if (state->rv_received && sensor_ts_us != 0 && state->last_rv_sensor_ts_us != 0) {
+        if (sensor_ts_us == state->last_rv_sensor_ts_us) {
+            state->replayed_sample_count++;
+            return false;
+        }
+        /* Wrap-safe backwards check: allow legitimate 32-bit micros() wraparound */
+        if (sensor_ts_us < state->last_rv_sensor_ts_us &&
+            (state->last_rv_sensor_ts_us - sensor_ts_us) < 1000000000ULL) {
+            state->replayed_sample_count++;
+            return false;
+        }
     }
     state->last_rv_arrival_ms = arrival_ms;
     state->last_rv_sensor_ts_us = sensor_ts_us;
@@ -480,9 +488,17 @@ static inline bool imu_record_rv_sample(ImuFreshnessState* state,
 static inline bool imu_record_gyro_sample(ImuFreshnessState* state,
                                           unsigned long arrival_ms,
                                           uint64_t sensor_ts_us) {
-    if (state->gyro_received && sensor_ts_us != 0 && sensor_ts_us == state->last_gyro_sensor_ts_us) {
-        state->replayed_sample_count++;
-        return false;
+    if (state->gyro_received && sensor_ts_us != 0 && state->last_gyro_sensor_ts_us != 0) {
+        if (sensor_ts_us == state->last_gyro_sensor_ts_us) {
+            state->replayed_sample_count++;
+            return false;
+        }
+        /* Wrap-safe backwards check: allow legitimate 32-bit micros() wraparound */
+        if (sensor_ts_us < state->last_gyro_sensor_ts_us &&
+            (state->last_gyro_sensor_ts_us - sensor_ts_us) < 1000000000ULL) {
+            state->replayed_sample_count++;
+            return false;
+        }
     }
     state->last_gyro_arrival_ms = arrival_ms;
     state->last_gyro_sensor_ts_us = sensor_ts_us;
@@ -582,6 +598,7 @@ static inline void imu_recovery_record_result(ImuRecoveryState* state,
 // ═══════════════════════════════════════════════════════════════════
 
 #define LINE_CMD_MAX_LEN 64
+#define LINE_FRAME_TIMEOUT_MS 100UL
 #define LINE_VEL_LIMIT_MPS 2.0f
 #define LINE_STEER_LIMIT_RADS 3.0f
 #define CMD_TIMEOUT_MS 250UL
@@ -707,13 +724,16 @@ static inline bool line_parser_feed_char(LineParserState* p, char ch, ParsedLine
         out->vel_mps = 0.0f;
         out->steer_rads = 0.0f;
     }
+    /* '#' always starts a new frame, so a truncated frame can never swallow a
+     * following #KILL or #DISARM. */
+    if (ch == '#') {
+        p->in_frame = true;
+        p->overflow = false;
+        p->buf[0] = '#';
+        p->len = 1;
+        return false;
+    }
     if (!p->in_frame) {
-        if (ch == '#') {
-            p->in_frame = true;
-            p->overflow = false;
-            p->buf[0] = '#';
-            p->len = 1;
-        }
         return false;
     }
     if (ch == '\r' || ch == '\n') {
@@ -729,6 +749,11 @@ static inline bool line_parser_feed_char(LineParserState* p, char ch, ParsedLine
         return true;
     }
     if (p->overflow) {
+        return false;
+    }
+    /* Reject embedded NUL and unexpected control characters inside a frame. */
+    if ((unsigned char)ch < 0x20u || (unsigned char)ch == 0x7Fu) {
+        p->overflow = true;
         return false;
     }
     if (p->len >= (size_t)(LINE_CMD_MAX_LEN - 1)) {

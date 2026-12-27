@@ -286,7 +286,10 @@ static bool test_stale_gyro_and_invalid_samples(void) {
     /* Replayed non-zero timestamp rejected */
     CHECK(!imu_record_rv_sample(&r.freshness, 725, 5000));
     CHECK(r.freshness.replayed_sample_count == 1);
-    CHECK(imu_record_rv_sample(&r.freshness, 726, 5100));
+    /* Backwards non-zero timestamp rejected (within wrap window) */
+    CHECK(!imu_record_rv_sample(&r.freshness, 726, 4000));
+    CHECK(r.freshness.replayed_sample_count == 2);
+    CHECK(imu_record_rv_sample(&r.freshness, 727, 5100));
 
     /* Post-reset settling holds output inhibited for full IMU_SETTLE_MS */
     imu_freshness_invalidate(&r.freshness);
@@ -377,6 +380,23 @@ static bool test_command_parser_framing(void) {
     CHECK(cmd.type == LINE_CMD_VEL);
     CHECK(fabsf(cmd.vel_mps - 0.5f) < 1e-4f);
     CHECK(fabsf(cmd.steer_rads + 0.2f) < 1e-4f);
+
+    /* Resync on new '#' so truncated frame cannot swallow #KILL or #DISARM */
+    CHECK(!feed_str(&p, "#VE", &cmd));
+    CHECK(feed_str(&p, "#KILL\n", &cmd));
+    CHECK(cmd.type == LINE_CMD_KILL);
+    CHECK(!feed_str(&p, "#ARM", &cmd));
+    CHECK(feed_str(&p, "#DISARM\n", &cmd));
+    CHECK(cmd.type == LINE_CMD_DISARM);
+
+    /* Embedded NUL inside #ARM frame must be rejected */
+    CHECK(!line_parser_feed_char(&p, '#', &cmd));
+    CHECK(!line_parser_feed_char(&p, 'A', &cmd));
+    CHECK(!line_parser_feed_char(&p, 'R', &cmd));
+    CHECK(!line_parser_feed_char(&p, 'M', &cmd));
+    CHECK(!line_parser_feed_char(&p, '\0', &cmd));
+    CHECK(feed_str(&p, "garbage\n", &cmd));
+    CHECK(cmd.type == LINE_CMD_INVALID);
 
     CHECK(feed_str(&p, "#KILL\r\n", &cmd));
     CHECK(cmd.type == LINE_CMD_KILL);

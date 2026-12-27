@@ -189,7 +189,11 @@ LineParserState lineParserState;
 CommandTimeoutState cmdTimeoutState;
 MotorLinkState motorLinkState;
 HostSessionGuard hostSessionGuard;
-unsigned long lastLoopEndMs = 0;
+unsigned long prevLoopStartMs = 0;
+unsigned long lastRxCharMs = 0;
+unsigned long setupDoneMs = 0;
+static char pendingImuDiag[256] = {0};
+static bool hasPendingImuDiag = false;
 float lastTxLeftA = 0.0f;
 float lastTxRightA = 0.0f;
 unsigned long lastMotorTxMs = 0;
@@ -405,6 +409,13 @@ static void forceImmediateMotorStop(uint32_t faultReason) {
   motorOutputEnabled = false;
   motorArmStartTime = 0;
   safetyCutoffActive = true;
+  // Clear any pending travel requests on every stop/fault so re-arming cannot
+  // resume a stale velocity command.
+  velocitySetpoint = 0.0;
+  angleSetpointFromVel = 0.0;
+  lastAngleSetpointFromVel = 0.0f;
+  yawSetpoint = yaw;
+  cmd_timeout_init(&cmdTimeoutState);
   noInterrupts();
   leftMotorCurrent = 0.0f;
   rightMotorCurrent = 0.0f;
@@ -451,7 +462,7 @@ static inline void rearmYawPID() {
 }
 
 void runAngleControlISR() {
-  if (!imuWorking || safetyCutoffActive) {
+  if (!imuWorking || safetyCutoffActive || !motorOutputEnabled) {
     if (!pidFrozen) {
       balancePID.SetMode(MANUAL);
       pidFrozen = true;
@@ -612,14 +623,25 @@ bool initializeIMUAtAddress(uint8_t address) {
 
 // Passive post-stop IMU fault snapshot. Call strictly AFTER forceImmediateMotorStop()
 // and BEFORE any recovery attempt. Never remuxes SDA/SCL (Wire keeps SION enabled),
-// performs zero I2C transactions, and stays bounded under USB TX backpressure.
+// performs zero I2C transactions, and buffers one pending snapshot so USB TX
+// backpressure cannot discard fault evidence.
+static void flushPendingImuDiag() {
+  if (!hasPendingImuDiag) {
+    return;
+  }
+  const int needed = (int)strlen(pendingImuDiag);
+  if (Serial.availableForWrite() >= needed) {
+    Serial.print(pendingImuDiag);
+    hasPendingImuDiag = false;
+  }
+}
+
 static void captureAndLogImuFaultDiag(uint32_t faultReason,
                                       bool preFaultArmed,
                                       float reqLeftA,
-                                      float reqRightA) {
-  if (Serial.availableForWrite() < 180) {
-    return;
-  }
+                                      float reqRightA,
+                                      float preTxLeftA,
+                                      float preTxRightA) {
   const unsigned long nowMs = millis();
   const int intLv = digitalRead(BNO085_INT_PIN);
   const int sdaLv = digitalRead(18);
@@ -630,12 +652,15 @@ static void captureAndLogImuFaultDiag(uint32_t faultReason,
     ? (long)(nowMs - imuFreshness.last_gyro_arrival_ms) : -1L;
   const unsigned bootRst = (bno08x.prodIds.numEntries > 0)
     ? (unsigned)bno08x.prodIds.entry[0].resetCause : 0u;
-  Serial.printf(
+  snprintf(
+    pendingImuDiag, sizeof(pendingImuDiag),
     "IMU_DIAG: ms=%lu preArmed=%d fault=0x%lx int=%d sda=%d scl=%d rvAge=%ld gyroAge=%ld recStep=%u recAtt=%u bootRst=%u reqL=%.2f reqR=%.2f txL=%.2f txR=%.2f lastTxMs=%lu\n",
     nowMs, preFaultArmed ? 1 : 0, (unsigned long)faultReason,
     intLv, sdaLv, sclLv, rvAgeMs, gyroAgeMs,
     (unsigned)imuRecoveryState.step, (unsigned)imuRecoveryState.attempts,
-    bootRst, reqLeftA, reqRightA, lastTxLeftA, lastTxRightA, lastMotorTxMs);
+    bootRst, reqLeftA, reqRightA, preTxLeftA, preTxRightA, lastMotorTxMs);
+  hasPendingImuDiag = true;
+  flushPendingImuDiag();
 }
 
 void setup() {
@@ -855,7 +880,9 @@ void setup() {
   Serial.println("SPACE - Pause/Resume data stream (stream starts OFF; GUI sends '!' on connect)");
   Serial.println();
   Serial.println("Ready! Motors DISARMED — send #ARM when robot is upright (single 'o' disarms only).");
+  Serial.println("Motor Output: DISABLED");
   Serial.println("USB stream idle until '!' or SPACE — prevents TX backlog before GUI connects.");
+  setupDoneMs = millis();
 }
 
 static void handleLineCommand(const ParsedLineCommand& parsed) {
@@ -890,6 +917,11 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
       bool gyroFresh = imu_is_gyro_fresh(&imuFreshness, nowMs, IMU_DATA_TIMEOUT_MS);
       if (try_clear_fault_latches(&clearState, gyroFresh, &tipoverLatchState,
                                   &remoteKillState, &faultLatchState, &motorLinkState)) {
+        velocitySetpoint = 0.0;
+        angleSetpointFromVel = 0.0;
+        lastAngleSetpointFromVel = 0.0f;
+        yawSetpoint = yaw;
+        cmd_timeout_init(&cmdTimeoutState);
         Serial.println("✅ Fault latches cleared (motors remain DISARMED — send #ARM to arm)");
       } else {
         Serial.println("⚠️  #CLEAR REJECTED — conditions not upright/fresh/healthy");
@@ -898,6 +930,11 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
     }
 
     case LINE_CMD_ARM: {
+      if (motorOutputEnabled) {
+        // Never restart the ramp or report a fake rejection while already armed.
+        Serial.println("Motor Output: ENABLED (already armed, #ARM ignored)");
+        break;
+      }
       BalanceState armState = {
         .imu_working = imuWorking,
         .imu_data_fresh = imu_is_rv_fresh(&imuFreshness, nowMs, IMU_DATA_TIMEOUT_MS),
@@ -930,6 +967,9 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
     }
 
     case LINE_CMD_VEL:
+      if (!motorOutputEnabled) {
+        break;  // Ignore remote travel requests while disarmed
+      }
       cmd_timeout_feed(&cmdTimeoutState, nowMs);
       velocitySetpoint = constrain(parsed.vel_mps, -VELOCITY_MAX, VELOCITY_MAX);
       break;
@@ -953,19 +993,27 @@ void loop() {
   const unsigned long loopStartUs = micros();
   const unsigned long loopStartMs = millis();
   bool loopStalledNow = false;
-  if (lastLoopEndMs != 0 && (loopStartMs - lastLoopEndMs) >= LOOP_STALL_THRESHOLD_MS) {
+  // Measure start-to-start so time spent INSIDE the previous pass is counted.
+  if (motorOutputEnabled && prevLoopStartMs != 0 &&
+      (loopStartMs - prevLoopStartMs) >= LOOP_STALL_THRESHOLD_MS) {
     loopStalledNow = true;
-    if (motorOutputEnabled) {
-      forceImmediateMotorStop(FAULT_LOOP_STALL);
-      Serial.printf("⚠️  LOOP STALL: %lu ms gap while armed — motors latched OFF\n",
-                    loopStartMs - lastLoopEndMs);
-    }
+    forceImmediateMotorStop(FAULT_LOOP_STALL);
+    Serial.printf("⚠️  LOOP STALL: %lu ms gap while armed — motors latched OFF\n",
+                  loopStartMs - prevLoopStartMs);
   }
+  prevLoopStartMs = loopStartMs;
+
+  // Flush any buffered post-stop IMU_DIAG snapshot non-blockingly when TX has room.
+  flushPendingImuDiag();
 
   // Bounded nonblocking serial command processing (max 64 bytes per loop pass)
+  if (lineParserState.in_frame && (loopStartMs - lastRxCharMs) > LINE_FRAME_TIMEOUT_MS) {
+    line_parser_init(&lineParserState);  // drop truncated partial frame
+  }
   int rxBudget = 64;
   while (rxBudget-- > 0 && Serial.available()) {
     char cmd = Serial.read();
+    lastRxCharMs = millis();
     if (lineParserState.in_frame || cmd == '#') {
       ParsedLineCommand parsed;
       if (line_parser_feed_char(&lineParserState, cmd, &parsed)) {
@@ -1012,13 +1060,15 @@ void loop() {
               const bool preArmed = motorOutputEnabled;
               const float reqL = leftMotorCurrent;
               const float reqR = rightMotorCurrent;
+              const float preTxL = lastTxLeftA;
+              const float preTxR = lastTxRightA;
               forceImmediateMotorStop(FAULT_IMU_INVALID_SAMPLE);
-              captureAndLogImuFaultDiag(FAULT_IMU_INVALID_SAMPLE, preArmed, reqL, reqR);
+              captureAndLogImuFaultDiag(FAULT_IMU_INVALID_SAMPLE, preArmed, reqL, reqR, preTxL, preTxR);
             }
             continue;
           }
           if (!imu_record_rv_sample(&imuFreshness, millis(), sensorValue.timestamp)) {
-            continue;  // reject replayed non-zero sensor timestamp
+            continue;  // reject replayed/backwards non-zero sensor timestamp
           }
 
           imuDataReceived = true;
@@ -1076,13 +1126,15 @@ void loop() {
               const bool preArmed = motorOutputEnabled;
               const float reqL = leftMotorCurrent;
               const float reqR = rightMotorCurrent;
+              const float preTxL = lastTxLeftA;
+              const float preTxR = lastTxRightA;
               forceImmediateMotorStop(FAULT_IMU_INVALID_SAMPLE);
-              captureAndLogImuFaultDiag(FAULT_IMU_INVALID_SAMPLE, preArmed, reqL, reqR);
+              captureAndLogImuFaultDiag(FAULT_IMU_INVALID_SAMPLE, preArmed, reqL, reqR, preTxL, preTxR);
             }
             continue;
           }
           if (!imu_record_gyro_sample(&imuFreshness, millis(), sensorValue.timestamp)) {
-            continue;  // reject replayed non-zero sensor timestamp
+            continue;  // reject replayed/backwards non-zero sensor timestamp
           }
 
           // Gyro Y axis = pitch rate. Sign: positive = tilting forward.
@@ -1119,22 +1171,30 @@ void loop() {
     bool gyroFreshNow = imu_is_gyro_fresh(&imuFreshness, imuNowMs, IMU_DATA_TIMEOUT_MS);
     bool rvLost = imuFreshness.rv_received && !rvFreshNow;
     bool gyroLost = imuFreshness.gyro_received && !gyroFreshNow;
-    bool neverSent = !imuFreshness.rv_received && (imuNowMs > 3000);
+    bool neverSent = (imuReadCount == 0) && (imuNowMs - setupDoneMs > 3000);
+    static bool gyroOnlyLoss = false;
 
     if (!imuDataReceived) {
       imuFailCount++;
     }
 
-    if (rvLost || gyroLost || neverSent) {
+    if (rvLost || gyroLost || neverSent || imuTimeoutActive) {
       if (!imuTimeoutActive) {
-        const uint32_t staleReason = gyroLost ? FAULT_IMU_STALE_GYRO : FAULT_IMU_STALE_RV;
+        // Gyro (100 Hz) crosses the timeout limit up to 10 ms before RV when both
+        // stop, so classify as gyro-only only if RV is still arriving.
+        const bool rvStillFlowing = imuFreshness.rv_received &&
+          (imuNowMs - imuFreshness.last_rv_arrival_ms) <= 25UL;
+        gyroOnlyLoss = gyroLost && rvStillFlowing;
+        const uint32_t staleReason = gyroOnlyLoss ? FAULT_IMU_STALE_GYRO : FAULT_IMU_STALE_RV;
         const bool preArmed = motorOutputEnabled;
         const float reqL = leftMotorCurrent;
         const float reqR = rightMotorCurrent;
+        const float preTxL = lastTxLeftA;
+        const float preTxR = lastTxRightA;
         // Stop-before-diagnostics: revoke authorization and transmit 0 A to
         // both sides BEFORE any passive diagnostic capture, print, or recovery.
         forceImmediateMotorStop(staleReason);
-        captureAndLogImuFaultDiag(staleReason, preArmed, reqL, reqR);
+        captureAndLogImuFaultDiag(staleReason, preArmed, reqL, reqR, preTxL, preTxR);
         imu_freshness_invalidate(&imuFreshness);
         imuTimeoutActive = true;
         imuDataFresh = false;
@@ -1145,11 +1205,11 @@ void loop() {
       }
 
       static unsigned long lastIMUWarning = 0;
-      if (millis() - lastIMUWarning > 2000) {
+      if ((neverSent || imuReadCount > 0) && (millis() - lastIMUWarning > 2000)) {
         if (neverSent) {
           Serial.printf("\n⚠️  IMU NEVER SENT DATA! Init looked OK but no rotation vectors after %lu ms\n", millis());
           Serial.println("   Likely cause: I2C bus marginal — init ACKs but sensor can't sustain transfer");
-        } else if (gyroLost && !rvLost) {
+        } else if (gyroOnlyLoss) {
           Serial.printf("\n⚠️  IMU GYROSCOPE STALE! Last gyro update exceeded %lu ms\n", IMU_DATA_TIMEOUT_MS);
         } else {
           Serial.printf("\n⚠️  IMU COMMUNICATION LOST! Last update: %lu ms ago\n", millis() - lastIMUUpdate);
@@ -1169,9 +1229,16 @@ void loop() {
       const bool preArmed = motorOutputEnabled;
       const float reqL = leftMotorCurrent;
       const float reqR = rightMotorCurrent;
-      // Stop-before-diagnostics: revoke authorization and transmit 0 A first.
-      forceImmediateMotorStop(FAULT_IMU_RESET);
-      captureAndLogImuFaultDiag(FAULT_IMU_RESET, preArmed, reqL, reqR);
+      const float preTxL = lastTxLeftA;
+      const float preTxR = lastTxRightA;
+      // The expected reset after begin_I2C() is not a fault while disarmed.
+      // Any reset while armed, and every later reset, still stops and latches.
+      const bool expectedStartupReset = ignoreNextImuReset && !preArmed;
+      if (!expectedStartupReset) {
+        // Stop-before-diagnostics: revoke authorization and transmit 0 A first.
+        forceImmediateMotorStop(FAULT_IMU_RESET);
+        captureAndLogImuFaultDiag(FAULT_IMU_RESET, preArmed, reqL, reqR, preTxL, preTxR);
+      }
       imu_freshness_invalidate(&imuFreshness);
       imuDataFresh = false;
       imuTimeoutActive = true;
@@ -1423,6 +1490,12 @@ void loop() {
     };
     safetyCutoffActive = should_safety_cutoff(&state);
 
+    // Immediate tilt latch & stop BEFORE any safety print or 5 ms dispatch wait.
+    if (motorOutputEnabled && !angle_is_balanceable(roll)) {
+      forceImmediateMotorStop(FAULT_TIPOVER);
+      Serial.println("⚠️  TIP-OVER LATCH: Robot tipped past 25° while armed — motors latched OFF");
+    }
+
     // Track balance state transitions to prevent continuous PID rearming.
     // Without this guard, rearmVelocityPID()/rearmYawPID() would zero their
     // outputs every loop() pass (~500 Hz), making the velocity loop a no-op.
@@ -1510,13 +1583,24 @@ void loop() {
     pendingRightCurrent = rightMotorCurrent;
   }
   interrupts();
+  // Check elapsed loop execution time RIGHT BEFORE motor dispatch so a slow
+  // pass cannot dispatch stale output before the next iteration starts.
+  if (motorOutputEnabled && (millis() - loopStartMs) >= LOOP_STALL_THRESHOLD_MS) {
+    loopStalledNow = true;
+    forceImmediateMotorStop(FAULT_LOOP_STALL);
+    Serial.printf("⚠️  LOOP STALL: %lu ms inside loop while armed — motors latched OFF\n",
+                  millis() - loopStartMs);
+  }
+
   if (pendingMotorCommand && (millis() - lastMotorCommandWrite >= MOTOR_COMMAND_UPDATE_INTERVAL_MS)) {
+    const unsigned long dispatchNowMs = millis();
+    const bool rvFreshAtDispatch = imu_is_rv_fresh(&imuFreshness, dispatchNowMs, IMU_DATA_TIMEOUT_MS);
     BalanceState authState = {
       .imu_working = imuWorking,
-      .imu_data_fresh = imuDataFresh,
+      .imu_data_fresh = rvFreshAtDispatch,
       .first_imu_data_received = firstImuDataReceived,
       .first_imu_data_time = firstImuDataTime,
-      .current_time = millis(),
+      .current_time = dispatchNowMs,
       .roll = roll,
       .angle_input = angleInput,
       .angle_setpoint = angleSetpoint,
@@ -1527,7 +1611,7 @@ void loop() {
     };
     MotorAuthInput authIn = {
       .balance = &authState,
-      .gyro_data_fresh = imu_is_gyro_fresh(&imuFreshness, authState.current_time, IMU_DATA_TIMEOUT_MS),
+      .gyro_data_fresh = imu_is_gyro_fresh(&imuFreshness, dispatchNowMs, IMU_DATA_TIMEOUT_MS),
       .motor_link_faulted = motor_link_is_faulted(&motorLinkState),
       .loop_stalled = loopStalledNow,
       .requested_left_a = pendingLeftCurrent,
@@ -1579,11 +1663,11 @@ void loop() {
         float yawError = yaw - yawSetpoint;
         const char* modeStr = (controlMode == MODE_DIAGNOSTIC) ? "DIAG" : "PID";
         // Seq/ms distinguish "firmware never generated" vs "host delivered late".
-        Serial.printf("R:%.2f,P:%.2f,Y:%.2f,AI:%.2f,Err:%.2f,YawErr:%.2f,Vel:%.3f,RawVel:%.3f,VelSet:%.3f,VelPID:%.3f,RollOut:%.2f,YawOut:%.2f,Left:%.2f,Right:%.2f,Setpt:%.2f,Mode:%s,Yaw:%s,Log:%s,GyroRate:%.4f,Seq:%lu,Ms:%lu,LoopUs:%lu,MaxLoopUs:%lu\n",
+        Serial.printf("R:%.2f,P:%.2f,Y:%.2f,AI:%.2f,Err:%.2f,YawErr:%.2f,Vel:%.3f,RawVel:%.3f,VelSet:%.3f,VelPID:%.3f,RollOut:%.2f,YawOut:%.2f,Left:%.2f,Right:%.2f,Setpt:%.2f,Mode:%s,Yaw:%s,Log:%s,GyroRate:%.4f,Seq:%lu,Ms:%lu,LoopUs:%lu,MaxLoopUs:%lu,Arm:%d\n",
                      roll, pitch, yaw, angleInput, angleError, yawError, filteredVelocity, avgVelocity, velocitySetpoint, angleSetpointFromVel,
                      motorCurrent, yawOutput, leftMotorCurrent, rightMotorCurrent, angleSetpoint,
                      modeStr, yawControlEnabled ? "ON" : "OFF", loggingEnabled ? "ON" : "OFF", gyroRollRate,
-                     telemetrySeq, millis(), lastLoopUs, maxLoopUs);
+                     telemetrySeq, millis(), lastLoopUs, maxLoopUs, motorOutputEnabled ? 1 : 0);
 
         // After a long TX starvation streak, emit one compact recovery line.
         if (recoveredStreak >= 10 && Serial.availableForWrite() >= 120) {
@@ -1633,7 +1717,6 @@ void loop() {
   if (thisLoopUs > maxLoopUs) maxLoopUs = thisLoopUs;
   if (thisLoopUs > telemetryMaxLoopUs) telemetryMaxLoopUs = thisLoopUs;
   lastLoopUs = thisLoopUs;
-  lastLoopEndMs = millis();
 
   // Heartbeat LED
   static unsigned long lastHeartbeat = 0;
@@ -1710,12 +1793,22 @@ void handleCommand(char cmd) {
       telemetryMaxImuDrainUs = 0;
       telemetryMaxImuDrainEvents = 0;
       lastTelemetryDiagMs = 0;
+      line_parser_init(&lineParserState);
+      velocitySetpoint = 0.0;
+      angleSetpointFromVel = 0.0;
+      lastAngleSetpointFromVel = 0.0f;
+      yawSetpoint = yaw;
+      cmd_timeout_init(&cmdTimeoutState);
       host_guard_on_connect(&hostSessionGuard, millis());
       Serial.println("\n✅ Data streaming FORCED ON");
       break;
     
     // DIAGNOSTIC MODE
     case 'd':
+      if (motorOutputEnabled) {
+        Serial.println("⚠️  Mode switch ('d') REJECTED while armed — disarm first");
+        break;
+      }
       controlMode = (controlMode == MODE_DIAGNOSTIC) ? MODE_PID : MODE_DIAGNOSTIC;
       if (controlMode == MODE_DIAGNOSTIC) {
         Serial.println("🔧 DIAGNOSTIC MODE: Direct angle→current mapping (no PID)");
@@ -1726,6 +1819,10 @@ void handleCommand(char cmd) {
     
     // === CHANGED === v = toggle velocity loop (single-loop mode when off). 6/V = decrease/increase setpoint.
     case 'v':
+      if (motorOutputEnabled) {
+        Serial.println("⚠️  Mode switch ('v') REJECTED while armed — disarm first");
+        break;
+      }
       if (FORCE_SINGLE_LOOP_MODE) {
         Serial.println("Velocity loop disabled by FORCE_SINGLE_LOOP_MODE (compile-time)");
       } else {
@@ -1896,6 +1993,10 @@ void handleCommand(char cmd) {
     // SAVE SETTINGS
     case 'k':
     case 'K':
+      if (motorOutputEnabled) {
+        Serial.println("⚠️  EEPROM save ('k') REJECTED while armed — disarm first");
+        break;
+      }
       saveSettings();
       Serial.println("✅ Settings saved to EEPROM");
       break;
@@ -1903,6 +2004,10 @@ void handleCommand(char cmd) {
     // LOAD SETTINGS
     case 'g':
     case 'G':
+      if (motorOutputEnabled) {
+        Serial.println("⚠️  EEPROM load ('g') REJECTED while armed — disarm first");
+        break;
+      }
       if (loadSettings()) {
         applyBalanceTunings();
         balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
