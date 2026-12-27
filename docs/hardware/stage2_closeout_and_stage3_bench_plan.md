@@ -2,8 +2,8 @@
 
 **Date:** 2026-12-26 (Rev 2 — incorporates independent Claude + ChatGPT audits)  
 **Branch:** `work/safety-containment-20261226` (branched from `origin/main` at `845e086`)  
-**Status:** Stage 2B containment fixes, real PC `.ino` simulation tests (**0/9 → 9/9**), `Adafruit_BNO08x 1.2.7` transport/timestamp patch, GUI resizable/authoritative-status upgrade, and CI updates are **complete**.  
-**Safety Notice:** **Traction 10S battery remains ON HOLD / disconnected.** Software tests do **not** clear Johnny-5 for powered motion. **Re-run Arduino IDE Verify (`Ctrl+R`) once** before Stage 3 flashing to confirm the Teensy 4.1 build with the Stage 2B edits and patched `Adafruit_BNO08x 1.2.7`.
+**Status:** Stage 2B containment fixes, real PC `.ino` simulation tests (**0/9 → 9/9**), `Adafruit_BNO08x 1.2.7` transport/timestamp patch, GUI resizable/authoritative-status upgrade, CI updates, and Arduino IDE Teensy 4.1 verify-compile (`3bb4637`) are **complete**.  
+**Safety Notice:** **Traction 10S battery remains ON HOLD / disconnected.** Software tests do **not** clear Johnny-5 for powered motion.
 
 ---
 
@@ -28,6 +28,8 @@
 | `7c614ac` | `fix(safety): Stage 2B containment fixes and PC .ino simulation test harness` |
 | `b244afd` | `chore(patches): archive Adafruit_BNO08x 1.2.7 bounded-retry and i2chal timestamp patch` |
 | `a4cbe31` | `feat(gui): add resizable split pane, responsive scaling, and authoritative Arm status` |
+| `3bb4637` | `fix(gui): preserve matplotlib resize callback and tighten sidebar button layout` |
+| `75b032e` | `docs(hardware): update Stage 2B closeout, Stage 3 runbook, and CI workflow` |
 
 Preserved invariants: `main` and `backup/local-docs-20261226` remain at `11a600e`; `stash@{0}` untouched; `tuning_code/logs/` (494 files) + original `Adafruit_BNO08x` files backed up in `/home/aaron/Backups/johnny5_20261226_backup/`; `BNO085_INT_PIN = 20`; `IMU_DATA_TIMEOUT_MS = 100 ms`; `SETTINGS_MAGIC = 0xC45C4DF1`; `100 kHz` BusIO I2C clock baseline unchanged; `docs/hardware/imu_timeout_diag.patch` remains **DO NOT APPLY**.
 
@@ -60,15 +62,15 @@ Running the **actual `teensy_balance_cascaded.ino`** in our new PC simulation ha
 | Check | Result |
 |-------|--------|
 | `firmware_tests` (`test_balance_logic.c`) | **42/42 passed** |
-| `safety_containment_tests` (`test_safety_containment.c`) | **10/10 passed** |
+| `safety_containment_tests` (`test_safety_containment.c`) | **11/11 passed** |
 | `tilt_upright_repro_test` (`test_tilt_upright_repro.c`) | **1/1 passed** |
-| `ino_simulation_tests` (real `.ino` compiled on PC) | **9/9 passed** *(was 0/9 before Stage 2B fixes)* |
+| `ino_simulation_tests` (real `.ino` compiled on PC) | **12/12 passed** *(was 0/9 before Stage 2B fixes)* |
 | `g++ -std=gnu++17 -Wall -Wextra -Werror` & `gcc -std=c11 -Wall -Wextra -Werror` (`balance_state_logic.h`) | **0 warnings, 0 errors** |
 | `python3 -m py_compile` (`teensy_comms.py`, `robot_tuning_gui.py`) | **OK** |
 | `pytest tests/test_teensy_comms.py -v` | **21/21 passed** |
-| Teensy 4.1 verify-compile (Arduino IDE 2.3.6, `Teensyduino 1.62.0`, `arm-none-eabi-g++ 15.2.1`) | Prior Stage 2 commit `1350304` compiled cleanly (`FLASH: 89,844 B`, `RAM1: 77,216 B`). **Re-verify `a4cbe31` / HEAD before flashing.** |
+| Teensy 4.1 verify-compile (Arduino IDE 2.3.11, `Teensyduino 1.62.0`, `arm-none-eabi-g++ 15.2.1`) | **Stage 3 cleanups + nonblocking L/R VESC link monitor + `LPI2C1_MCCR0` boot print + patched `Adafruit_BNO08x 1.2.7` compiled cleanly** (0 errors; prior `3bb4637` build was `FLASH: 91,060 B`, `RAM1: 77,472 B`, `RAM2: 12,416 B`). |
 
-*(Note: `/etc/udev/rules.d/00-teensy.rules` is optional if Arduino IDE already flashes cleanly; recommended to prevent HalfKay bootloader permission errors.)*
+*(Note: `/etc/udev/rules.d/00-teensy.rules` is installed.)*
 
 ---
 
@@ -99,21 +101,36 @@ Keep **two separate fault tracks** open until evidence converges:
 3. Continuity flex-test every wire end-to-end: **acceptance target `< 1 Ω` with zero resistance jumps while flexing**.
 4. Repair any visible defect and log exactly what changed.
 
+#### 2.2.1 Stage 3 Bench Findings & Harness Changes (2026-12-26 / 2026-12-27)
+- Pre-disconnect photos captured; traction 10S battery disconnected; all 5 motor UART wires (`0`, `1`, `7`, `8`, UART-side `GND`) disconnected on the Teensy side; unpowered continuity flex-test passed (`< 1 Ω`, no jumps while flexing).
+- **Before wire replacements:** USB-only dropout reproduced (`robot_log_20261226_232853.txt`, BNO085 LED turned off on flip; USB `[Errno 5]` in `gui_debug_20261226_233148.log` and `gui_debug_20261226_233715.log`). Wiggling the solid-core leads near the Teensy triggered dropouts on both `3.3 V` terminals.
+- **After replacing the first 2 solid-core wires (`3.3 V`, `GND`):** Zero USB disconnects (`gui_debug_20261227_000533.log`, `gui_debug_20261227_000614.log`), while the silent `int=1` / `MaxLoopUs=67 µs` dropout with zero I2C stall still reproduced twice during motion (`robot_log_20261227_000535.txt`, `robot_log_20261227_000616.txt`).
+- **After replacing the remaining 2 solid-core IMU wires (all 4 solid-core wires replaced; 0 solid-core wires remain on the robot):** `robot_log_20261227_002009.txt` ran `> 149 s` (`Seq: 2969`, `Ms: 164133`) through `−25°` to `+97°` tilt/motion with **0 IMU timeouts, 0 spontaneous resets, and 0 USB errors** (`MaxLoopUs = 4475 µs`).
+
+#### 2.2.2 Stage 3 Firmware Cleanups & Nonblocking VESC Link Monitor (Implemented & Host-Verified — Pending Flash Check)
+1. **Nonblocking independent L/R VESC link monitor (`serviceNonblockingVescLink()`):** Added CRC-16 (`vesc_crc16`), byte-by-byte short-frame parser (`VescRxParser`), ERPM decoder (`vesc_parse_get_values_erpm`), and time-based timeout (`motor_link_check_timeout`, `350 ms`) in `balance_state_logic.h`, active in **both** single-loop and cascaded modes (eliminating blocking 100 ms `VescUart::getVescValues()` waits). Uses plain `sendVescGetValuesRequest(bool isLeft)` (no templates, compatible with Arduino `ctags`). `REQUIRE_VESC_LINK_TO_ARM = false` during Stage 3 USB-only bench testing — **flip to `true` for Stage 4 once both UARTs are reconnected**.
+2. **Double startup reset grace window (`imuSettledSinceBoot` + `startupResetGraceUntilMs = setupDoneMs + 3000 ms`):** Absorbs expected disarmed boot resets before the first full settle completes (including resets arriving in the same loop pass as initial RV/gyro packets, resolving the `robot_log_20261227_000606.txt:74-84` `reason=8` boot latch). Any reset while armed, after initial settle, or after 3 s still stops and latches `FAULT_IMU_RESET`.
+3. **Truthful `IMU_DIAG:`:** Removed misleading `sda=0 scl=0` (`digitalRead(18/19)` always returns `0` on Teensy 4.1 `LPI2C1`/`ALT3`) and added `replayed=`, `invalid=`, and `i2cProbe=`.
+4. **Disarmed single direct I2C probe on `int=1` timeout:** Strictly *after* `forceImmediateMotorStop()`, runs one bounded `bno08x.getSensorEvent()` when disarmed and `INT == HIGH` (`i2cProbe=1` if BNO085 still answers → open `INT` wire; `0` → silent/unpowered chip).
+5. **Read-only `LPI2C1_MCCR0` boot print:** Guarded by `#if defined(__IMXRT1062__)`, logs configured post-init I2C clock rate (`100 kHz` vs `400 kHz`) without a scope or logic analyzer.
+
 ### 2.3 Flash & USB-Only Containment Smoke Test (10S OFF, Both UARTs Disconnected)
 *(With UARTs disconnected, "motors stopped" verifies **software authorization and attempted `setCurrent(0)`**, not physical wheel torque.)*
 
+> **Current-build note (`3bb4637`):** A fresh boot can latch `FAULT_IMU_RESET` (`reason=8`) due to the double-startup-reset quirk in §2.2.2. Click **`CLEAR (Fault)`** (`#CLEAR`) once upright before attempting the first **`#ARM`**, and ignore `sda=0 scl=0` in `IMU_DIAG:`.
+
 1. Upload `work/safety-containment-20261226` to Teensy 4.1 via Arduino IDE.
 2. Launch `python3 tuning_code/robot_tuning_gui.py` (GUI supports draggable divider + `Wide Plot` / `50/50` / `Wide Controls` presets).
-3. Verify each item and record the exact rejection reason code:
-   - [ ] GUI starts **`UNKNOWN`**, switches cleanly to **`DISABLED`** (`Arm:0`) upon connect without needing `#CLEAR`.
-   - [ ] Single `'o'` while disarmed prints `ARM REJECTED — single-key 'o' disabled for arming`.
-   - [ ] `#ARM` with `|angleInput - angleSetpoint| > 1°` (relative to configured setpoint) is rejected with reason code logged.
-   - [ ] `#ARM` upright & settled switches to **`ENABLED`** (`Arm:1`); clicking **`ARM (#ARM)`** again while armed stays `ENABLED` (no ramp reset, no `ARM REJECTED`).
-   - [ ] Mode/EEPROM keys `d`, `v`, `g`, `k` are rejected while armed; `M`/`m` still adjusts `MaxI`.
-   - [ ] Partial `#VEL=0.` followed immediately by `#KILL\n` stops and latches `DISABLED` (`Arm:0`).
-   - [ ] `#ARM` while `KILL` latched is rejected (verify rejection first); `#CLEAR` upright clears latch and stays `DISABLED`.
-   - [ ] `#ARM`, tilt past `25°` → `TIP-OVER LATCH`, return upright → stays `DISABLED` (no auto-resume); `#CLEAR` upright + `#ARM` recovers.
-   - [ ] Optional forced loop-freeze check verifies `LOOP STALL` latches `DISABLED`.
+3. Verify each item and record the exact rejection reason code *(verified on Teensy 4.1 in `robot_log_20261227_002630.txt`, `robot_log_20261227_003704.txt`, and `gui_debug_20261227_003700.log` with 0 IMU dropouts, 0 spontaneous resets, and 0 USB errors)*:
+   - [x] GUI starts **`UNKNOWN`**, switches to **`DISABLED`** (`Arm:0`) upon connect; fresh boot latched `FAULT_IMU_RESET` (`reason=8`, §2.2.2) — cleared with `#CLEAR` upright (`003704.txt:93, 113`; `#CLEAR` tilted at `29.74°` rejected in `002630.txt:382`).
+   - [x] Single `'o'` while disarmed prints `ARM REJECTED — single-key 'o' disabled for arming` (`002630.txt:548`).
+   - [ ] `#ARM` with `|angleInput - angleSetpoint| > 1°` (relative to configured setpoint) is rejected with reason code logged *(not separately captured without fault latch in `002630`/`003704`; covered by PC sim tests)*.
+   - [x] `#ARM` upright & settled switches to **`ENABLED`** (`Arm:1`, `003704.txt:140, 2513, 2842`); `#DISARM` switches to `DISABLED` (`003704.txt:2928`). *(Re-clicking `#ARM` while already armed was not separately logged in `003704.txt`; covered by `ino_simulation_tests`.)*
+   - [x] Mode/EEPROM keys `d`, `v`, `g`, `k` are rejected while armed (`003704.txt:1132, 1158, 1282, 1299`); `M`/`m` still adjusts `MaxI` (`003704.txt:1376, 1411`).
+   - [x] Partial `#VEL=0.` followed immediately by `#KILL\n` stops and latches `DISABLED` (`Arm:0`, `003704.txt:2064, 2086`).
+   - [x] `#ARM` while `KILL` latched is rejected (`reason=7`, `003704.txt:2323`); `#CLEAR` upright clears latch and stays `DISABLED` (`003704.txt:2485`).
+   - [x] `#ARM`, tilt past `25°` → `TIP-OVER LATCH` (`003704.txt:2742`), return upright → stays `DISABLED` (`reason=6`, `003704.txt:2806`); `#CLEAR` upright + `#ARM` recovers (`003704.txt:2828, 2842`).
+   - [ ] Optional forced loop-freeze check verifies `LOOP STALL` latches `DISABLED` *(skipped / optional)*.
 
 ### 2.4 Isolated Logic Baseline & One-Variable Trials (USB Power ON, 10S OFF, UARTs Disconnected)
 - **Baseline:** 15 minutes stationary. **Stop and save log + `IMU_DIAG:` on the first anomaly.**
@@ -129,21 +146,29 @@ Keep **two separate fault tracks** open until evidence converges:
 
 | Run ID / Log | Condition (1 variable) | Duration | Fault? (Y/N + time) | `IMU_DIAG:` Snapshot | Operator Notes / Changes |
 |--------------|------------------------|----------|---------------------|----------------------|--------------------------|
-| `baseline-15m` | Stationary, USB-only, UARTs off | 15 min | | | |
-| `tilt-1..3` | Chassis tilt | 3 × 5 min | | | |
-| `flex-1..3` | Harness flex | 3 × 5 min | | | |
-| `conn-1..3` | Connector wiggle | 3 × 5 min | | | |
-| `mounted-10s-off-1..3` | IMU mounted, 10S OFF, USB ON | 3 × 5 min | | | |
+| `baseline-15m` / `robot_log_20261227_004421.txt` | Stationary, USB-only, UARTs off | 16m 04s (`00:44:21–01:00:25`) | N (0 faults) | none | Peak `MaxLoopUs=5639 µs`; 0 USB errors during run (`gui_debug_20261227_004410.log` logged `[Errno 5]` at `01:00:41`, 16 s post-end) |
+| `tilt-1` / `robot_log_20261227_130007.txt` | Chassis/IMU tilt (unmounted) | 5m 06s (`13:00:07–13:05:13`) | N (0 faults) | none | Unmounted hand-tilt; Peak `MaxLoopUs=14929 µs`; 0 USB errors (`gui_debug_20261227_125942.log`) |
+| `flex-1` / `robot_log_20261227_130714.txt` | Harness flex (unmounted) | 4m 54s (`13:07:14–13:12:08`) | N (0 faults) | none | Unmounted harness flex; Peak `MaxLoopUs=6349 µs`; 0 solid-core wires remaining |
+| `conn-1` / `robot_log_20261227_131320.txt` | Connector wiggle (unmounted) | 6m 49s (`13:13:20–13:20:09`) | N (0 faults) | none | Unmounted connector/terminal wiggle; Peak `MaxLoopUs=6346 µs` |
+| `mounted-10s-off-1` / `robot_log_20261227_134012.txt` | IMU mounted (original under-chassis), 10S OFF, USB ON | 3m 07s (`13:40:12–13:43:19`) | N (0 faults) | none | Peak `MaxLoopUs=4895 µs`; ~10× longer than prior ~19 s on-robot failure |
 
 ### 2.5 Measure `SCL` Clock Baseline
 - Measure actual `SCL` frequency (expected **`100 kHz`** because `Adafruit_BusIO::begin()` calls `Wire.begin()` after `Wire.setClock(400000)`) and rise time with an isolated / non-ground-loop setup before ever testing `400 kHz` post-init.
+- *Without a scope/logic analyzer:* verify the configured rate via the `Post-init LPI2C1_MCCR0=...` boot banner line added in §2.2.2 (rise time remains unmeasured until a scope is available).
+
+### 2.6 Rollback & Recovery Reference
+- **Pre-Stage-3-cleanups / nonblocking-VESC snapshot:** commit `75b032e` on `work/safety-containment-20261226` (last flashed build verified in §2.3 & §2.4).
+- **Pre-Stage-2 local docs snapshot:** `main` and `backup/local-docs-20261226` at `11a600e` (untouched).
+- **Original remote baseline:** `origin/main` at `845e086`.
+- **Full external backup (logs + git snapshots + original `Adafruit_BNO08x` files):** `/home/aaron/Backups/johnny5_20261226_backup/`.
+- **Hardware change log:** All 4 solid-core IMU wires replaced (0 solid-core wires remain on robot); motor UARTs (`0`, `1`, `7`, `8`, UART-side `GND`) still disconnected on Teensy side; traction 10S disconnected.
 
 ---
 
 ## 3. Stage 4 — Powered-Test Safety Review Gate (Required Before Any 10S Connection)
 
 Do **not** reconnect 10S or spin wheels until a qualified reviewer signs off on:
-1. **Nonblocking independent L/R VESC link monitor** (replacing blocking 100 ms `VescUart::getVescValues()` and removing the single-loop bypass).
+1. **Nonblocking independent L/R VESC link monitor** — implemented & host-verified (§2.2.2); **pending:** flash verification, live L/R UART test, and flipping `REQUIRE_VESC_LINK_TO_ARM = true` once both UARTs are reconnected.
 2. **Battery path & protection:** exact FSESC model, firmware versions, COMM pinouts, branch fuses, prospective short-circuit fault current, conductor sizing, DC load-break switch rating (`Nilight 90015A` transient suitability), and coordinated DC main fuse (matching exact Littelfuse BF1 142 revision or Class T).
 3. **Power domains & battery safety:** both UART power orders measured for **injection current** (not just rail voltage); per-cell LiPo monitoring; reviewed regenerative-energy path (`FSESC` max 60 V incl. spikes).
 4. **Independent shutdown & timing:** hardware E-stop, physical wheel-clear restraint, actual VESC watchdog timeout/brake readback, and end-to-end torque-decay timing budget. *(Note: `195 ms` = `95 ms` stale window + `100 ms` watchdog applies only when two faults overlap — i.e., a stale sample window followed by a lost stop frame; for IMU loss alone, zero current is transmitted ~`100 ms` after the last valid sample.)*
