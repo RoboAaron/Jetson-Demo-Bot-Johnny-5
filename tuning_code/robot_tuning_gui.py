@@ -99,13 +99,16 @@ class SerialReader:
             'velocity_setpoint': 0.0,  # Target velocity in m/s
             'vel_scale': 1.0,          # IMU velocity estimator scale (n/N)
             'use_vel_loop': False,   # Velocity loop ON/OFF (cascaded mode)
-            'motor_output_enabled': True,  # Dry-run motor output state (o toggle)
+            'motor_output_enabled': False,  # Boots DISARMED (Stage 2 containment)
             'fine_adjust': False   # When True, firmware uses smaller step sizes for live param keys
         }
         
         # Control direction state
         self.roll_sign_inverted = False
         self.motor_directions_swapped = True
+        # Latest containment / IMU_DIAG readout (updated only on non-R: event lines)
+        self.last_safety_event = ""
+        self.last_imu_diag = ""
         
         # Plot data (circular buffers)
         self.plot_data = {
@@ -267,14 +270,14 @@ class SerialReader:
             self.log_file.write(f"# Baud Rate: {DEFAULT_BAUD}\n")
             self.log_file.write("#\n")
             self.log_file.write("# Data Format:\n")
-            self.log_file.write("#   R:Roll(°), P:Pitch(°), Y:Yaw(°), Err:RollError(°), YawErr:YawError(°),\n")
-            self.log_file.write("#   RollOut:RollPID_Output(A), YawOut:YawPID_Output(A), Left:LeftMotor(A), Right:RightMotor(A),\n")
-            self.log_file.write("#   Setpt:Setpoint(°), Drive:DriveOffset(°), Mode:ControlMode, Yaw:YawControl, Log:LoggingStatus\n")
+            self.log_file.write("#   R:Roll(°), P:Pitch(°), Y:Yaw(°), AI:FilteredAngle(°), Err:RollError(°), YawErr:YawError(°),\n")
+            self.log_file.write("#   RollOut:RollPID_Output(A), YawOut:YawPID_Output(A), Left/Right: computed demand(A),\n")
+            self.log_file.write("#   Setpt:Setpoint(°), Mode:ControlMode, Yaw:YawControl, Log:LoggingStatus, Seq, Ms, LoopUs, MaxLoopUs\n")
             self.log_file.write("#\n")
-            self.log_file.write("# Motor Commands:\n")
-            self.log_file.write("#   Curr value is the motor current command sent to VESCs (important for PID tuning!)\n")
-            self.log_file.write("#   Lines with '*** MOTOR CMD:' highlight motor command data\n")
-            self.log_file.write("#   Lines with '>>> COMMAND:' show commands sent from GUI to robot\n")
+            self.log_file.write("# Motor Commands & Containment Diagnostics:\n")
+            self.log_file.write("#   Left/Right in R: lines are COMPUTED current demands, NOT measured VESC motor current.\n")
+            self.log_file.write("#   Lines with 'IMU_DIAG:' are passive post-stop snapshots (int/sda/scl/ages/bootRst/txL/txR).\n")
+            self.log_file.write("#   Lines with '>>> COMMAND:' show commands sent from GUI (#ARM, #DISARM, #CLEAR, #KILL, tuning keys).\n")
             self.log_file.write("#\n")
             self.log_file.write("# " + "="*70 + "\n\n")
             self.log_file.flush()
@@ -919,25 +922,43 @@ class SerialReader:
             with self.lock:
                 self.roll_sign_inverted = (match.group(1) == "INVERTED")
 
-        # Stage 2 containment: force GUI status to DISABLED on IMU_DIAG or any fault latch
-        if line.startswith('IMU_DIAG:') or any(tag in line for tag in (
-            'TIP-OVER LATCH',
-            'REMOTE KILL (#KILL)',
-            'LOOP STALL',
-            'VESC LINK LOST',
-            'IMU COMMUNICATION LOST',
-            'IMU GYROSCOPE STALE',
-            'Motor Output: ARM REJECTED',
-        )):
-            tuning_updates['motor_output_enabled'] = False
+        # Stage 2 containment: skip string scans on high-frequency R: lines
+        new_safety_event = None
+        new_imu_diag = None
+        if not line.startswith('R:'):
+            if line.startswith('IMU_DIAG:'):
+                stripped = line.strip()
+                tuning_updates['motor_output_enabled'] = False
+                new_imu_diag = stripped
+                new_safety_event = stripped
+            elif any(tag in line for tag in (
+                'TIP-OVER LATCH',
+                'REMOTE KILL (#KILL)',
+                'LOOP STALL',
+                'VESC LINK LOST',
+                'IMU COMMUNICATION LOST',
+                'IMU GYROSCOPE STALE',
+                'Motor Output: ARM REJECTED',
+                '#CLEAR REJECTED',
+            )):
+                tuning_updates['motor_output_enabled'] = False
+                new_safety_event = line.strip()
+            elif ('Fault latches cleared' in line or
+                  'Motor Output: ENABLED' in line or
+                  'Motor Output: DISABLED' in line):
+                new_safety_event = line.strip()
         
         # Now update data structures with minimal lock time
-        if tuning_updates or comm_updates:
+        if tuning_updates or comm_updates or new_safety_event is not None or new_imu_diag is not None:
             with self.lock:
                 if tuning_updates:
                     self.tuning_values.update(tuning_updates)
                 if comm_updates:
                     self.comm_stats.update(comm_updates)
+                if new_safety_event is not None:
+                    self.last_safety_event = new_safety_event
+                if new_imu_diag is not None:
+                    self.last_imu_diag = new_imu_diag
     
     def _parse_key_value_line(self, line, prefix, key_map, bool_keys=()):
         """Parse PREFIX:key=value,... into tuning_values using key_map."""
@@ -1049,7 +1070,9 @@ class SerialReader:
                 'connected': self.connected,
                 'last_update': self.last_data_time,
                 'roll_sign_inverted': self.roll_sign_inverted,
-                'motor_directions_swapped': self.motor_directions_swapped
+                'motor_directions_swapped': self.motor_directions_swapped,
+                'last_safety_event': self.last_safety_event,
+                'last_imu_diag': self.last_imu_diag
             }
 
 
@@ -1417,6 +1440,17 @@ class RobotTuningGUI:
         tk.Button(motor_out_frame, text="KILL", font=self.button_font, padx=6, pady=2,
                  fg="white", bg="#b91c1c", activebackground="#991b1b", activeforeground="white",
                  command=lambda: self.serial_reader.send_command('#KILL\n')).pack(side=tk.LEFT, padx=2)
+        self._last_safety_event_shown = None
+        self.safety_event_label = ttk.Label(
+            motor_frame,
+            text="Last Event: (none — motors boot DISARMED)",
+            font=self.small_font if hasattr(self, 'small_font') else self.medium_font,
+            foreground="gray",
+            wraplength=460,
+            justify=tk.LEFT,
+            anchor=tk.W
+        )
+        self.safety_event_label.pack(fill=tk.X, padx=3, pady=(0, 3))
     
     def create_param_control(self, parent, label, dec_cmd, inc_cmd, param_key, step):
         """Create a parameter control row with larger, more readable controls"""
@@ -1803,12 +1837,35 @@ GUI Features:
             vel_loop_color = "green" if use_vel_loop else "gray"
             self.velocity_loop_status_label.config(text=vel_loop_text, foreground=vel_loop_color)
 
-        # Update motor output status (dry-run toggle)
+        # Update motor output status (boots DISARMED under Stage 2 containment)
         if hasattr(self, 'motor_output_status_label'):
-            motor_enabled = tuning.get('motor_output_enabled', True)
+            motor_enabled = tuning.get('motor_output_enabled', False)
             motor_text = "ENABLED" if motor_enabled else "DISABLED"
             motor_color = "green" if motor_enabled else "orange"
             self.motor_output_status_label.config(text=motor_text, foreground=motor_color)
+
+        # Update last safety/IMU_DIAG event label only when text changes (zero steady-state Tk overhead)
+        if hasattr(self, 'safety_event_label'):
+            event_text = data.get('last_safety_event') or ""
+            if event_text != self._last_safety_event_shown:
+                self._last_safety_event_shown = event_text
+                if event_text:
+                    is_fault = (event_text.startswith('IMU_DIAG:') or
+                                'REJECTED' in event_text or
+                                'LATCH' in event_text or
+                                'STALL' in event_text or
+                                'LOST' in event_text or
+                                'STALE' in event_text or
+                                'KILL' in event_text)
+                    self.safety_event_label.config(
+                        text=f"Last Event: {event_text}",
+                        foreground="#b91c1c" if is_fault else "#15803d"
+                    )
+                else:
+                    self.safety_event_label.config(
+                        text="Last Event: (none — motors boot DISARMED)",
+                        foreground="gray"
+                    )
         
         # Sync fine adjust checkbox with firmware state
         if hasattr(self, 'fine_adjust_enabled'):
