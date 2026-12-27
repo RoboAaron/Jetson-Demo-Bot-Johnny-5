@@ -196,8 +196,14 @@ CommandTimeoutState cmdTimeoutState;
 MotorLinkState motorLinkState;
 VescRxParser vescLeftRx;
 VescRxParser vescRightRx;
+VescStatus vescLeftStatus = {0.0f, 0.0f, 0u};
+VescStatus vescRightStatus = {0.0f, 0.0f, 0u};
+// A GET_VALUES reply is ~79 bytes; the Teensy 4.1 default UART RX buffer is 64.
+static uint8_t vescLeftRxMem[256];
+static uint8_t vescRightRxMem[256];
 unsigned long lastVescPollMs = 0;
 bool vescPollLeftNext = true;
+uint8_t activeImuAddress = 0x4A;
 HostSessionGuard hostSessionGuard;
 unsigned long prevLoopStartMs = 0;
 unsigned long lastRxCharMs = 0;
@@ -608,6 +614,7 @@ static void serviceImuReportRecover() {
 bool initializeIMUAtAddress(uint8_t address) {
   if (!bno08x.begin_I2C(address)) return false;
 
+  activeImuAddress = address;
   Serial.printf("   ✅ IMU initialized at 0x%02X\n", address);
   if (!enableIMUReports()) return false;
 
@@ -658,14 +665,43 @@ static void sendVescGetValuesRequest(bool isLeft) {
   }
 }
 
+static void recordVescStatus(bool isLeft, const uint8_t* payload, size_t payLen) {
+  VescStatus& st = isLeft ? vescLeftStatus : vescRightStatus;
+  if (!vesc_parse_get_values_status(payload, payLen, &st)) {
+    return;
+  }
+  motor_link_record_fault(&motorLinkState, isLeft, st.fault);
+  if (st.fault != 0u && motorOutputEnabled) {
+    // One VESC has shut itself down but still answers: stop the other wheel too.
+    forceImmediateMotorStop(FAULT_VESC_REPORTED);
+    Serial.printf("⚠️  %s VESC FAULT code=%u — BOTH motors latched OFF\n",
+                  isLeft ? "LEFT" : "RIGHT", (unsigned)st.fault);
+  }
+}
+
 static void serviceNonblockingVescLink(bool feedVelocity) {
   const unsigned long nowMs = millis();
   static float lastLeftERPM = 0.0f, lastRightERPM = 0.0f;
   static float lastLeftMechRPM = 0.0f, lastRightMechRPM = 0.0f;
   static int velocityDebugCounter = 0;
 
+  // Check link timeouts BEFORE draining new RX bytes so a late reply arriving
+  // after >= MOTOR_LINK_TIMEOUT_MS cannot overwrite last_rx_ms and hide a gap.
+  const uint32_t newLinkFault = motor_link_check_timeout(&motorLinkState, nowMs, MOTOR_LINK_TIMEOUT_MS);
+  if (newLinkFault != FAULT_NONE) {
+    forceImmediateMotorStop(newLinkFault);
+    if (newLinkFault & FAULT_MOTOR_LINK_LEFT) {
+      Serial.println("⚠️  LEFT VESC LINK LOST — BOTH motors latched OFF");
+    }
+    if (newLinkFault & FAULT_MOTOR_LINK_RIGHT) {
+      Serial.println("⚠️  RIGHT VESC LINK LOST — BOTH motors latched OFF");
+    }
+  }
+
   if (nowMs - lastVescPollMs >= VESC_POLL_INTERVAL_MS) {
     lastVescPollMs = nowMs;
+    // Start each reply with a clean parser so one damaged reply costs one reply.
+    vesc_rx_init(vescPollLeftNext ? &vescLeftRx : &vescRightRx);
     sendVescGetValuesRequest(vescPollLeftNext);
     vescPollLeftNext = !vescPollLeftNext;
   }
@@ -679,6 +715,7 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
       float erpm = 0.0f;
       if (vesc_parse_get_values_erpm(vescLeftRx.payload, payLen, &erpm)) {
         motor_link_record_rx(&motorLinkState, true, nowMs);
+        recordVescStatus(true, vescLeftRx.payload, payLen);
         vescSuccessCount++;
         if (feedVelocity) {
           const float leftMechRPM = erpm / POLE_PAIRS;
@@ -697,6 +734,7 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
       float erpm = 0.0f;
       if (vesc_parse_get_values_erpm(vescRightRx.payload, payLen, &erpm)) {
         motor_link_record_rx(&motorLinkState, false, nowMs);
+        recordVescStatus(false, vescRightRx.payload, payLen);
         vescSuccessCount++;
         if (feedVelocity) {
           const float rightMechRPM = erpm / POLE_PAIRS;
@@ -745,17 +783,6 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
     avgVelocity = 0.0f;
     filteredVelocity = 0.0f;
   }
-
-  const uint32_t newLinkFault = motor_link_check_timeout(&motorLinkState, nowMs, MOTOR_LINK_TIMEOUT_MS);
-  if (newLinkFault != FAULT_NONE) {
-    forceImmediateMotorStop(newLinkFault);
-    if (newLinkFault & FAULT_MOTOR_LINK_LEFT) {
-      Serial.println("⚠️  LEFT VESC LINK LOST — BOTH motors latched OFF");
-    }
-    if (newLinkFault & FAULT_MOTOR_LINK_RIGHT) {
-      Serial.println("⚠️  RIGHT VESC LINK LOST — BOTH motors latched OFF");
-    }
-  }
 }
 
 // Passive post-stop IMU fault snapshot. Call strictly AFTER forceImmediateMotorStop()
@@ -779,25 +806,34 @@ static void captureAndLogImuFaultDiag(uint32_t faultReason,
                                       float reqRightA,
                                       float preTxLeftA,
                                       float preTxRightA,
-                                      int i2cProbeResult = -1) {
+                                      int i2cProbeResult = -1,
+                                      int i2cAck = -1,
+                                      int preInt = -1,
+                                      long preRvAge = -999L,
+                                      long preGyroAge = -999L) {
+  // Preserve the FIRST fault snapshot under USB backpressure.
+  if (hasPendingImuDiag) {
+    flushPendingImuDiag();
+    return;
+  }
   const unsigned long nowMs = millis();
-  const int intLv = digitalRead(BNO085_INT_PIN);
-  const long rvAgeMs = imuFreshness.rv_received
-    ? (long)(nowMs - imuFreshness.last_rv_arrival_ms) : -1L;
-  const long gyroAgeMs = imuFreshness.gyro_received
-    ? (long)(nowMs - imuFreshness.last_gyro_arrival_ms) : -1L;
+  const int intLv = (preInt >= 0) ? preInt : digitalRead(BNO085_INT_PIN);
+  const long rvAgeMs = (preRvAge != -999L) ? preRvAge :
+    (imuFreshness.rv_received ? (long)(nowMs - imuFreshness.last_rv_arrival_ms) : -1L);
+  const long gyroAgeMs = (preGyroAge != -999L) ? preGyroAge :
+    (imuFreshness.gyro_received ? (long)(nowMs - imuFreshness.last_gyro_arrival_ms) : -1L);
   const unsigned bootRst = (bno08x.prodIds.numEntries > 0)
     ? (unsigned)bno08x.prodIds.entry[0].resetCause : 0u;
   snprintf(
     pendingImuDiag, sizeof(pendingImuDiag),
-    "IMU_DIAG: ms=%lu preArmed=%d fault=0x%lx int=%d rvAge=%ld gyroAge=%ld recStep=%u recAtt=%u bootRst=%u reqL=%.2f reqR=%.2f txL=%.2f txR=%.2f lastTxMs=%lu replayed=%lu invalid=%lu i2cProbe=%d\n",
+    "IMU_DIAG: ms=%lu preArmed=%d fault=0x%lx int=%d rvAge=%ld gyroAge=%ld recStep=%u recAtt=%u bootRst=%u reqL=%.2f reqR=%.2f txL=%.2f txR=%.2f lastTxMs=%lu replayed=%lu invalid=%lu i2cProbe=%d i2cAck=%d\n",
     nowMs, preFaultArmed ? 1 : 0, (unsigned long)faultReason,
     intLv, rvAgeMs, gyroAgeMs,
     (unsigned)imuRecoveryState.step, (unsigned)imuRecoveryState.attempts,
     bootRst, reqLeftA, reqRightA, preTxLeftA, preTxRightA, lastMotorTxMs,
     (unsigned long)imuFreshness.replayed_sample_count,
     (unsigned long)imuFreshness.invalid_sample_count,
-    i2cProbeResult);
+    i2cProbeResult, i2cAck);
   hasPendingImuDiag = true;
   flushPendingImuDiag();
 }
@@ -848,6 +884,8 @@ void setup() {
   Serial.println("⚙️  Initializing VESC motor controllers...");
   Serial1.begin(115200);
   Serial2.begin(115200);
+  Serial1.addMemoryForRead(vescLeftRxMem, sizeof(vescLeftRxMem));
+  Serial2.addMemoryForRead(vescRightRxMem, sizeof(vescRightRxMem));
   vescLeft.setSerialPort(&Serial1);
   vescRight.setSerialPort(&Serial2);
   Serial.println("   ✅ VESCs initialized");
@@ -1056,6 +1094,10 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
       break;
 
     case LINE_CMD_CLEAR: {
+      if (motorOutputEnabled) {
+        Serial.println("⚠️  #CLEAR REJECTED — disarm first");
+        break;
+      }
       BalanceState clearState = {
         .imu_working = imuWorking,
         .imu_data_fresh = imu_is_rv_fresh(&imuFreshness, nowMs, IMU_DATA_TIMEOUT_MS),
@@ -1071,6 +1113,9 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
         .pid_frozen = pidFrozen
       };
       bool gyroFresh = imu_is_gyro_fresh(&imuFreshness, nowMs, IMU_DATA_TIMEOUT_MS);
+      if (motor_link_is_faulted(&motorLinkState)) {
+        motor_link_try_recover(&motorLinkState, nowMs, MOTOR_LINK_TIMEOUT_MS);
+      }
       if (try_clear_fault_latches(&clearState, gyroFresh, &tipoverLatchState,
                                   &remoteKillState, &faultLatchState, &motorLinkState)) {
         velocitySetpoint = 0.0;
@@ -1264,6 +1309,15 @@ void loop() {
           if (roll > 180.0f) roll -= 360.0f;
           if (roll < -180.0f) roll += 360.0f;
 
+          // Latch tip-over on EVERY queued RV sample while armed so a later
+          // upright sample in the same drain pass cannot mask an excursion.
+          if (motorOutputEnabled && !angle_is_balanceable(roll)) {
+            safetyCutoffActive = true;
+            tipover_latch_update(&tipoverLatchState, true, true);
+            forceImmediateMotorStop(FAULT_TIPOVER);
+            Serial.println("⚠️  TIP-OVER LATCH: Robot tipped past 25° while armed — motors latched OFF");
+          }
+
           // Low-pass filter remains in loop; angle ISR consumes angleInput at fixed 500 Hz.
           static float angleFiltered = 0.0f;
           static bool angleFilterInitialized = false;
@@ -1351,16 +1405,26 @@ void loop() {
         const float preTxR = lastTxRightA;
         // Stop-before-diagnostics: revoke authorization and transmit 0 A to
         // both sides BEFORE any passive diagnostic capture, probe, print, or recovery.
+        const int preIntLv = digitalRead(BNO085_INT_PIN);
+        const long preRvAgeMs = imuFreshness.rv_received
+          ? (long)(imuNowMs - imuFreshness.last_rv_arrival_ms) : -1L;
+        const long preGyroAgeMs = imuFreshness.gyro_received
+          ? (long)(imuNowMs - imuFreshness.last_gyro_arrival_ms) : -1L;
         forceImmediateMotorStop(staleReason);
+        // Fast post-stop address ACK check (armed or disarmed) to separate a dead bus/chip
+        // from a live BNO085 that simply stopped sending reports.
+        Wire.beginTransmission(activeImuAddress);
+        const int i2cAck = (Wire.endTransmission() == 0) ? 1 : 0;
         int i2cProbeResult = -1;
-        if (!preArmed && digitalRead(BNO085_INT_PIN) == HIGH) {
-          // On a disarmed int=1 timeout, attempt one bounded direct I2C read
-          // to separate an open INT wire (BNO085 still answers) from a silent chip.
-          sh2_SensorValue_t probeEvt;
+        if (!preArmed && preIntLv == HIGH) {
+          // On a disarmed int=1 timeout, attempt one bounded direct I2C read using
+          // persistent storage (Adafruit_BNO08x::getSensorEvent retains its pointer).
+          static sh2_SensorValue_t probeEvt;
           memset(&probeEvt, 0, sizeof(probeEvt));
           i2cProbeResult = bno08x.getSensorEvent(&probeEvt) ? 1 : 0;
         }
-        captureAndLogImuFaultDiag(staleReason, preArmed, reqL, reqR, preTxL, preTxR, i2cProbeResult);
+        captureAndLogImuFaultDiag(staleReason, preArmed, reqL, reqR, preTxL, preTxR,
+                                  i2cProbeResult, i2cAck, preIntLv, preRvAgeMs, preGyroAgeMs);
         imu_freshness_invalidate(&imuFreshness);
         imuTimeoutActive = true;
         imuDataFresh = false;
@@ -1654,6 +1718,10 @@ void loop() {
 
   if (pendingMotorCommand && (millis() - lastMotorCommandWrite >= MOTOR_COMMAND_UPDATE_INTERVAL_MS)) {
     const unsigned long dispatchNowMs = millis();
+    const uint32_t dispatchLinkFault = motor_link_check_timeout(&motorLinkState, dispatchNowMs, MOTOR_LINK_TIMEOUT_MS);
+    if (dispatchLinkFault != FAULT_NONE) {
+      forceImmediateMotorStop(dispatchLinkFault);
+    }
     const bool rvFreshAtDispatch = imu_is_rv_fresh(&imuFreshness, dispatchNowMs, IMU_DATA_TIMEOUT_MS);
     BalanceState authState = {
       .imu_working = imuWorking,
@@ -1672,7 +1740,7 @@ void loop() {
     MotorAuthInput authIn = {
       .balance = &authState,
       .gyro_data_fresh = imu_is_gyro_fresh(&imuFreshness, dispatchNowMs, IMU_DATA_TIMEOUT_MS),
-      .motor_link_faulted = motor_link_is_faulted(&motorLinkState),
+      .motor_link_faulted = motor_link_is_faulted(&motorLinkState) || motor_link_has_vesc_fault(&motorLinkState),
       .loop_stalled = loopStalledNow,
       .requested_left_a = pendingLeftCurrent,
       .requested_right_a = pendingRightCurrent
@@ -1758,6 +1826,21 @@ void loop() {
         lastIMUWarning = millis();
       }
     }
+  }
+
+  // Link health at 1 Hz while streaming, so GUI logs prove both VESCs were answering.
+  static unsigned long lastVescLinePrint = 0;
+  if (streamData && (millis() - lastVescLinePrint >= 1000) && Serial.availableForWrite() >= 240) {
+    lastVescLinePrint = millis();
+    const unsigned long n = millis();
+    Serial.printf("VESC: reqLink=%d L=%s age=%ld V=%.1f I=%.2f F=%u | R=%s age=%ld V=%.1f I=%.2f F=%u\n",
+                  motorLinkState.require_link_to_arm ? 1 : 0,
+                  !motorLinkState.left_ok_seen ? "NO" : (motorLinkState.left_faulted ? "LOST" : "OK"),
+                  motorLinkState.left_ok_seen ? (long)(n - motorLinkState.left_last_rx_ms) : -1L,
+                  vescLeftStatus.vin_v, vescLeftStatus.motor_a, (unsigned)vescLeftStatus.fault,
+                  !motorLinkState.right_ok_seen ? "NO" : (motorLinkState.right_faulted ? "LOST" : "OK"),
+                  motorLinkState.right_ok_seen ? (long)(n - motorLinkState.right_last_rx_ms) : -1L,
+                  vescRightStatus.vin_v, vescRightStatus.motor_a, (unsigned)vescRightStatus.fault);
   }
 
   // Periodic TEL summary while streaming (only when TX has room).

@@ -66,6 +66,7 @@ struct MockSerial {
     explicit MockSerial(bool global_io = false) : use_global_io(global_io) {}
 
     void begin(unsigned long) {}
+    void addMemoryForRead(void*, size_t) {}
     void reset_inst() {
         inst_rx.clear();
         inst_tx.clear();

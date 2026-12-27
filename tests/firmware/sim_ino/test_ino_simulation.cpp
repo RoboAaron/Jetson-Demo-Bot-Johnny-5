@@ -130,6 +130,10 @@ static void boot_and_settle() {
     firstImuDataTime = 0;
     Serial1.reset_inst();
     Serial2.reset_inst();
+    vescLeftStatus = {0.0f, 0.0f, 0u};
+    vescRightStatus = {0.0f, 0.0f, 0u};
+    hasPendingImuDiag = false;
+    Wire.ack_status = 0;
     imuDataFresh = false;
     imuTimeoutActive = false;
     safetyCutoffActive = false;
@@ -372,7 +376,7 @@ static bool test_r_line_arm_state_and_mode_keys_blocked_armed() {
     return true;
 }
 
-static void inject_vesc_get_values(MockSerial& port, int32_t erpm) {
+static void inject_vesc_get_values(MockSerial& port, int32_t erpm, uint8_t fault = 0, size_t drop_first = 0) {
     uint8_t payload[56];
     std::memset(payload, 0, sizeof(payload));
     payload[0] = VESC_COMM_GET_VALUES;
@@ -381,6 +385,7 @@ static void inject_vesc_get_values(MockSerial& port, int32_t erpm) {
     payload[24] = static_cast<uint8_t>(raw >> 16);
     payload[25] = static_cast<uint8_t>(raw >> 8);
     payload[26] = static_cast<uint8_t>(raw & 0xFFu);
+    payload[53] = fault;
     uint16_t crc = vesc_crc16(payload, sizeof(payload));
     uint8_t frame[61];
     frame[0] = 0x02u;
@@ -389,7 +394,7 @@ static void inject_vesc_get_values(MockSerial& port, int32_t erpm) {
     frame[58] = static_cast<uint8_t>(crc >> 8);
     frame[59] = static_cast<uint8_t>(crc & 0xFFu);
     frame[60] = 0x03u;
-    port.inject_bytes(frame, sizeof(frame));
+    port.inject_bytes(frame + drop_first, sizeof(frame) - drop_first);
 }
 
 static bool test_double_startup_reset_grace_and_armed_reset_latch() {
@@ -400,6 +405,10 @@ static bool test_double_startup_reset_grace_and_armed_reset_latch() {
     vescRight = VescUart();
     Serial1.reset_inst();
     Serial2.reset_inst();
+    vescLeftStatus = {0.0f, 0.0f, 0u};
+    vescRightStatus = {0.0f, 0.0f, 0u};
+    hasPendingImuDiag = false;
+    Wire.ack_status = 0;
     imuWorking = false;
     startupResetGraceUntilMs = 0;
     firstImuDataReceived = false;
@@ -489,8 +498,127 @@ static bool test_disarmed_int_high_timeout_probes_i2c_no_sda_scl() {
     CHECK(!tx_contains("sda="));
     CHECK(!tx_contains("scl="));
     CHECK(tx_contains("i2cProbe=1"));
+    CHECK(tx_contains("i2cAck=1"));
     CHECK(tx_contains("replayed="));
     CHECK(tx_contains("invalid="));
+    return true;
+}
+
+static bool test_vesc_link_glitch_recovery_and_fault_code() {
+    boot_and_settle();
+    auto both = [](int ms) {
+        for (int i = 0; i < ms / 10; ++i) {
+            if (i % 10 == 0) {
+                inject_vesc_get_values(Serial1, 0x0202);
+                inject_vesc_get_values(Serial2, 0x0202);
+            }
+            step_world(10, 0.0f);
+        }
+    };
+    both(200);
+    // One reply missing its first bytes costs one reply, not the link.
+    inject_vesc_get_values(Serial1, 0x0202, 0, 2);
+    step_world(10, 0.0f);
+    both(600);
+    CHECK(!motor_link_is_faulted(&motorLinkState));
+
+    // Lose both links, bring them back: #CLEAR + #ARM works without reboot, never by itself.
+    for (int i = 0; i < 50; ++i) step_world(10, 0.0f);
+    CHECK(motor_link_is_faulted(&motorLinkState));
+    sim::inject_rx("#CLEAR\n");
+    step_world(10, 0.0f);
+    CHECK(motor_link_is_faulted(&motorLinkState));
+    both(300);
+    CHECK(motor_link_is_faulted(&motorLinkState));
+    sim::inject_rx("#CLEAR\n");
+    step_world(10, 0.0f);
+    CHECK(!motor_link_is_faulted(&motorLinkState) && !motorOutputEnabled);
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+
+    // 1 Hz VESC: streaming line must emit when streamData is true
+    streamData = true;
+    sim::clear_tx();
+    for (int i = 0; i < 110; ++i) {
+        if (i % 10 == 0) {
+            inject_vesc_get_values(Serial1, 0);
+            inject_vesc_get_values(Serial2, 0);
+        }
+        step_world(10, 0.0f);
+    }
+    CHECK(tx_contains("VESC: reqLink="));
+    streamData = false;
+
+    // A VESC that answers with a fault code stops both sides AND blocks re-arming.
+    sim::clear_tx();
+    inject_vesc_get_values(Serial1, 0, 3);
+    step_world(10, 0.0f);
+    CHECK(!motorOutputEnabled && (faultLatchState.active_faults & FAULT_VESC_REPORTED) != 0);
+    CHECK(tx_contains("LEFT VESC FAULT code=3"));
+    sim::inject_rx("#CLEAR\n#ARM\n");
+    inject_vesc_get_values(Serial1, 0, 3);
+    inject_vesc_get_values(Serial2, 0, 0);
+    step_world(10, 0.0f);
+    CHECK(!motorOutputEnabled);
+    return true;
+}
+
+static bool test_late_vesc_reply_after_gap_still_trips_timeout() {
+    boot_and_settle();
+    inject_vesc_get_values(Serial1, 0);
+    inject_vesc_get_values(Serial2, 0);
+    step_world(10, 0.0f);
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+
+    // Simulate a 360 ms gap where a late Right reply arrives on the exact loop pass after timeout
+    sim::advance_ms(360);
+    feed_imu(0.0f, 0.01f, true, true);
+    inject_vesc_get_values(Serial1, 0);
+    inject_vesc_get_values(Serial2, 0);
+    loop();
+    CHECK(!motorOutputEnabled);
+    CHECK((faultLatchState.active_faults & FAULT_MOTOR_LINK_RIGHT) != 0);
+    return true;
+}
+
+static bool test_queued_tilt_then_upright_in_one_drain_latches() {
+    boot_and_settle();
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+
+    // Queue a 27 deg RV sample followed immediately by a 0 deg RV sample in the SAME drain pass
+    sim::advance_ms(10);
+    g_ts_us += 5000;
+    bno08x.push_rv_roll_deg(27.0f, g_ts_us);
+    g_ts_us += 5000;
+    bno08x.push_rv_roll_deg(0.0f, g_ts_us);
+    g_ts_us += 5000;
+    bno08x.push_gyro(0.01f, 0.0f, 0.0f, g_ts_us);
+    sim::pin_state[BNO085_INT_PIN] = LOW;
+    loop();
+
+    CHECK(!motorOutputEnabled);
+    CHECK(tipover_latch_should_block_arm(&tipoverLatchState));
+    CHECK((faultLatchState.active_faults & FAULT_TIPOVER) != 0);
+    return true;
+}
+
+static bool test_clear_while_armed_rejected_stays_armed() {
+    boot_and_settle();
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+
+    sim::clear_tx();
+    sim::inject_rx("#CLEAR\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    CHECK(tx_contains("#CLEAR REJECTED — disarm first"));
+    CHECK(!tx_contains("DISARMED"));
     return true;
 }
 
@@ -508,6 +636,10 @@ int main() {
     RUN_TEST(test_double_startup_reset_grace_and_armed_reset_latch);
     RUN_TEST(test_nonblocking_vesc_link_monitor_single_loop);
     RUN_TEST(test_disarmed_int_high_timeout_probes_i2c_no_sda_scl);
+    RUN_TEST(test_vesc_link_glitch_recovery_and_fault_code);
+    RUN_TEST(test_late_vesc_reply_after_gap_still_trips_timeout);
+    RUN_TEST(test_queued_tilt_then_upright_in_one_drain_latches);
+    RUN_TEST(test_clear_while_armed_rejected_stays_armed);
 
     std::printf("\nResults: Total=%d Passed=%d Failed=%d\n",
                 g_run, g_run - g_failed, g_failed);

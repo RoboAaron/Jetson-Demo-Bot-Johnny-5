@@ -216,7 +216,8 @@ enum {
     FAULT_REMOTE_KILL        = (1u << 5),
     FAULT_MOTOR_LINK_LEFT    = (1u << 6),
     FAULT_MOTOR_LINK_RIGHT   = (1u << 7),
-    FAULT_LOOP_STALL         = (1u << 8)
+    FAULT_LOOP_STALL         = (1u << 8),
+    FAULT_VESC_REPORTED      = (1u << 9)   /* a VESC answered with a nonzero fault code */
 };
 
 typedef struct {
@@ -815,6 +816,8 @@ typedef struct {
     unsigned long right_last_rx_ms;
     unsigned long left_first_ok_ms;
     unsigned long right_first_ok_ms;
+    uint8_t left_vesc_fault;
+    uint8_t right_vesc_fault;
     bool require_link_to_arm;
 } MotorLinkState;
 
@@ -829,6 +832,8 @@ static inline void motor_link_init(MotorLinkState* s) {
     s->right_last_rx_ms = 0;
     s->left_first_ok_ms = 0;
     s->right_first_ok_ms = 0;
+    s->left_vesc_fault = 0u;
+    s->right_vesc_fault = 0u;
     s->require_link_to_arm = false;
 }
 
@@ -915,6 +920,69 @@ static inline bool vesc_parse_get_values_erpm(const uint8_t* payload, size_t len
                    ((uint32_t)payload[25] << 8)  |
                    ((uint32_t)payload[26]);
     *out_erpm = (float)((int32_t)raw);
+    return true;
+}
+
+typedef struct {
+    float motor_a;
+    float vin_v;
+    uint8_t fault;
+} VescStatus;
+
+/* Same COMM_GET_VALUES reply: avg motor current [5..8] x100, Vin [27..28] x10, fault code [53]. */
+static inline bool vesc_parse_get_values_status(const uint8_t* payload, size_t len, VescStatus* out) {
+    if (!payload || !out || len < 56u || payload[0] != VESC_COMM_GET_VALUES) {
+        return false;
+    }
+    const uint32_t rawI = ((uint32_t)payload[5] << 24) | ((uint32_t)payload[6] << 16) |
+                          ((uint32_t)payload[7] << 8) | (uint32_t)payload[8];
+    const uint16_t rawV = (uint16_t)(((uint16_t)payload[27] << 8) | (uint16_t)payload[28]);
+    out->motor_a = (float)((int32_t)rawI) / 100.0f;
+    out->vin_v = (float)((int16_t)rawV) / 10.0f;
+    out->fault = payload[53];
+    return true;
+}
+
+static inline void motor_link_record_fault(MotorLinkState* s, bool is_left, uint8_t fault_code) {
+    if (is_left) {
+        s->left_vesc_fault = fault_code;
+    } else {
+        s->right_vesc_fault = fault_code;
+    }
+}
+
+static inline bool motor_link_has_vesc_fault(const MotorLinkState* s) {
+    return (s->left_vesc_fault != 0u) || (s->right_vesc_fault != 0u);
+}
+
+static inline bool motor_link_is_fresh(const MotorLinkState* s,
+                                       unsigned long now_ms,
+                                       unsigned long timeout_ms) {
+    if (s->require_link_to_arm && (!s->left_ok_seen || !s->right_ok_seen)) {
+        return false;
+    }
+    if (s->left_ok_seen && (now_ms - s->left_last_rx_ms >= timeout_ms)) {
+        return false;
+    }
+    if (s->right_ok_seen && (now_ms - s->right_last_rx_ms >= timeout_ms)) {
+        return false;
+    }
+    return true;
+}
+
+/* Called only from disarmed #CLEAR. Clears latched link faults only while BOTH
+ * links are answering within timeout_ms and report fault == 0. */
+static inline bool motor_link_try_recover(MotorLinkState* s,
+                                          unsigned long now_ms,
+                                          unsigned long timeout_ms) {
+    if (!s->left_ok_seen || !s->right_ok_seen ||
+        (now_ms - s->left_last_rx_ms) >= timeout_ms ||
+        (now_ms - s->right_last_rx_ms) >= timeout_ms ||
+        motor_link_has_vesc_fault(s)) {
+        return false;
+    }
+    s->left_faulted = false;
+    s->right_faulted = false;
     return true;
 }
 
@@ -1048,10 +1116,8 @@ static inline FullArmRejectionReason check_full_arm_authorization(
     if (remote_kill_should_disable_motors(remote_kill)) {
         return FULL_ARM_REJECT_REMOTE_KILL;
     }
-    if (motor_link_is_faulted(motor_link)) {
-        return FULL_ARM_REJECT_MOTOR_LINK;
-    }
-    if (motor_link->require_link_to_arm && (!motor_link->left_ok_seen || !motor_link->right_ok_seen)) {
+    if (motor_link_is_faulted(motor_link) || motor_link_has_vesc_fault(motor_link) ||
+        !motor_link_is_fresh(motor_link, balance->current_time, MOTOR_LINK_TIMEOUT_MS)) {
         return FULL_ARM_REJECT_MOTOR_LINK;
     }
     if (fault_latch_is_active(fault_latch)) {
@@ -1078,7 +1144,7 @@ static inline bool try_clear_fault_latches(
 ) {
     if (!balance->imu_working || !imu_is_settled(balance) ||
         should_safety_cutoff(balance) || !gyro_data_fresh ||
-        motor_link_is_faulted(motor_link)) {
+        motor_link_is_faulted(motor_link) || motor_link_has_vesc_fault(motor_link)) {
         return false;
     }
     tipover_latch_clear(tipover);

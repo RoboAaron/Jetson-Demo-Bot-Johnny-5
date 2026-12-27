@@ -583,6 +583,37 @@ static bool test_vesc_nonblocking_parser_and_link_timeouts(void) {
     CHECK(rig_arm(&r, 600) == FULL_ARM_REJECT_MOTOR_LINK);
     motor_link_record_rx(&r.motor_link, false, 600);
     CHECK(rig_arm(&r, 600) == FULL_ARM_OK);
+
+    /* Nonzero VESC fault code blocks #ARM and #CLEAR */
+    motor_link_record_fault(&r.motor_link, true, 3u);
+    CHECK(motor_link_has_vesc_fault(&r.motor_link));
+    CHECK(rig_arm(&r, 650) == FULL_ARM_REJECT_MOTOR_LINK);
+    CHECK(!motor_link_try_recover(&r.motor_link, 650, MOTOR_LINK_TIMEOUT_MS));
+
+    /* Recover after fault clears and both links are fresh */
+    motor_link_record_fault(&r.motor_link, true, 0u);
+    r.motor_link.right_faulted = true;
+    CHECK(!motor_link_try_recover(&r.motor_link, 1000, MOTOR_LINK_TIMEOUT_MS)); /* stale */
+    motor_link_record_rx(&r.motor_link, true, 1000);
+    motor_link_record_rx(&r.motor_link, false, 1000);
+    CHECK(motor_link_try_recover(&r.motor_link, 1050, MOTOR_LINK_TIMEOUT_MS));
+    CHECK(!motor_link_is_faulted(&r.motor_link));
+
+    /* Status parser decodes motor current, Vin, and fault code */
+    uint8_t status_payload[56];
+    memset(status_payload, 0, sizeof(status_payload));
+    status_payload[0] = VESC_COMM_GET_VALUES;
+    /* motor current = -1.25 A -> -125 = 0xFFFFFF83 */
+    status_payload[5] = 0xFFu; status_payload[6] = 0xFFu;
+    status_payload[7] = 0xFFu; status_payload[8] = 0x83u;
+    /* Vin = 39.4 V -> 394 = 0x018A */
+    status_payload[27] = 0x01u; status_payload[28] = 0x8Au;
+    status_payload[53] = 5u;
+    VescStatus st;
+    CHECK(vesc_parse_get_values_status(status_payload, sizeof(status_payload), &st));
+    CHECK(fabsf(st.motor_a + 1.25f) < 0.01f);
+    CHECK(fabsf(st.vin_v - 39.4f) < 0.1f);
+    CHECK(st.fault == 5u);
     return true;
 }
 
