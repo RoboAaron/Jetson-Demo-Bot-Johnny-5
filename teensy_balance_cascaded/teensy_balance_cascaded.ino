@@ -32,6 +32,9 @@
 #include <EEPROM.h>
 #include "balance_state_logic.h"
 
+// Never auto-pulse RST on timeout; capture passive state after motor stop.
+#define IMU_DIAG_PULSE_RST_ON_TIMEOUT 0
+
 // Global objects
 const int8_t BNO085_RST_PIN = 17;  // Teensy pin 17 → BNO085 RST (active-low). Set to -1 if not wired.
 const int8_t BNO085_INT_PIN = 20;  // H_INTN: active-low, 10kΩ pull-up to 3.3V
@@ -602,7 +605,37 @@ bool initializeIMUAtAddress(uint8_t address) {
   return true;
 }
 
+// Passive post-stop IMU fault snapshot. Call strictly AFTER forceImmediateMotorStop()
+// and BEFORE any recovery attempt. Never remuxes SDA/SCL (Wire keeps SION enabled),
+// performs zero I2C transactions, and stays bounded under USB TX backpressure.
+static void captureAndLogImuFaultDiag(uint32_t faultReason,
+                                      bool preFaultArmed,
+                                      float reqLeftA,
+                                      float reqRightA) {
+  if (Serial.availableForWrite() < 180) {
+    return;
+  }
+  const unsigned long nowMs = millis();
+  const int intLv = digitalRead(BNO085_INT_PIN);
+  const int sdaLv = digitalRead(18);
+  const int sclLv = digitalRead(19);
+  const long rvAgeMs = imuFreshness.rv_received
+    ? (long)(nowMs - imuFreshness.last_rv_arrival_ms) : -1L;
+  const long gyroAgeMs = imuFreshness.gyro_received
+    ? (long)(nowMs - imuFreshness.last_gyro_arrival_ms) : -1L;
+  const unsigned bootRst = (bno08x.prodIds.numEntries > 0)
+    ? (unsigned)bno08x.prodIds.entry[0].resetCause : 0u;
+  Serial.printf(
+    "IMU_DIAG: ms=%lu preArmed=%d fault=0x%lx int=%d sda=%d scl=%d rvAge=%ld gyroAge=%ld recStep=%u recAtt=%u bootRst=%u reqL=%.2f reqR=%.2f txL=%.2f txR=%.2f lastTxMs=%lu\n",
+    nowMs, preFaultArmed ? 1 : 0, (unsigned long)faultReason,
+    intLv, sdaLv, sclLv, rvAgeMs, gyroAgeMs,
+    (unsigned)imuRecoveryState.step, (unsigned)imuRecoveryState.attempts,
+    bootRst, reqLeftA, reqRightA, lastTxLeftA, lastTxRightA, lastMotorTxMs);
+}
+
 void setup() {
+  // Zero-initialize persistent sensor event buffer (getSensorEvent retains its pointer).
+  memset(&sensorValue, 0, sizeof(sensorValue));
   // Assert BNO085 reset IMMEDIATELY — before oscillator can start in noisy environment
   pinMode(BNO085_RST_PIN, OUTPUT);
   digitalWrite(BNO085_RST_PIN, LOW);  // Oscillator cannot start while RST is LOW
@@ -853,7 +886,11 @@ void loop() {
           if (!imu_validate_quaternion(qw, qx, qy, qz)) {
             imuFreshness.invalid_sample_count++;
             if (motorOutputEnabled) {
+              const bool preArmed = motorOutputEnabled;
+              const float reqL = leftMotorCurrent;
+              const float reqR = rightMotorCurrent;
               forceImmediateMotorStop(FAULT_IMU_INVALID_SAMPLE);
+              captureAndLogImuFaultDiag(FAULT_IMU_INVALID_SAMPLE, preArmed, reqL, reqR);
             }
             continue;
           }
@@ -913,7 +950,11 @@ void loop() {
           if (!imu_validate_gyro(gx, gy, gz)) {
             imuFreshness.invalid_sample_count++;
             if (motorOutputEnabled) {
+              const bool preArmed = motorOutputEnabled;
+              const float reqL = leftMotorCurrent;
+              const float reqR = rightMotorCurrent;
               forceImmediateMotorStop(FAULT_IMU_INVALID_SAMPLE);
+              captureAndLogImuFaultDiag(FAULT_IMU_INVALID_SAMPLE, preArmed, reqL, reqR);
             }
             continue;
           }
@@ -963,10 +1004,14 @@ void loop() {
 
     if (rvLost || gyroLost || neverSent) {
       if (!imuTimeoutActive) {
-        uint32_t staleReason = gyroLost ? FAULT_IMU_STALE_GYRO : FAULT_IMU_STALE_RV;
+        const uint32_t staleReason = gyroLost ? FAULT_IMU_STALE_GYRO : FAULT_IMU_STALE_RV;
+        const bool preArmed = motorOutputEnabled;
+        const float reqL = leftMotorCurrent;
+        const float reqR = rightMotorCurrent;
         // Stop-before-diagnostics: revoke authorization and transmit 0 A to
-        // both sides BEFORE any serial output, diagnostics, or recovery.
+        // both sides BEFORE any passive diagnostic capture, print, or recovery.
         forceImmediateMotorStop(staleReason);
+        captureAndLogImuFaultDiag(staleReason, preArmed, reqL, reqR);
         imu_freshness_invalidate(&imuFreshness);
         imuTimeoutActive = true;
         imuDataFresh = false;
@@ -998,8 +1043,12 @@ void loop() {
     // Handle it after drain so this pass's reset cargo is visible, then
     // re-enable reports one sensor per loop() (no blocking enableIMUReports).
     if (bno08x.wasReset()) {
+      const bool preArmed = motorOutputEnabled;
+      const float reqL = leftMotorCurrent;
+      const float reqR = rightMotorCurrent;
       // Stop-before-diagnostics: revoke authorization and transmit 0 A first.
       forceImmediateMotorStop(FAULT_IMU_RESET);
+      captureAndLogImuFaultDiag(FAULT_IMU_RESET, preArmed, reqL, reqR);
       imu_freshness_invalidate(&imuFreshness);
       imuDataFresh = false;
       imuTimeoutActive = true;
