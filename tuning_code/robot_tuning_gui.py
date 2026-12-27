@@ -364,7 +364,8 @@ class SerialReader:
                     try:
                         timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
                         cmd_name = self._get_command_name(cmd)
-                        self.log_file.write(f"[{timestamp}] >>> COMMAND: {cmd_name} (char: '{cmd}')\n")
+                        cmd_disp = cmd.strip()
+                        self.log_file.write(f"[{timestamp}] >>> COMMAND: {cmd_name} (cmd: '{cmd_disp}')\n")
                         self.log_file.flush()
                     except:
                         pass
@@ -405,7 +406,11 @@ class SerialReader:
             'f': 'Toggle Yaw Control', 'F': 'Toggle Yaw Control',
             # Other controls
             'd': 'Toggle Diagnostic Mode',
-            'o': 'Toggle Motor Output (dry-run)', 'O': 'Toggle Motor Output (dry-run)',
+            'o': 'Disarm Motor Output (o - disarm only)', 'O': 'Disarm Motor Output (o - disarm only)',
+            '#ARM': 'Arm Motor Output (#ARM)', '#ARM\n': 'Arm Motor Output (#ARM)',
+            '#DISARM': 'Disarm Motor Output (#DISARM)', '#DISARM\n': 'Disarm Motor Output (#DISARM)',
+            '#CLEAR': 'Clear Fault Latches (#CLEAR)', '#CLEAR\n': 'Clear Fault Latches (#CLEAR)',
+            '#KILL': 'Remote Kill Latch (#KILL)', '#KILL\n': 'Remote Kill Latch (#KILL)',
             't': 'Toggle Fine Adjust', 'T': 'Toggle Fine Adjust',
             'x': 'Show All Tuning Values', 'X': 'Show All Tuning Values',
             '@': 'Sync GUI with firmware parameters',
@@ -913,6 +918,18 @@ class SerialReader:
         if match:
             with self.lock:
                 self.roll_sign_inverted = (match.group(1) == "INVERTED")
+
+        # Stage 2 containment: force GUI status to DISABLED on IMU_DIAG or any fault latch
+        if line.startswith('IMU_DIAG:') or any(tag in line for tag in (
+            'TIP-OVER LATCH',
+            'REMOTE KILL (#KILL)',
+            'LOOP STALL',
+            'VESC LINK LOST',
+            'IMU COMMUNICATION LOST',
+            'IMU GYROSCOPE STALE',
+            'Motor Output: ARM REJECTED',
+        )):
+            tuning_updates['motor_output_enabled'] = False
         
         # Now update data structures with minimal lock time
         if tuning_updates or comm_updates:
@@ -1385,14 +1402,21 @@ class RobotTuningGUI:
         # Angle Setpoint: Target roll angle for balance (typically -3° to +3°, not necessarily 0°)
         self.create_param_control(motor_frame, "Angle Setpoint (°)", 'z', 'Z', 'angle_setpoint', 0.1)
         
-        # Motor output enable/disable (dry-run mode)
+        # Motor output explicit containment controls (Stage 2)
         motor_out_frame = ttk.Frame(motor_frame)
         motor_out_frame.pack(fill=tk.X, pady=3)
         ttk.Label(motor_out_frame, text="Motor Output:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
-        self.motor_output_status_label = ttk.Label(motor_out_frame, text="ENABLED", font=self.medium_font, width=12, anchor=tk.CENTER)
+        self.motor_output_status_label = ttk.Label(motor_out_frame, text="DISABLED", font=self.medium_font, width=12, anchor=tk.CENTER)
         self.motor_output_status_label.pack(side=tk.LEFT, padx=6)
-        tk.Button(motor_out_frame, text="Toggle (o)", font=self.button_font, padx=8, pady=2,
-                 command=lambda: self.serial_reader.send_command('o')).pack(side=tk.LEFT, padx=3)
+        tk.Button(motor_out_frame, text="ARM (#ARM)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('#ARM\n')).pack(side=tk.LEFT, padx=2)
+        tk.Button(motor_out_frame, text="DISARM", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('#DISARM\n')).pack(side=tk.LEFT, padx=2)
+        tk.Button(motor_out_frame, text="CLEAR", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('#CLEAR\n')).pack(side=tk.LEFT, padx=2)
+        tk.Button(motor_out_frame, text="KILL", font=self.button_font, padx=6, pady=2,
+                 fg="white", bg="#b91c1c", activebackground="#991b1b", activeforeground="white",
+                 command=lambda: self.serial_reader.send_command('#KILL\n')).pack(side=tk.LEFT, padx=2)
     
     def create_param_control(self, parent, label, dec_cmd, inc_cmd, param_key, step):
         """Create a parameter control row with larger, more readable controls"""
