@@ -99,7 +99,7 @@ class SerialReader:
             'velocity_setpoint': 0.0,  # Target velocity in m/s
             'vel_scale': 1.0,          # IMU velocity estimator scale (n/N)
             'use_vel_loop': False,   # Velocity loop ON/OFF (cascaded mode)
-            'motor_output_enabled': False,  # Boots DISARMED (Stage 2 containment)
+            'motor_output_enabled': None,  # UNKNOWN until authoritative firmware status arrives
             'fine_adjust': False   # When True, firmware uses smaller step sizes for live param keys
         }
         
@@ -588,7 +588,8 @@ class SerialReader:
             r'RollOut:([-\d.]+),YawOut:([-\d.]+),'
             r'Left:([-\d.]+),Right:([-\d.]+),'
             r'Setpt:([-\d.]+),Mode:(\w+),Yaw:(\w+),Log:(\w+)'
-            r'(?:,GyroRate:([-\d.]+))?',
+            r'(?:,GyroRate:([-\d.]+))?'
+            r'(?:.*?,Arm:([01]))?',
             line
         )
         if match:
@@ -616,6 +617,8 @@ class SerialReader:
             tuning_updates['velocity_setpoint'] = float(match.group(9))
             tuning_updates['velocity_pid_output'] = float(match.group(10))
             tuning_updates['yaw_control_enabled'] = (match.group(17) == "ON")
+            if match.group(20) is not None:
+                tuning_updates['motor_output_enabled'] = (match.group(20) == '1')
         else:
             # Old cascaded format (no RawVel)
             match = re.search(r'R:([-\d.]+),P:([-\d.]+),Y:([-\d.]+),Err:([-\d.]+),YawErr:([-\d.]+),Vel:([-\d.]+),VelSet:([-\d.]+),VelPID:([-\d.]+),RollOut:([-\d.]+),YawOut:([-\d.]+),Left:([-\d.]+),Right:([-\d.]+),Setpt:([-\d.]+),Mode:(\w+),Yaw:(\w+),Log:(\w+)', line)
@@ -856,8 +859,8 @@ class SerialReader:
             (r'Yaw Control:\s+(\w+)', 'yaw_control_enabled'),  # Will parse "ENABLED" or "DISABLED"
             (r'useVelocityLoop:\s+(\w+)', 'use_vel_loop'),     # "ON" or "OFF"
             (r'Velocity loop\s+(\w+)', 'use_vel_loop'),        # "ENABLED" or "DISABLED" (after pressing v)
-            (r'Motor Output:\s+(\w+)', 'motor_output_enabled'), # "ENABLED" or "DISABLED"
-            (r'Motor output\s+(\w+)', 'motor_output_enabled'),  # "ENABLED" or "DISABLED" (after pressing o)
+            (r'Motor Output:\s+(ENABLED|DISABLED|ON|OFF)\b', 'motor_output_enabled'), # authoritative only
+            (r'Motor output\s+(ENABLED|DISABLED|ON|OFF)\b', 'motor_output_enabled'),  # legacy (after pressing o)
             (r'Fine Adjust:\s+(\w+)', 'fine_adjust'),  # "ON" or "OFF" (after pressing t)
             # Legacy patterns for backward compatibility (deprecated - should not match if Roll/Yaw/Velocity labels are present)
             # Use negative lookbehind to prevent matching if Roll/Yaw/Velocity prefix exists
@@ -938,10 +941,13 @@ class SerialReader:
                 'VESC LINK LOST',
                 'IMU COMMUNICATION LOST',
                 'IMU GYROSCOPE STALE',
-                'Motor Output: ARM REJECTED',
-                '#CLEAR REJECTED',
             )):
                 tuning_updates['motor_output_enabled'] = False
+                new_safety_event = line.strip()
+            elif ('Motor Output: ARM REJECTED' in line or
+                  '#CLEAR REJECTED' in line or
+                  'REJECTED while armed' in line):
+                # Do NOT overwrite motor_output_enabled on ARM REJECTED; wait for authoritative Arm:0/1.
                 new_safety_event = line.strip()
             elif ('Fault latches cleared' in line or
                   'Motor Output: ENABLED' in line or
@@ -1123,19 +1129,21 @@ class RobotTuningGUI:
         self.small_font = ("DejaVu Sans", base_size - 1)
         self.button_font = ("DejaVu Sans", base_size + 1)
         
-        # Window geometry: use a reasonable fraction of the screen
-        win_w = min(int(screen_w * 0.75), 1800)
-        win_h = min(int(screen_h * 0.80), 1100)
-        # Ensure minimum usable size
-        win_w = max(win_w, 1200)
-        win_h = max(win_h, 750)
+        # Window geometry: responsive across laptop and ultrawide displays
+        win_w = min(int(screen_w * 0.80), 1800, max(840, screen_w - 40))
+        win_h = min(int(screen_h * 0.82), 1050, max(560, screen_h - 60))
+        win_w = max(win_w, min(840, screen_w))
+        win_h = max(win_h, min(560, screen_h))
+        self.root.minsize(min(840, screen_w), min(560, screen_h))
         # Center on screen
-        x = (screen_w - win_w) // 2
-        y = max(0, (screen_h - win_h) // 2 - 30)
+        x = max(0, (screen_w - win_w) // 2)
+        y = max(0, (screen_h - win_h) // 2 - 20)
         self.root.geometry(f"{win_w}x{win_h}+{x}+{y}")
         
         # Store scale info for widgets that need manual sizing
         self.base_font_size = base_size
+        self._plot_resize_job = None
+        self._last_arm_status_shown = object()
         
         print(f"Display: {screen_w}x{screen_h}, tk_scaling={tk_scale:.2f}, ui_scale={ui_scale:.2f}x, font_base={base_size}pt, window={win_w}x{win_h}")
 
@@ -1156,53 +1164,72 @@ class RobotTuningGUI:
         self.refresh_devices()
         self.start_updates()
     
+    def _set_split_ratio(self, plot_fraction):
+        """Set draggable PanedWindow sash to give plot_fraction of total width."""
+        try:
+            self.main_paned.update_idletasks()
+            total_w = self.main_paned.winfo_width()
+            if total_w > 200:
+                self.main_paned.sashpos(0, int(total_w * plot_fraction))
+        except Exception:
+            pass
+
     def setup_ui(self):
-        """Setup the user interface with improved layout"""
+        """Setup the user interface with resizable split pane and responsive scaling"""
         pad = 5  # Standard padding
         
-        # Top toolbar: Connection controls
+        # Top toolbar: Connection controls + layout presets
         toolbar = ttk.Frame(self.root, padding=str(pad))
         toolbar.pack(fill=tk.X)
         
-        # Device selection (left side)
-        ttk.Label(toolbar, text="Device:", font=self.medium_font).pack(side=tk.LEFT, padx=pad)
+        # Device selection (flexible width so toolbar fits narrow windows)
+        ttk.Label(toolbar, text="Device:", font=self.medium_font).pack(side=tk.LEFT, padx=(pad, 2))
         self.device_var = tk.StringVar()
         self.device_combo = ttk.Combobox(
-            toolbar, textvariable=self.device_var, width=52, state="readonly", font=self.default_font
+            toolbar, textvariable=self.device_var, width=34, state="readonly", font=self.default_font
         )
-        self.device_combo.pack(side=tk.LEFT, padx=pad)
+        self.device_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=pad)
         self.device_combo.bind('<<ComboboxSelected>>', self._on_device_selected)
         
-        tk.Button(toolbar, text="Refresh", command=self.refresh_devices, width=10,
-                  font=self.button_font, padx=6, pady=3).pack(side=tk.LEFT, padx=pad)
-        self.connect_btn = tk.Button(toolbar, text="Connect", command=self.toggle_connection, width=12,
-                                     font=self.button_font, padx=6, pady=3)
-        self.connect_btn.pack(side=tk.LEFT, padx=pad)
+        tk.Button(toolbar, text="Refresh", command=self.refresh_devices,
+                  font=self.button_font, padx=6, pady=3).pack(side=tk.LEFT, padx=2)
+        self.connect_btn = tk.Button(toolbar, text="Connect", command=self.toggle_connection,
+                                     font=self.button_font, padx=8, pady=3)
+        self.connect_btn.pack(side=tk.LEFT, padx=2)
         
-        # Status indicators (right side)
+        # Status indicators
         self.status_label = ttk.Label(toolbar, text="Disconnected", foreground="red", font=self.medium_font)
-        self.status_label.pack(side=tk.LEFT, padx=pad * 3)
+        self.status_label.pack(side=tk.LEFT, padx=pad * 2)
         
-        self.log_status_label = ttk.Label(toolbar, text="Logging: OFF", foreground="gray", font=self.medium_font)
-        self.log_status_label.pack(side=tk.LEFT, padx=pad)
+        self.log_status_label = ttk.Label(toolbar, text="Log: OFF", foreground="gray", font=self.medium_font)
+        self.log_status_label.pack(side=tk.LEFT, padx=2)
         
-        tk.Button(toolbar, text="Toggle Log", command=self.toggle_logging, width=12,
-                  font=self.button_font, padx=6, pady=3).pack(side=tk.LEFT, padx=pad)
+        tk.Button(toolbar, text="Toggle Log", command=self.toggle_logging,
+                  font=self.button_font, padx=6, pady=3).pack(side=tk.LEFT, padx=2)
+
+        # Quick split-pane presets (draggable sash also available between panes)
+        preset_frame = ttk.Frame(toolbar)
+        preset_frame.pack(side=tk.RIGHT, padx=(pad, 0))
+        ttk.Label(preset_frame, text="Layout:", font=self.small_font, foreground="gray").pack(side=tk.LEFT, padx=(0, 2))
+        tk.Button(preset_frame, text="Wide Plot", font=self.small_font, padx=4, pady=2,
+                  command=lambda: self._set_split_ratio(0.68)).pack(side=tk.LEFT, padx=1)
+        tk.Button(preset_frame, text="50/50", font=self.small_font, padx=4, pady=2,
+                  command=lambda: self._set_split_ratio(0.50)).pack(side=tk.LEFT, padx=1)
+        tk.Button(preset_frame, text="Wide Controls", font=self.small_font, padx=4, pady=2,
+                  command=lambda: self._set_split_ratio(0.38)).pack(side=tk.LEFT, padx=1)
         
-        # Status message area (for parameter update feedback)
-        self.status_msg_label = ttk.Label(toolbar, text="", foreground="gray", font=self.small_font, width=30)
-        self.status_msg_label.pack(side=tk.LEFT, padx=pad * 2)
+        # Status message bar (separate compact row so toolbar never clips)
+        self.status_msg_label = ttk.Label(self.root, text="", foreground="gray", font=self.small_font, anchor=tk.W)
+        self.status_msg_label.pack(fill=tk.X, padx=pad * 2, pady=(0, 2))
         self.status_msg_timeout = None
         
-        # Main content area - use grid for better control
-        main_frame = ttk.Frame(self.root)
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=pad, pady=pad)
+        # Main content area: draggable horizontal PanedWindow (drag divider to resize)
+        self.main_paned = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
+        self.main_paned.pack(fill=tk.BOTH, expand=True, padx=pad, pady=pad)
         
-        # Left side: IMU Data and Plot (takes more space)
-        left_frame = ttk.LabelFrame(main_frame, text="IMU Data & Monitoring", padding="10")
-        left_frame.grid(row=0, column=0, sticky="nsew", padx=pad)
-        main_frame.columnconfigure(0, weight=2)  # Left side gets 2x space
-        main_frame.rowconfigure(0, weight=1)
+        # Left pane: IMU Data and Plot
+        left_frame = ttk.LabelFrame(self.main_paned, text="IMU Data & Monitoring", padding="8")
+        self.main_paned.add(left_frame, weight=3)
         
         # Top section: IMU values in a grid for compact display
         imu_grid = ttk.Frame(left_frame)
@@ -1245,10 +1272,9 @@ class RobotTuningGUI:
         # Plot (takes remaining space)
         self.setup_plot(left_frame)
         
-        # Right side: Tuning Parameters - scrollable so controls are never cut off
-        right_outer = ttk.LabelFrame(main_frame, text="Tuning Parameters", padding="4")
-        right_outer.grid(row=0, column=1, sticky="nsew", padx=pad)
-        main_frame.columnconfigure(1, weight=1)
+        # Right pane: Tuning Parameters — scrollable & resizable
+        right_outer = ttk.LabelFrame(self.main_paned, text="Tuning Parameters (drag divider to resize)", padding="4")
+        self.main_paned.add(right_outer, weight=2)
 
         tuning_canvas = tk.Canvas(right_outer, highlightthickness=0)
         tuning_scrollbar = ttk.Scrollbar(right_outer, orient="vertical", command=tuning_canvas.yview)
@@ -1265,44 +1291,59 @@ class RobotTuningGUI:
 
         def _on_canvas_resize(event):
             tuning_canvas.itemconfig(tuning_win_id, width=event.width)
+            if hasattr(self, 'safety_event_label'):
+                self.safety_event_label.configure(wraplength=max(220, event.width - 24))
         tuning_canvas.bind("<Configure>", _on_canvas_resize)
 
-        # Mouse-wheel scroll: Button-4/5 for Linux, MouseWheel for Windows/macOS
-        tuning_canvas.bind("<Button-4>", lambda e: tuning_canvas.yview_scroll(-1, "units"))
-        tuning_canvas.bind("<Button-5>", lambda e: tuning_canvas.yview_scroll(1, "units"))
-        tuning_canvas.bind("<MouseWheel>", lambda e: tuning_canvas.yview_scroll(-1 * (e.delta // 120), "units"))
+        # Mouse-wheel scrolling across all sidebar children when pointer is over sidebar
+        def _scroll_up(event):
+            tuning_canvas.yview_scroll(-1, "units")
+        def _scroll_down(event):
+            tuning_canvas.yview_scroll(1, "units")
+        def _scroll_wheel(event):
+            tuning_canvas.yview_scroll(-1 * (event.delta // 120), "units")
+        def _bind_sidebar_wheel(_event):
+            self.root.bind_all("<Button-4>", _scroll_up)
+            self.root.bind_all("<Button-5>", _scroll_down)
+            self.root.bind_all("<MouseWheel>", _scroll_wheel)
+        def _unbind_sidebar_wheel(_event):
+            self.root.unbind_all("<Button-4>")
+            self.root.unbind_all("<Button-5>")
+            self.root.unbind_all("<MouseWheel>")
+        right_outer.bind("<Enter>", _bind_sidebar_wheel)
+        right_outer.bind("<Leave>", _unbind_sidebar_wheel)
 
         self.setup_tuning_controls(tuning_inner)
         
-        # Bottom toolbar: Action buttons
+        # Bottom toolbar: Action buttons (compact padding so buttons fit narrow windows)
         action_frame = ttk.Frame(self.root, padding=str(pad))
         action_frame.pack(fill=tk.X)
         
-        for text, cmd, width in [
-            ("Show All Values", self.show_tuning_values, 16),
-            ("Sync Params", self.sync_params, 13),
-            ("Load Settings", lambda: self.serial_reader.send_command('g'), 14),
-            ("Toggle Stream", lambda: self.serial_reader.send_command(' '), 14),
-            ("Open Logs", self.open_log_folder, 12),
-            ("Help", self.show_help, 10),
+        for text, cmd in [
+            ("Show All Values", self.show_tuning_values),
+            ("Sync Params", self.sync_params),
+            ("Load Settings", lambda: self.serial_reader.send_command('g')),
+            ("Toggle Stream", lambda: self.serial_reader.send_command(' ')),
+            ("Open Logs", self.open_log_folder),
+            ("Help", self.show_help),
         ]:
-            tk.Button(action_frame, text=text, command=cmd, width=width,
-                      font=self.button_font, padx=6, pady=4).pack(side=tk.LEFT, padx=pad)
+            tk.Button(action_frame, text=text, command=cmd,
+                      font=self.button_font, padx=8, pady=4).pack(side=tk.LEFT, padx=3)
 
-        tk.Button(action_frame, text="💾 Save Settings (k)", width=18,
+        tk.Button(action_frame, text="💾 Save Settings (k)",
                   command=lambda: self.serial_reader.send_command('k'),
-                  font=self.button_font, padx=6, pady=4,
+                  font=self.button_font, padx=8, pady=4,
                   background="#27ae60", foreground="white",
                   activebackground="#1e8449", activeforeground="white"
-                  ).pack(side=tk.LEFT, padx=pad)
+                  ).pack(side=tk.LEFT, padx=3)
     
     def setup_plot(self, parent):
-        """Setup matplotlib plot with DPI-aware sizing"""
+        """Setup matplotlib plot with DPI-aware sizing and debounced resize"""
         # Use 100 DPI for sharper rendering on HiDPI; matplotlib respects this
         plot_dpi = 100
         plot_fontsize = max(10, self.base_font_size - 1)
         
-        self.fig, self.ax = plt.subplots(figsize=(7, 4.5), dpi=plot_dpi)
+        self.fig, self.ax = plt.subplots(figsize=(6.5, 4.0), dpi=plot_dpi)
         self.ax.set_xlabel("Time (s)", fontsize=plot_fontsize)
         self.ax.set_ylabel("Value", fontsize=plot_fontsize)
         self.ax.set_title("Real-time Data", fontsize=plot_fontsize + 2, fontweight='bold')
@@ -1315,7 +1356,23 @@ class RobotTuningGUI:
         self.ax.legend(fontsize=plot_fontsize - 1, loc='upper right')
         
         self.canvas = FigureCanvasTkAgg(self.fig, parent)
-        self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True, pady=4)
+        canvas_widget = self.canvas.get_tk_widget()
+        canvas_widget.pack(fill=tk.BOTH, expand=True, pady=4)
+
+        def _do_plot_refit():
+            self._plot_resize_job = None
+            try:
+                self.fig.tight_layout(pad=1.2)
+                self.canvas.draw_idle()
+            except Exception:
+                pass
+
+        def _on_plot_configure(_event):
+            if self._plot_resize_job is not None:
+                self.root.after_cancel(self._plot_resize_job)
+            self._plot_resize_job = self.root.after(120, _do_plot_refit)
+
+        canvas_widget.bind("<Configure>", _on_plot_configure)
     
     def setup_tuning_controls(self, parent):
         """Setup tuning parameter controls with larger, more readable layout"""
@@ -1429,7 +1486,7 @@ class RobotTuningGUI:
         motor_out_frame = ttk.Frame(motor_frame)
         motor_out_frame.pack(fill=tk.X, pady=3)
         ttk.Label(motor_out_frame, text="Motor Output:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
-        self.motor_output_status_label = ttk.Label(motor_out_frame, text="DISABLED", font=self.medium_font, width=12, anchor=tk.CENTER)
+        self.motor_output_status_label = ttk.Label(motor_out_frame, text="UNKNOWN", foreground="gray", font=self.medium_font, width=10, anchor=tk.CENTER)
         self.motor_output_status_label.pack(side=tk.LEFT, padx=6)
         tk.Button(motor_out_frame, text="ARM (#ARM)", font=self.button_font, padx=6, pady=2,
                  command=lambda: self.serial_reader.send_command('#ARM\n')).pack(side=tk.LEFT, padx=2)
@@ -1837,12 +1894,17 @@ GUI Features:
             vel_loop_color = "green" if use_vel_loop else "gray"
             self.velocity_loop_status_label.config(text=vel_loop_text, foreground=vel_loop_color)
 
-        # Update motor output status (boots DISARMED under Stage 2 containment)
+        # Update motor output status from authoritative Arm:0/1 / ENABLED / DISABLED (UNKNOWN until reported)
         if hasattr(self, 'motor_output_status_label'):
-            motor_enabled = tuning.get('motor_output_enabled', False)
-            motor_text = "ENABLED" if motor_enabled else "DISABLED"
-            motor_color = "green" if motor_enabled else "orange"
-            self.motor_output_status_label.config(text=motor_text, foreground=motor_color)
+            motor_enabled = tuning.get('motor_output_enabled', None)
+            if motor_enabled != self._last_arm_status_shown:
+                self._last_arm_status_shown = motor_enabled
+                if motor_enabled is True:
+                    self.motor_output_status_label.config(text="ENABLED", foreground="green")
+                elif motor_enabled is False:
+                    self.motor_output_status_label.config(text="DISABLED", foreground="orange")
+                else:
+                    self.motor_output_status_label.config(text="UNKNOWN", foreground="gray")
 
         # Update last safety/IMU_DIAG event label only when text changes (zero steady-state Tk overhead)
         if hasattr(self, 'safety_event_label'):

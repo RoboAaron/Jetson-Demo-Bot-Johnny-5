@@ -344,11 +344,28 @@ class TestStage2ContainmentProtocol:
 
         self.comms._process_line("Motor Output: ENABLED (#ARM) — current ramp 750 ms")
         self.comms._process_line("Motor Output: ARM REJECTED (#ARM reason=6)")
-        assert self.comms.get_data()['tuning']['motor_output_enabled'] is False
+        # ARM REJECTED does NOT overwrite authoritative motor_output_enabled
+        assert self.comms.get_data()['tuning']['motor_output_enabled'] is True
 
-        self.comms._process_line("Motor Output: ENABLED (#ARM) — current ramp 750 ms")
         self.comms._process_line("Motor Output: DISABLED (#DISARM)")
         assert self.comms.get_data()['tuning']['motor_output_enabled'] is False
+
+    def test_authoritative_arm_field_and_unknown_initial(self):
+        comms = TeensyComms(debug=False)
+        assert comms.get_data()['tuning']['motor_output_enabled'] is None
+
+        line_off = (
+            "R:0.10,P:0.20,Y:1.00,AI:0.10,Err:0.00,YawErr:0.00,"
+            "Vel:0.000,RawVel:0.000,VelSet:0.000,VelPID:0.000,"
+            "RollOut:0.00,YawOut:0.00,Left:0.00,Right:0.00,Setpt:0.00,"
+            "Mode:PID,Yaw:OFF,Log:OFF,GyroRate:0.0000,Seq:1,Ms:100,LoopUs:100,MaxLoopUs:200,Arm:0"
+        )
+        comms._process_line(line_off)
+        assert comms.get_data()['tuning']['motor_output_enabled'] is False
+
+        line_on = line_off.replace(",Arm:0", ",Arm:1")
+        comms._process_line(line_on)
+        assert comms.get_data()['tuning']['motor_output_enabled'] is True
 
 
 if __name__ == '__main__':

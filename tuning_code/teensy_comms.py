@@ -224,7 +224,7 @@ class TeensyComms:
             'vel_scale': 1.0,
             'use_vel_loop': False,
             'fine_adjust': False,
-            'motor_output_enabled': False,
+            'motor_output_enabled': None,  # Unknown until authoritative firmware status arrives
         }
 
         self.roll_sign_inverted = False
@@ -724,7 +724,7 @@ class TeensyComms:
         # Firmware containment status / fault latch lines
         if re.search(r'Motor Output:\s+ENABLED\b', line):
             tuning_updates['motor_output_enabled'] = True
-        elif re.search(r'Motor Output:\s+(DISABLED|ARM REJECTED)\b', line):
+        elif re.search(r'Motor Output:\s+DISABLED\b', line):
             tuning_updates['motor_output_enabled'] = False
         elif any(tag in line for tag in (
             'TIP-OVER LATCH',
@@ -747,7 +747,8 @@ class TeensyComms:
             r'RollOut:([-\d.]+),YawOut:([-\d.]+),'
             r'Left:([-\d.]+),Right:([-\d.]+),'
             r'Setpt:([-\d.]+),Mode:(\w+),Yaw:(\w+),Log:(\w+)'
-            r'(?:,GyroRate:([-\d.]+))?',
+            r'(?:,GyroRate:([-\d.]+))?'
+            r'(?:.*?,Arm:([01]))?',
             line
         )
         if m:
@@ -773,6 +774,8 @@ class TeensyComms:
             tuning_updates['velocity_setpoint'] = float(m.group(9))
             tuning_updates['velocity_pid_output'] = float(m.group(10))
             tuning_updates['yaw_control_enabled'] = (m.group(17) == "ON")
+            if m.group(20) is not None:
+                tuning_updates['motor_output_enabled'] = (m.group(20) == '1')
         if not m:
             # Old cascaded format (no RawVel)
             m = re.search(
