@@ -185,6 +185,11 @@ TipOverLatchState tipoverLatchState;
 RemoteKillState remoteKillState;
 FaultLatchState faultLatchState;
 MotorStopState motorStopState;
+LineParserState lineParserState;
+CommandTimeoutState cmdTimeoutState;
+MotorLinkState motorLinkState;
+HostSessionGuard hostSessionGuard;
+unsigned long lastLoopEndMs = 0;
 float lastTxLeftA = 0.0f;
 float lastTxRightA = 0.0f;
 unsigned long lastMotorTxMs = 0;
@@ -786,6 +791,14 @@ void setup() {
   motor_stop_init(&motorStopState);
   imu_freshness_init(&imuFreshness);
   imu_recovery_init(&imuRecoveryState);
+  line_parser_init(&lineParserState);
+  cmd_timeout_init(&cmdTimeoutState);
+  motor_link_init(&motorLinkState);
+  host_guard_init(&hostSessionGuard, millis());
+  // Discard any queued startup bytes before entering loop()
+  while (Serial.available()) {
+    Serial.read();
+  }
 
   anglePIDTimer.begin(runAngleControlISR, 2000);  // 500 Hz hardware timer ISR
   Serial.println("   ✅ Angle PID ISR timer: 500 Hz (2000 us)");
@@ -841,8 +854,93 @@ void setup() {
   Serial.println("c/C - Clear log buffer");
   Serial.println("SPACE - Pause/Resume data stream (stream starts OFF; GUI sends '!' on connect)");
   Serial.println();
-  Serial.println("Ready! Motors DISARMED — press 'o' to arm when robot is upright.");
+  Serial.println("Ready! Motors DISARMED — send #ARM when robot is upright (single 'o' disarms only).");
   Serial.println("USB stream idle until '!' or SPACE — prevents TX backlog before GUI connects.");
+}
+
+static void handleLineCommand(const ParsedLineCommand& parsed) {
+  const unsigned long nowMs = millis();
+  switch (parsed.type) {
+    case LINE_CMD_KILL:
+      remote_kill_update(&remoteKillState, true);
+      forceImmediateMotorStop(FAULT_REMOTE_KILL);
+      Serial.println("⚠️  REMOTE KILL (#KILL): Motors latched OFF");
+      break;
+
+    case LINE_CMD_DISARM:
+      forceImmediateMotorStop(FAULT_NONE);
+      Serial.println("Motor Output: DISABLED (#DISARM)");
+      break;
+
+    case LINE_CMD_CLEAR: {
+      BalanceState clearState = {
+        .imu_working = imuWorking,
+        .imu_data_fresh = imu_is_rv_fresh(&imuFreshness, nowMs, IMU_DATA_TIMEOUT_MS),
+        .first_imu_data_received = firstImuDataReceived,
+        .first_imu_data_time = firstImuDataTime,
+        .current_time = nowMs,
+        .roll = roll,
+        .angle_input = angleInput,
+        .angle_setpoint = angleSetpoint,
+        .safety_cutoff_active = safetyCutoffActive,
+        .motor_output_enabled = motorOutputEnabled,
+        .motor_arm_start_time = motorArmStartTime,
+        .pid_frozen = pidFrozen
+      };
+      bool gyroFresh = imu_is_gyro_fresh(&imuFreshness, nowMs, IMU_DATA_TIMEOUT_MS);
+      if (try_clear_fault_latches(&clearState, gyroFresh, &tipoverLatchState,
+                                  &remoteKillState, &faultLatchState, &motorLinkState)) {
+        Serial.println("✅ Fault latches cleared (motors remain DISARMED — send #ARM to arm)");
+      } else {
+        Serial.println("⚠️  #CLEAR REJECTED — conditions not upright/fresh/healthy");
+      }
+      break;
+    }
+
+    case LINE_CMD_ARM: {
+      BalanceState armState = {
+        .imu_working = imuWorking,
+        .imu_data_fresh = imu_is_rv_fresh(&imuFreshness, nowMs, IMU_DATA_TIMEOUT_MS),
+        .first_imu_data_received = firstImuDataReceived,
+        .first_imu_data_time = firstImuDataTime,
+        .current_time = nowMs,
+        .roll = roll,
+        .angle_input = angleInput,
+        .angle_setpoint = angleSetpoint,
+        .safety_cutoff_active = safetyCutoffActive,
+        .motor_output_enabled = motorOutputEnabled,
+        .motor_arm_start_time = motorArmStartTime,
+        .pid_frozen = pidFrozen
+      };
+      bool gyroFresh = imu_is_gyro_fresh(&imuFreshness, nowMs, IMU_DATA_TIMEOUT_MS);
+      FullArmRejectionReason reason = check_full_arm_authorization(
+        &armState, gyroFresh, &tipoverLatchState, &remoteKillState,
+        &faultLatchState, &motorLinkState, &hostSessionGuard
+      );
+      if (reason == FULL_ARM_OK) {
+        motorOutputEnabled = true;
+        motorArmStartTime = nowMs;
+        motorCommandPending = true;
+        Serial.printf("Motor Output: ENABLED (#ARM) — current ramp %lu ms\n",
+                      MOTOR_ARM_RAMP_MS);
+      } else {
+        Serial.printf("Motor Output: ARM REJECTED (#ARM reason=%d)\n", (int)reason);
+      }
+      break;
+    }
+
+    case LINE_CMD_VEL:
+      cmd_timeout_feed(&cmdTimeoutState, nowMs);
+      velocitySetpoint = constrain(parsed.vel_mps, -VELOCITY_MAX, VELOCITY_MAX);
+      break;
+
+    case LINE_CMD_INVALID:
+      Serial.println("⚠️  Ignored invalid/overflow # command frame");
+      break;
+
+    default:
+      break;
+  }
 }
 
 void loop() {
@@ -853,11 +951,36 @@ void loop() {
   static unsigned long prevIMUReadCount = 0;
   static unsigned long prevIMUStatsTime = 0;
   const unsigned long loopStartUs = micros();
+  const unsigned long loopStartMs = millis();
+  bool loopStalledNow = false;
+  if (lastLoopEndMs != 0 && (loopStartMs - lastLoopEndMs) >= LOOP_STALL_THRESHOLD_MS) {
+    loopStalledNow = true;
+    if (motorOutputEnabled) {
+      forceImmediateMotorStop(FAULT_LOOP_STALL);
+      Serial.printf("⚠️  LOOP STALL: %lu ms gap while armed — motors latched OFF\n",
+                    loopStartMs - lastLoopEndMs);
+    }
+  }
 
-  // Handle serial commands (process ALL available commands to prevent buffer overflow)
-  while (Serial.available()) {
+  // Bounded nonblocking serial command processing (max 64 bytes per loop pass)
+  int rxBudget = 64;
+  while (rxBudget-- > 0 && Serial.available()) {
     char cmd = Serial.read();
-    handleCommand(cmd);
+    if (lineParserState.in_frame || cmd == '#') {
+      ParsedLineCommand parsed;
+      if (line_parser_feed_char(&lineParserState, cmd, &parsed)) {
+        handleLineCommand(parsed);
+      }
+    } else {
+      handleCommand(cmd);
+    }
+  }
+  if (cmd_timeout_update(&cmdTimeoutState, millis(), motorOutputEnabled)) {
+    if (cmd_timeout_should_zero_setpoints(&cmdTimeoutState)) {
+      velocitySetpoint = 0.0;
+      yawSetpoint = yaw;
+      Serial.println("⚠️  COMMAND TIMEOUT: No #VEL for 250ms, zeroing travel setpoints (balance preserved)");
+    }
   }
   bool velocityLoopActive = useVelocityLoop && !FORCE_SINGLE_LOOP_MODE;
   
@@ -1133,6 +1256,7 @@ void loop() {
     // Read left VESC
     if (vescLeft.getVescValues()) {
       vescSuccessCount++;
+      motor_link_record_left(&motorLinkState, true);
       float leftERPM = vescLeft.data.rpm;  // VESC returns ERPM (electrical RPM)
       // Convert ERPM to mechanical RPM: mech_rpm = erpm / pole_pairs
       // Note: gear_ratio is 1.0 (direct drive), so not needed in division
@@ -1144,12 +1268,17 @@ void loop() {
       lastLeftMechRPM = leftMechRPM;
     } else {
       vescFailCount++;
+      if (motor_link_record_left(&motorLinkState, false)) {
+        forceImmediateMotorStop(FAULT_MOTOR_LINK_LEFT);
+        Serial.println("⚠️  LEFT VESC LINK LOST — BOTH motors latched OFF");
+      }
       // Keep last known velocity (don't reset to 0)
     }
     
     // Read right VESC
     if (vescRight.getVescValues()) {
       vescSuccessCount++;
+      motor_link_record_right(&motorLinkState, true);
       float rightERPM = vescRight.data.rpm;  // VESC returns ERPM (electrical RPM)
       // Convert ERPM to mechanical RPM: mech_rpm = erpm / pole_pairs
       // Note: gear_ratio is 1.0 (direct drive), so not needed in division
@@ -1161,6 +1290,10 @@ void loop() {
       lastRightMechRPM = rightMechRPM;
     } else {
       vescFailCount++;
+      if (motor_link_record_right(&motorLinkState, false)) {
+        forceImmediateMotorStop(FAULT_MOTOR_LINK_RIGHT);
+        Serial.println("⚠️  RIGHT VESC LINK LOST — BOTH motors latched OFF");
+      }
       // Keep last known velocity (don't reset to 0)
     }
     
@@ -1395,8 +1528,8 @@ void loop() {
     MotorAuthInput authIn = {
       .balance = &authState,
       .gyro_data_fresh = imu_is_gyro_fresh(&imuFreshness, authState.current_time, IMU_DATA_TIMEOUT_MS),
-      .motor_link_faulted = false,
-      .loop_stalled = false,
+      .motor_link_faulted = motor_link_is_faulted(&motorLinkState),
+      .loop_stalled = loopStalledNow,
       .requested_left_a = pendingLeftCurrent,
       .requested_right_a = pendingRightCurrent
     };
@@ -1500,6 +1633,7 @@ void loop() {
   if (thisLoopUs > maxLoopUs) maxLoopUs = thisLoopUs;
   if (thisLoopUs > telemetryMaxLoopUs) telemetryMaxLoopUs = thisLoopUs;
   lastLoopUs = thisLoopUs;
+  lastLoopEndMs = millis();
 
   // Heartbeat LED
   static unsigned long lastHeartbeat = 0;
@@ -1576,6 +1710,7 @@ void handleCommand(char cmd) {
       telemetryMaxImuDrainUs = 0;
       telemetryMaxImuDrainEvents = 0;
       lastTelemetryDiagMs = 0;
+      host_guard_on_connect(&hostSessionGuard, millis());
       Serial.println("\n✅ Data streaming FORCED ON");
       break;
     
@@ -1627,44 +1762,10 @@ void handleCommand(char cmd) {
     case 'o':
     case 'O':
       if (motorOutputEnabled) {
-        motorOutputEnabled = false;
-        motorArmStartTime = 0;
-        sendMotorCurrents(0.0f, 0.0f);
+        forceImmediateMotorStop(FAULT_NONE);
         Serial.println("Motor Output: DISABLED");
       } else {
-        // Use shared motor arming logic
-        BalanceState armState = {
-          .imu_working = imuWorking,
-          .imu_data_fresh = imuDataFresh,
-          .first_imu_data_received = firstImuDataReceived,
-          .first_imu_data_time = firstImuDataTime,
-          .current_time = millis(),
-          .roll = roll,
-          .angle_input = angleInput,
-          .angle_setpoint = angleSetpoint,
-          .safety_cutoff_active = safetyCutoffActive,
-          .motor_output_enabled = motorOutputEnabled,
-          .motor_arm_start_time = motorArmStartTime,
-          .pid_frozen = pidFrozen
-        };
-        
-        ArmRejectionReason reason = check_motor_arm_allowed(&armState);
-        if (reason == ARM_OK) {
-          motorOutputEnabled = true;
-          motorArmStartTime = millis();
-          motorCommandPending = true;
-          Serial.printf("Motor Output: ENABLED — current ramp %lu ms\n",
-                        MOTOR_ARM_RAMP_MS);
-        } else {
-          // Report rejection reason
-          if (reason == ARM_REJECT_IMU_NOT_WORKING || reason == ARM_REJECT_IMU_NOT_SETTLED || reason == ARM_REJECT_SAFETY_CUTOFF) {
-            Serial.println("Motor Output: ARM REJECTED — IMU not fresh and settled");
-          } else if (reason == ARM_REJECT_ANGLE_ERROR) {
-            float armError = fabs(angleInput - angleSetpoint);
-            Serial.printf("Motor Output: ARM REJECTED — angle error %.2f° exceeds %.2f°\n",
-                          armError, MOTOR_ARM_MAX_ERROR_DEG);
-          }
-        }
+        Serial.println("Motor Output: ARM REJECTED — single-key 'o' disabled for arming; send #ARM (or #CLEAR then #ARM if latched)");
       }
       break;
     

@@ -577,4 +577,342 @@ static inline void imu_recovery_record_result(ImuRecoveryState* state,
     }
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// BOUNDED NONBLOCKING LINE PARSER, JETSON TIMEOUT, LINK LOSS & GUARD
+// ═══════════════════════════════════════════════════════════════════
+
+#define LINE_CMD_MAX_LEN 64
+#define LINE_VEL_LIMIT_MPS 2.0f
+#define LINE_STEER_LIMIT_RADS 3.0f
+#define CMD_TIMEOUT_MS 250UL
+#define MOTOR_LINK_MAX_CONSECUTIVE_FAILS 5u
+#define HOST_CONNECT_ARM_GUARD_MS 500UL
+
+typedef enum {
+    LINE_CMD_NONE = 0,
+    LINE_CMD_VEL,       // #VEL=<vel>,STEER=<steer>
+    LINE_CMD_KILL,      // #KILL
+    LINE_CMD_ARM,       // #ARM
+    LINE_CMD_DISARM,    // #DISARM
+    LINE_CMD_CLEAR,     // #CLEAR
+    LINE_CMD_INVALID    // malformed, non-finite, out-of-range, or overflow
+} LineCommandType;
+
+typedef struct {
+    LineCommandType type;
+    float vel_mps;
+    float steer_rads;
+} ParsedLineCommand;
+
+typedef struct {
+    char buf[LINE_CMD_MAX_LEN];
+    size_t len;
+    bool in_frame;
+    bool overflow;
+} LineParserState;
+
+static inline void line_parser_init(LineParserState* p) {
+    p->buf[0] = '\0';
+    p->len = 0;
+    p->in_frame = false;
+    p->overflow = false;
+}
+
+static inline bool parse_strict_float(const char* s, const char** end_out, float* val_out) {
+    if (!s || *s == '\0') {
+        return false;
+    }
+    /* Reject leading whitespace or non-numeric prefixes (strtof skips whitespace). */
+    char c = *s;
+    bool ok_start = (c == '-' || c == '+' || c == '.' || (c >= '0' && c <= '9'));
+    if (!ok_start) {
+        return false;
+    }
+    char* end = NULL;
+    float val = strtof(s, &end);
+    if (end == s || !isfinite(val)) {
+        return false;
+    }
+    *end_out = end;
+    *val_out = val;
+    return true;
+}
+
+static inline ParsedLineCommand parse_line_command(const char* line) {
+    ParsedLineCommand result = {
+        .type = LINE_CMD_NONE,
+        .vel_mps = 0.0f,
+        .steer_rads = 0.0f
+    };
+
+    if (!line || line[0] != '#') {
+        return result;
+    }
+    if (strcmp(line, "#KILL") == 0) {
+        result.type = LINE_CMD_KILL;
+        return result;
+    }
+    if (strcmp(line, "#ARM") == 0) {
+        result.type = LINE_CMD_ARM;
+        return result;
+    }
+    if (strcmp(line, "#DISARM") == 0) {
+        result.type = LINE_CMD_DISARM;
+        return result;
+    }
+    if (strcmp(line, "#CLEAR") == 0) {
+        result.type = LINE_CMD_CLEAR;
+        return result;
+    }
+
+    if (strncmp(line, "#VEL=", 5) == 0) {
+        const char* p = line + 5;
+        const char* after_vel = NULL;
+        float vel = 0.0f;
+        if (!parse_strict_float(p, &after_vel, &vel)) {
+            result.type = LINE_CMD_INVALID;
+            return result;
+        }
+        if (strncmp(after_vel, ",STEER=", 7) != 0) {
+            result.type = LINE_CMD_INVALID;
+            return result;
+        }
+        const char* after_steer = NULL;
+        float steer = 0.0f;
+        if (!parse_strict_float(after_vel + 7, &after_steer, &steer)) {
+            result.type = LINE_CMD_INVALID;
+            return result;
+        }
+        if (*after_steer != '\0') {
+            result.type = LINE_CMD_INVALID;
+            return result;
+        }
+        if (fabsf(vel) > LINE_VEL_LIMIT_MPS || fabsf(steer) > LINE_STEER_LIMIT_RADS) {
+            result.type = LINE_CMD_INVALID;
+            return result;
+        }
+        result.type = LINE_CMD_VEL;
+        result.vel_mps = vel;
+        result.steer_rads = steer;
+        return result;
+    }
+
+    result.type = LINE_CMD_INVALID;
+    return result;
+}
+
+static inline bool line_parser_feed_char(LineParserState* p, char ch, ParsedLineCommand* out) {
+    if (out) {
+        out->type = LINE_CMD_NONE;
+        out->vel_mps = 0.0f;
+        out->steer_rads = 0.0f;
+    }
+    if (!p->in_frame) {
+        if (ch == '#') {
+            p->in_frame = true;
+            p->overflow = false;
+            p->buf[0] = '#';
+            p->len = 1;
+        }
+        return false;
+    }
+    if (ch == '\r' || ch == '\n') {
+        if (p->overflow) {
+            if (out) out->type = LINE_CMD_INVALID;
+        } else {
+            p->buf[p->len] = '\0';
+            if (out) *out = parse_line_command(p->buf);
+        }
+        p->in_frame = false;
+        p->overflow = false;
+        p->len = 0;
+        return true;
+    }
+    if (p->overflow) {
+        return false;
+    }
+    if (p->len >= (size_t)(LINE_CMD_MAX_LEN - 1)) {
+        p->overflow = true;
+        return false;
+    }
+    p->buf[p->len++] = ch;
+    return false;
+}
+
+typedef struct {
+    unsigned long last_cmd_time_ms;
+    bool cmd_received;
+    bool timeout_short_active;
+} CommandTimeoutState;
+
+static inline void cmd_timeout_init(CommandTimeoutState* s) {
+    s->last_cmd_time_ms = 0;
+    s->cmd_received = false;
+    s->timeout_short_active = false;
+}
+
+static inline void cmd_timeout_feed(CommandTimeoutState* s, unsigned long now_ms) {
+    s->last_cmd_time_ms = now_ms;
+    s->cmd_received = true;
+    s->timeout_short_active = false;
+}
+
+static inline bool cmd_timeout_update(CommandTimeoutState* s,
+                                      unsigned long now_ms,
+                                      bool motors_armed) {
+    if (!motors_armed || !s->cmd_received) {
+        return false;
+    }
+    if (!s->timeout_short_active && (now_ms - s->last_cmd_time_ms >= CMD_TIMEOUT_MS)) {
+        s->timeout_short_active = true;
+        return true;
+    }
+    return false;
+}
+
+static inline bool cmd_timeout_should_zero_setpoints(const CommandTimeoutState* s) {
+    return s->timeout_short_active;
+}
+
+typedef struct {
+    uint16_t left_consec_fails;
+    uint16_t right_consec_fails;
+    bool left_faulted;
+    bool right_faulted;
+    bool left_ok_seen;
+    bool right_ok_seen;
+} MotorLinkState;
+
+static inline void motor_link_init(MotorLinkState* s) {
+    s->left_consec_fails = 0;
+    s->right_consec_fails = 0;
+    s->left_faulted = false;
+    s->right_faulted = false;
+    s->left_ok_seen = false;
+    s->right_ok_seen = false;
+}
+
+static inline bool motor_link_record_left(MotorLinkState* s, bool ok) {
+    if (ok) {
+        s->left_consec_fails = 0;
+        s->left_ok_seen = true;
+        return false;
+    }
+    if (s->left_consec_fails < 0xFFFFu) s->left_consec_fails++;
+    if (!s->left_faulted && s->left_consec_fails >= MOTOR_LINK_MAX_CONSECUTIVE_FAILS) {
+        s->left_faulted = true;
+        return true;
+    }
+    return false;
+}
+
+static inline bool motor_link_record_right(MotorLinkState* s, bool ok) {
+    if (ok) {
+        s->right_consec_fails = 0;
+        s->right_ok_seen = true;
+        return false;
+    }
+    if (s->right_consec_fails < 0xFFFFu) s->right_consec_fails++;
+    if (!s->right_faulted && s->right_consec_fails >= MOTOR_LINK_MAX_CONSECUTIVE_FAILS) {
+        s->right_faulted = true;
+        return true;
+    }
+    return false;
+}
+
+static inline bool motor_link_is_faulted(const MotorLinkState* s) {
+    return s->left_faulted || s->right_faulted;
+}
+
+static inline uint32_t motor_link_fault_mask(const MotorLinkState* s) {
+    uint32_t mask = FAULT_NONE;
+    if (s->left_faulted) mask |= FAULT_MOTOR_LINK_LEFT;
+    if (s->right_faulted) mask |= FAULT_MOTOR_LINK_RIGHT;
+    return mask;
+}
+
+typedef struct {
+    unsigned long guard_start_ms;
+} HostSessionGuard;
+
+static inline void host_guard_init(HostSessionGuard* g, unsigned long now_ms) {
+    g->guard_start_ms = now_ms;
+}
+
+static inline void host_guard_on_connect(HostSessionGuard* g, unsigned long now_ms) {
+    g->guard_start_ms = now_ms;
+}
+
+static inline bool host_guard_allows_arm(const HostSessionGuard* g, unsigned long now_ms) {
+    return (now_ms - g->guard_start_ms) >= HOST_CONNECT_ARM_GUARD_MS;
+}
+
+typedef enum {
+    FULL_ARM_OK = 0,
+    FULL_ARM_REJECT_IMU_NOT_WORKING,
+    FULL_ARM_REJECT_IMU_NOT_SETTLED,
+    FULL_ARM_REJECT_SAFETY_CUTOFF,
+    FULL_ARM_REJECT_ANGLE_ERROR,
+    FULL_ARM_REJECT_GYRO_STALE,
+    FULL_ARM_REJECT_TIPOVER_LATCH,
+    FULL_ARM_REJECT_REMOTE_KILL,
+    FULL_ARM_REJECT_FAULT_LATCH,
+    FULL_ARM_REJECT_MOTOR_LINK,
+    FULL_ARM_REJECT_HOST_GUARD
+} FullArmRejectionReason;
+
+static inline FullArmRejectionReason check_full_arm_authorization(
+    const BalanceState* balance,
+    bool gyro_data_fresh,
+    const TipOverLatchState* tipover,
+    const RemoteKillState* remote_kill,
+    const FaultLatchState* fault_latch,
+    const MotorLinkState* motor_link,
+    const HostSessionGuard* host_guard
+) {
+    if (!host_guard_allows_arm(host_guard, balance->current_time)) {
+        return FULL_ARM_REJECT_HOST_GUARD;
+    }
+    if (tipover_latch_should_block_arm(tipover)) {
+        return FULL_ARM_REJECT_TIPOVER_LATCH;
+    }
+    if (remote_kill_should_disable_motors(remote_kill)) {
+        return FULL_ARM_REJECT_REMOTE_KILL;
+    }
+    if (motor_link_is_faulted(motor_link)) {
+        return FULL_ARM_REJECT_MOTOR_LINK;
+    }
+    if (fault_latch_is_active(fault_latch)) {
+        return FULL_ARM_REJECT_FAULT_LATCH;
+    }
+    if (!gyro_data_fresh) {
+        return FULL_ARM_REJECT_GYRO_STALE;
+    }
+    ArmRejectionReason base = check_motor_arm_allowed(balance);
+    if (base == ARM_REJECT_IMU_NOT_WORKING) return FULL_ARM_REJECT_IMU_NOT_WORKING;
+    if (base == ARM_REJECT_IMU_NOT_SETTLED) return FULL_ARM_REJECT_IMU_NOT_SETTLED;
+    if (base == ARM_REJECT_SAFETY_CUTOFF) return FULL_ARM_REJECT_SAFETY_CUTOFF;
+    if (base == ARM_REJECT_ANGLE_ERROR) return FULL_ARM_REJECT_ANGLE_ERROR;
+    return FULL_ARM_OK;
+}
+
+static inline bool try_clear_fault_latches(
+    const BalanceState* balance,
+    bool gyro_data_fresh,
+    TipOverLatchState* tipover,
+    RemoteKillState* remote_kill,
+    FaultLatchState* fault_latch,
+    const MotorLinkState* motor_link
+) {
+    if (!balance->imu_working || !imu_is_settled(balance) ||
+        should_safety_cutoff(balance) || !gyro_data_fresh ||
+        motor_link_is_faulted(motor_link)) {
+        return false;
+    }
+    tipover_latch_clear(tipover);
+    remote_kill_clear(remote_kill);
+    fault_latch_clear(fault_latch);
+    return true;
+}
+
 #endif // BALANCE_STATE_LOGIC_H
