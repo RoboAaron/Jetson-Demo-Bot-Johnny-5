@@ -2,7 +2,7 @@ name: CI - Build and Test
 
 on:
   push:
-    branches: [ main, develop, 'cursor/**' ]
+    branches: [ main, develop, 'cursor/**', 'work/**' ]
   pull_request:
     branches: [ main, develop ]
 
@@ -249,7 +249,6 @@ jobs:
 
       - name: Build and run firmware tests
         run: |
-          cd tests/firmware
-          cmake .
-          make
-          ./firmware_tests
+          cmake -S tests/firmware -B tests/firmware/build
+          cmake --build tests/firmware/build
+          ctest --test-dir tests/firmware/build --output-on-failure -V
