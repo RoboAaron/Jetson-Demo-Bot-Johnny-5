@@ -1336,6 +1336,9 @@ class RobotTuningGUI:
                   background="#27ae60", foreground="white",
                   activebackground="#1e8449", activeforeground="white"
                   ).pack(side=tk.LEFT, padx=3)
+
+        # Open with a balanced split so both plot and sidebar fit cleanly
+        self.root.after(120, lambda: self._set_split_ratio(0.54))
     
     def setup_plot(self, parent):
         """Setup matplotlib plot with DPI-aware sizing and debounced resize"""
@@ -1362,8 +1365,8 @@ class RobotTuningGUI:
         def _do_plot_refit():
             self._plot_resize_job = None
             try:
-                self.fig.tight_layout(pad=1.2)
                 self.canvas.draw_idle()
+                self.fig.tight_layout(pad=1.0)
             except Exception:
                 pass
 
@@ -1372,7 +1375,8 @@ class RobotTuningGUI:
                 self.root.after_cancel(self._plot_resize_job)
             self._plot_resize_job = self.root.after(120, _do_plot_refit)
 
-        canvas_widget.bind("<Configure>", _on_plot_configure)
+        # add="+" keeps Matplotlib's built-in FigureCanvasTkAgg.resize() handler intact
+        canvas_widget.bind("<Configure>", _on_plot_configure, add="+")
     
     def setup_tuning_controls(self, parent):
         """Setup tuning parameter controls with larger, more readable layout"""
@@ -1383,19 +1387,19 @@ class RobotTuningGUI:
         self.fine_adjust_state = False
 
         # Global step-size mode (firmware `t`) — applies to all ↑/↓ params, not Angle PID only
-        fine_frame = ttk.LabelFrame(parent, text="Adjustment Mode", padding="8")
-        fine_frame.pack(fill=tk.X, pady=4)
-        ttk.Label(fine_frame, text="Fine Adjust:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
+        fine_frame = ttk.LabelFrame(parent, text="Adjustment Mode", padding="6")
+        fine_frame.pack(fill=tk.X, pady=3)
+        ttk.Label(fine_frame, text="Fine Adjust:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
         ttk.Checkbutton(
             fine_frame,
-            text="Enable (smaller steps for all ↑/↓ params) (t)",
+            text="Enable smaller steps (t)",
             variable=self.fine_adjust_enabled,
             command=self.toggle_fine_adjust
-        ).pack(side=tk.LEFT, padx=3)
+        ).pack(side=tk.LEFT, padx=2)
         
         # Angle PID Control (Inner Loop)
-        pid_frame = ttk.LabelFrame(parent, text="Angle PID Control (Inner Loop)", padding="8")
-        pid_frame.pack(fill=tk.X, pady=4)
+        pid_frame = ttk.LabelFrame(parent, text="Angle PID Control (Inner Loop)", padding="6")
+        pid_frame.pack(fill=tk.X, pady=3)
         
         self.create_param_control(pid_frame, "Kp", 'p', 'P', 'Kp', 0.5)
         self.create_param_control(pid_frame, "Ki", 'i', 'I', 'Ki', 0.05)
@@ -1405,61 +1409,61 @@ class RobotTuningGUI:
         
         # Diagnostic Mode Toggle
         diag_frame = ttk.Frame(pid_frame)
-        diag_frame.pack(fill=tk.X, pady=3)
-        ttk.Label(diag_frame, text="Mode:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
-        self.mode_label = ttk.Label(diag_frame, text="PID", font=self.medium_font, width=12, anchor=tk.CENTER)
-        self.mode_label.pack(side=tk.LEFT, padx=6)
-        tk.Button(diag_frame, text="Toggle (d)", font=self.button_font, padx=8, pady=2,
-                 command=lambda: self.serial_reader.send_command('d')).pack(side=tk.LEFT, padx=3)
+        diag_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(diag_frame, text="Mode:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.mode_label = ttk.Label(diag_frame, text="PID", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.mode_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(diag_frame, text="Toggle (d)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('d')).pack(side=tk.LEFT, padx=2)
         
         # Yaw PID Control (Rotation Control)
-        yaw_frame = ttk.LabelFrame(parent, text="Yaw PID Control (Rotation)", padding="8")
-        yaw_frame.pack(fill=tk.X, pady=4)
+        yaw_frame = ttk.LabelFrame(parent, text="Yaw PID Control (Rotation)", padding="6")
+        yaw_frame.pack(fill=tk.X, pady=3)
         
         self.create_param_control(yaw_frame, "Yaw Kp", 'y', 'Y', 'Kp_yaw', 0.5)
         self.create_param_control(yaw_frame, "Yaw Ki", 'u', 'U', 'Ki_yaw', 0.05)
         self.create_param_control(yaw_frame, "Yaw Kd", 'h', 'H', 'Kd_yaw', 0.05)
         
         yaw_toggle_frame = ttk.Frame(yaw_frame)
-        yaw_toggle_frame.pack(fill=tk.X, pady=3)
-        ttk.Label(yaw_toggle_frame, text="Yaw Control:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
-        self.yaw_control_label = ttk.Label(yaw_toggle_frame, text="ENABLED", font=self.medium_font, width=12, anchor=tk.CENTER)
-        self.yaw_control_label.pack(side=tk.LEFT, padx=6)
-        tk.Button(yaw_toggle_frame, text="Toggle (f)", font=self.button_font, padx=8, pady=2,
-                 command=lambda: self.serial_reader.send_command('f')).pack(side=tk.LEFT, padx=3)
+        yaw_toggle_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(yaw_toggle_frame, text="Yaw Control:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.yaw_control_label = ttk.Label(yaw_toggle_frame, text="ENABLED", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.yaw_control_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(yaw_toggle_frame, text="Toggle (f)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('f')).pack(side=tk.LEFT, padx=2)
         
         # Velocity Control (Phase 1: Cascaded Control)
-        velocity_frame = ttk.LabelFrame(parent, text="Velocity Control (Phase 1)", padding="8")
-        velocity_frame.pack(fill=tk.X, pady=4)
+        velocity_frame = ttk.LabelFrame(parent, text="Velocity Control (Phase 1)", padding="6")
+        velocity_frame.pack(fill=tk.X, pady=3)
         
         # Velocity Setpoint Control
-        self.create_param_control(velocity_frame, "Vel Setpoint (m/s)", '6', 'V', 'velocity_setpoint', 0.1)
+        self.create_param_control(velocity_frame, "Vel Setpoint", '6', 'V', 'velocity_setpoint', 0.1)
 
         # Velocity loop enable/disable toggle
         vel_loop_frame = ttk.Frame(velocity_frame)
-        vel_loop_frame.pack(fill=tk.X, pady=3)
-        ttk.Label(vel_loop_frame, text="Velocity Loop:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
+        vel_loop_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(vel_loop_frame, text="Vel Loop:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
         self.velocity_loop_status_label = ttk.Label(vel_loop_frame, text="OFF", font=self.medium_font, width=8, anchor=tk.CENTER)
-        self.velocity_loop_status_label.pack(side=tk.LEFT, padx=6)
+        self.velocity_loop_status_label.pack(side=tk.LEFT, padx=4)
         tk.Button(
             vel_loop_frame,
             text="Toggle (v)",
             font=self.button_font,
-            padx=8,
+            padx=6,
             pady=2,
             command=lambda: self.serial_reader.send_command('v')
-        ).pack(side=tk.LEFT, padx=3)
+        ).pack(side=tk.LEFT, padx=2)
         
         # Current Velocity Display
         vel_display_frame = ttk.Frame(velocity_frame)
-        vel_display_frame.pack(fill=tk.X, pady=3)
-        ttk.Label(vel_display_frame, text="Current Velocity:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
-        self.velocity_display_label = ttk.Label(vel_display_frame, text="0.00 m/s", font=self.medium_font, width=12, anchor=tk.CENTER)
-        self.velocity_display_label.pack(side=tk.LEFT, padx=6)
+        vel_display_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(vel_display_frame, text="Current Vel:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.velocity_display_label = ttk.Label(vel_display_frame, text="0.00 m/s", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.velocity_display_label.pack(side=tk.LEFT, padx=4)
         
         # Velocity Stop Button
-        tk.Button(vel_display_frame, text="Stop (0)", font=self.button_font, padx=8, pady=2,
-                 command=lambda: self.serial_reader.send_command('0')).pack(side=tk.LEFT, padx=3)
+        tk.Button(vel_display_frame, text="Stop (0)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('0')).pack(side=tk.LEFT, padx=2)
         
         # Velocity PID Tuning (P-only for initial tuning, Kd always 0)
         self.create_param_control(velocity_frame, "Vel Kp", 'w', 'W', 'Kp_vel', 0.05)
@@ -1467,73 +1471,96 @@ class RobotTuningGUI:
         self.create_param_control(velocity_frame, "VEL_SCALE", 'n', 'N', 'vel_scale', 0.1)
         # Note: Keep Ki=0 for initial tuning (P-only). Vel Kd is always 0 (PI only controller)
         vel_kd_frame = ttk.Frame(velocity_frame)
-        vel_kd_frame.pack(fill=tk.X, pady=3)
-        ttk.Label(vel_kd_frame, text="Vel Kd:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
-        vel_kd_label = ttk.Label(vel_kd_frame, text="0.00 (PI only)", font=self.medium_font, width=12, anchor=tk.CENTER)
-        vel_kd_label.pack(side=tk.LEFT, padx=6)
+        vel_kd_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(vel_kd_frame, text="Vel Kd:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        vel_kd_label = ttk.Label(vel_kd_frame, text="0.00 (PI)", font=self.medium_font, width=10, anchor=tk.CENTER)
+        vel_kd_label.pack(side=tk.LEFT, padx=4)
         self.param_labels['Kd_vel'] = vel_kd_label  # Display only, not adjustable
         
         # Motor Settings
-        motor_frame = ttk.LabelFrame(parent, text="Motor Settings", padding="8")
-        motor_frame.pack(fill=tk.X, pady=4)
+        motor_frame = ttk.LabelFrame(parent, text="Motor Settings", padding="6")
+        motor_frame.pack(fill=tk.X, pady=3)
         
-        self.create_param_control(motor_frame, "Max Current (A)", 'm', 'M', 'max_current', 0.5)
-        self.create_param_control(motor_frame, "Min Current (A)", 'q', 'Q', 'min_current', 0.1)
+        self.create_param_control(motor_frame, "Max Current", 'm', 'M', 'max_current', 0.5)
+        self.create_param_control(motor_frame, "Min Current", 'q', 'Q', 'min_current', 0.1)
         # Angle Setpoint: Target roll angle for balance (typically -3° to +3°, not necessarily 0°)
-        self.create_param_control(motor_frame, "Angle Setpoint (°)", 'z', 'Z', 'angle_setpoint', 0.1)
+        self.create_param_control(motor_frame, "Angle Setpt", 'z', 'Z', 'angle_setpoint', 0.1)
         
-        # Motor output explicit containment controls (Stage 2)
+        # Motor output explicit containment controls (Stage 2) — status + full-width button row
         motor_out_frame = ttk.Frame(motor_frame)
-        motor_out_frame.pack(fill=tk.X, pady=3)
-        ttk.Label(motor_out_frame, text="Motor Output:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
+        motor_out_frame.pack(fill=tk.X, pady=(4, 2))
+        ttk.Label(motor_out_frame, text="Motor Output:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
         self.motor_output_status_label = ttk.Label(motor_out_frame, text="UNKNOWN", foreground="gray", font=self.medium_font, width=10, anchor=tk.CENTER)
-        self.motor_output_status_label.pack(side=tk.LEFT, padx=6)
-        tk.Button(motor_out_frame, text="ARM (#ARM)", font=self.button_font, padx=6, pady=2,
-                 command=lambda: self.serial_reader.send_command('#ARM\n')).pack(side=tk.LEFT, padx=2)
-        tk.Button(motor_out_frame, text="DISARM", font=self.button_font, padx=6, pady=2,
-                 command=lambda: self.serial_reader.send_command('#DISARM\n')).pack(side=tk.LEFT, padx=2)
-        tk.Button(motor_out_frame, text="CLEAR", font=self.button_font, padx=6, pady=2,
-                 command=lambda: self.serial_reader.send_command('#CLEAR\n')).pack(side=tk.LEFT, padx=2)
-        tk.Button(motor_out_frame, text="KILL", font=self.button_font, padx=6, pady=2,
+        self.motor_output_status_label.pack(side=tk.LEFT, padx=4)
+
+        motor_btn_row = ttk.Frame(motor_frame)
+        motor_btn_row.pack(fill=tk.X, pady=(2, 3))
+        tk.Button(motor_btn_row, text="ARM (#ARM)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('#ARM\n')).pack(side=tk.LEFT, padx=2, fill=tk.X, expand=True)
+        tk.Button(motor_btn_row, text="DISARM", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('#DISARM\n')).pack(side=tk.LEFT, padx=2, fill=tk.X, expand=True)
+        tk.Button(motor_btn_row, text="CLEAR", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('#CLEAR\n')).pack(side=tk.LEFT, padx=2, fill=tk.X, expand=True)
+        tk.Button(motor_btn_row, text="KILL", font=self.button_font, padx=6, pady=2,
                  fg="white", bg="#b91c1c", activebackground="#991b1b", activeforeground="white",
-                 command=lambda: self.serial_reader.send_command('#KILL\n')).pack(side=tk.LEFT, padx=2)
+                 command=lambda: self.serial_reader.send_command('#KILL\n')).pack(side=tk.LEFT, padx=2, fill=tk.X, expand=True)
         self._last_safety_event_shown = None
         self.safety_event_label = ttk.Label(
             motor_frame,
             text="Last Event: (none — motors boot DISARMED)",
             font=self.small_font if hasattr(self, 'small_font') else self.medium_font,
             foreground="gray",
-            wraplength=460,
+            wraplength=360,
             justify=tk.LEFT,
             anchor=tk.W
         )
         self.safety_event_label.pack(fill=tk.X, padx=3, pady=(0, 3))
+
+        # Raw Serial Cmd input (for smoke tests like 'o', '#VEL=0.', '#KILL', '#CLEAR', '#ARM')
+        raw_frame = ttk.Frame(motor_frame)
+        raw_frame.pack(fill=tk.X, pady=(2, 2))
+        ttk.Label(raw_frame, text="Raw Cmd:", font=self.small_font).pack(side=tk.LEFT, padx=2)
+        self.raw_cmd_var = tk.StringVar()
+        raw_entry = ttk.Entry(raw_frame, textvariable=self.raw_cmd_var, font=self.default_font)
+        raw_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+
+        def _send_raw(_event=None):
+            txt = self.raw_cmd_var.get()
+            if not txt:
+                return
+            payload = (txt + "\n") if txt.startswith('#') and not txt.endswith('\n') else txt
+            self.serial_reader.send_command(payload)
+            self.show_status_message(f"Sent: {txt}", duration=2000, color="blue")
+            self.raw_cmd_var.set("")
+
+        raw_entry.bind("<Return>", _send_raw)
+        tk.Button(raw_frame, text="Send", font=self.small_font, padx=6, pady=1,
+                 command=_send_raw).pack(side=tk.LEFT, padx=2)
     
     def create_param_control(self, parent, label, dec_cmd, inc_cmd, param_key, step):
-        """Create a parameter control row with larger, more readable controls"""
+        """Create a parameter control row with compact, unclipped layout"""
         frame = ttk.Frame(parent)
         frame.pack(fill=tk.X, pady=2)
         
         # Label
-        ttk.Label(frame, text=f"{label}:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
+        ttk.Label(frame, text=f"{label}:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
         
-        # Value display — medium font keeps rows compact while still readable
-        value_label = ttk.Label(frame, text="--", font=self.medium_font, width=10, anchor=tk.CENTER)
-        value_label.pack(side=tk.LEFT, padx=6)
+        # Value display
+        value_label = ttk.Label(frame, text="--", font=self.medium_font, width=8, anchor=tk.CENTER)
+        value_label.pack(side=tk.LEFT, padx=4)
         self.param_labels[param_key] = value_label
         
         # Buttons - use tk.Button for reliable font/size control on all platforms
-        btn_font = (self.button_font[0], self.button_font[1] + 2)  # Slightly larger for arrow symbols
+        btn_font = (self.button_font[0], self.button_font[1] + 1)
         if dec_cmd:
-            tk.Button(frame, text=" ▼ ", font=btn_font, padx=8, pady=2,
-                     command=lambda: self.adjust_param(dec_cmd, param_key, -step)).pack(side=tk.LEFT, padx=3)
+            tk.Button(frame, text=" ▼ ", font=btn_font, padx=6, pady=1,
+                     command=lambda: self.adjust_param(dec_cmd, param_key, -step)).pack(side=tk.LEFT, padx=2)
         else:
-            # Placeholder to keep alignment
-            ttk.Label(frame, text="", width=5).pack(side=tk.LEFT, padx=3)
+            ttk.Label(frame, text="", width=4).pack(side=tk.LEFT, padx=2)
         
         if inc_cmd:
-            tk.Button(frame, text=" ▲ ", font=btn_font, padx=8, pady=2,
-                     command=lambda: self.adjust_param(inc_cmd, param_key, step)).pack(side=tk.LEFT, padx=3)
+            tk.Button(frame, text=" ▲ ", font=btn_font, padx=6, pady=1,
+                     command=lambda: self.adjust_param(inc_cmd, param_key, step)).pack(side=tk.LEFT, padx=2)
     
     def adjust_param(self, cmd, param_key, step):
         """Adjust a parameter"""
