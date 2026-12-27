@@ -184,18 +184,28 @@ Do **not** reconnect 10S or spin wheels until a qualified reviewer signs off on:
 3. **Power domains & battery safety:** both UART power orders measured for **injection current** (not just rail voltage); per-cell LiPo monitoring; reviewed regenerative-energy path (`FSESC` max 60 V incl. spikes).
 4. **Independent shutdown & timing:** hardware E-stop, physical wheel-clear restraint, actual VESC watchdog timeout/brake readback, and end-to-end torque-decay timing budget. *(Note: `195 ms` = `95 ms` stale window + `100 ms` watchdog applies only when two faults overlap — i.e., a stale sample window followed by a lost stop frame; for IMU loss alone, zero current is transmitted ~`100 ms` after the last valid sample.)*
 
-### 3.1 Proposed Stage 4A Powered-Test Sequence (Wheels Raised, Restrained)
-*(Execute strictly after Stage 4 safety gate sign-off.)*
-1. **Hardware prep:** Wheels physically raised and restrained; per-cell LiPo voltage checked; accessible power cutoff / E-stop in reach; IMU mounted in original under-chassis location.
-2. **VESC Tool check (before arming Teensy):** Confirm watchdog timeout `~100 ms` and timeout brake current `0 A` on both Left and Right VESCs; record exact firmware versions and current limits.
-3. **UART reconnect & firmware flip:** With **10S OFF**, reconnect both motor UART harnesses (`Serial1` `0/1`, `Serial2` `7/8`, UART-side `GND`), flip `REQUIRE_VESC_LINK_TO_ARM = true`, re-compile, and flash.
-4. **Strict power order (no unpowered-Teensy back-feed):** **Teensy USB ON *before* 10S ON; 10S OFF *before* Teensy USB OFF.**
-5. **Step 1 — Disarmed link baseline (5 min, `Arm:0`):** Turn 10S ON with Teensy already powered; confirm `VESC Link: L=OK R=OK` and run **5 min disarmed** checking for `0` IMU timeouts and `0` spontaneous resets.
-6. **Step 2 — Low-current containment check (`MaxI = 0.5 A`, wheels raised):** `#ARM`, verify brief tilt response, verify `#DISARM`, `#KILL` + `#CLEAR`, and single-UART unplug (`LEFT/RIGHT VESC LINK LOST` latches both sides OFF).
-7. **Step 3 — Old-failure-condition test (`MaxI = 2.0 A`, wheels raised):** Test mounted IMU stability vs. prior ~19 s dropout. **Stop immediately on any timeout/reset** and save the full log including the new `IMU_DIAG:` (`i2cProbe=`, `replayed=`, `invalid=`).
+### 3.1 Stage 4A Powered-Test Sequence (Wheels Raised, Restrained)
+*(Updated with verified VESC v5.02 readback + ChatGPT `352fcf1` review fixes.)*
+
+**Verified VESC Baseline (2026-12-27, FW NOT upgraded — Flipsky warning respected):**
+- **Firmware / Hardware:** `Fw: v5.02, Hw: 60` (`VESC ID 49` local + `VESC ID 31` over CAN); `APP to Use: UART`.
+- **TX idle logic levels (vs. FSESC `GND`, UARTs unplugged):** Left `TX` → Pin `0` = **`3.28 V`**; Right `TX` → Pin `7` = **`3.38 V`** (both in-spec `3.3 V` logic).
+- **Watchdog (readback-verified both `49` & `31`):** `Timeout = 100 ms`, `Timeout Brake Current = 0.00 A`.
+- **Current limits (readback-verified both `49` & `31`):** `Motor Current Max = 16.45 A` (`49`) / `15.92 A` (`31`), `Battery Current Max = 15.00 A`, `Battery Current Max Regen = -5.00 A`, `Slow ABS Current Limit = False`.
+- **Stage 4A Step 1 firmware locks (monitor-only):** `REQUIRE_VESC_LINK_TO_ARM = true`, `ALLOW_MOTOR_OUTPUT = false` (forces `0.0 A` unconditionally), `BENCH_HARD_CURRENT_CEILING_A = 0.5f` (enforced at final dispatch, EEPROM load, and `'M'` rejected while armed), nonfinite command latches fault, transactional `#CLEAR` freshness check.
+
+1. **Hardware prep:** Wheels physically raised and restrained; per-cell LiPo voltage checked; reachable main fuse / disconnect / E-stop; IMU mounted in original under-chassis location; close Arduino Serial Monitor before opening GUI.
+2. **Flash monitor-only build & verify `reason=9` (UARTs still OFF):** Compile/upload Stage 4A Step 1 build (`REQUIRE_VESC_LINK_TO_ARM = true`, `ALLOW_MOTOR_OUTPUT = false`). Confirm `#ARM` rejects with `reason=9` while UARTs are unplugged. **— Verified on Teensy 4.1 (2026-12-27).**
+3. **De-energized UART reconnect:** With **10S OFF** and VESC LEDs dark, reconnect both motor UART harnesses (`Serial1` `0/1`, `Serial2` `7/8`, `GND` — add `1 kΩ–2.2 kΩ` series resistors when available).
+4. **Strict power order (until series resistors/diodes installed):** **Teensy USB ON *before* 10S ON; 10S OFF (wait for wheels stopped + VESC LEDs dark) *before* Teensy USB OFF.**
+5. **Step 1 — Monitor-only disarmed link baseline (5 min, `Arm:0`) — PASSED (2026-12-27):** Turn 10S ON with Teensy already powered; confirm 1 Hz `VESC:` shows `L=OK`, `R=OK`, `F=0` on both sides, fresh ages, and plausible `V`/`I`, with `0` IMU timeouts and `0` spontaneous resets.
+   - `tuning_code/logs/robot_log_20261227_151414.txt` (`15:14:14–15:20:05`, `5m 51s` total, `5m 30s` continuous 10S ON): `L=OK` `330/330` (`age 0–102 ms`, `V=37.9–38.3 V`, `I=0.00 A`, `F=0`), `R=OK` `330/330` (`age 0–100 ms`, `V=36.9–37.2 V`, `I=0.00 A`, `F=0`), `6985` `R:` rows (`Arm:0`), peak `MaxLoopUs=6016 µs`, `0` IMU timeouts/resets, `0` USB errors (`gui_debug_20261227_151405.log`). *(Note: GUI disconnected before 10S was turned off at end of run.)*
+   - `tuning_code/logs/robot_log_20261227_152054.txt` (`15:20:54–15:21:07`, `13 s` 10S power-cycle check): confirmed `L=LOST` / `R=LOST` stayed latched across 10S OFF→ON→OFF until explicit `#CLEAR`, captured cap discharge (`R` `F=2` `UNDER_VOLTAGE`), peak `MaxLoopUs=4861 µs`, `0` IMU faults.
+6. **Step 2 — Hard-limited `0.5 A` bench check (wheels raised):** Only after Step 1 passes, flip `ALLOW_MOTOR_OUTPUT = true` (keep `BENCH_HARD_CURRENT_CEILING_A = 0.5f`), re-compile/flash, verify wheel direction & L/R mapping, `#ARM`, `#DISARM`, `#KILL` + `#CLEAR`, and Teensy program-button watchdog test (both VESCs stop on their own within `~100 ms`). *(Do NOT pull a live UART plug during initial armed testing — lifts ground.)*
+7. **Step 3 — Old-failure-condition test (`MaxI = 2.0 A`, wheels raised):** Only after Step 2 passes, raise `BENCH_HARD_CURRENT_CEILING_A` and run `3 × 5 min` comparing mounted IMU stability vs. prior ~19 s dropout. **Stop immediately on any timeout/reset** and save the full log including `IMU_DIAG:` (`i2cAck=`, `i2cProbe=`, `replayed=`, `invalid=`).
 
 ---
 
 ## 4. Independent Review Notes
-- Branch `work/safety-containment-20261226` is **local only** — remote AI reviewers cannot see updates until Aaron chooses to push it.
+- Branch `work/safety-containment-20261226` was pushed to `origin` at `352fcf1`; the latest Stage 4A Step 1 lock & test-result commit is local pending explicit push approval.
 - `.github/workflows/ci.yml` now triggers on `'work/**'` and runs all 4 C/C++ CTest suites (`firmware_tests`, `safety_containment_tests`, `tilt_upright_repro_test`, `ino_simulation_tests`).

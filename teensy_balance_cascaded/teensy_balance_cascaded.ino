@@ -173,10 +173,17 @@ const float DRIVE_ZERO_EPS = 0.01f;     // Treat commands below this as true zer
 // when velocity+yaw are OFF, emulate single-loop actuator behavior.
 const bool SINGLE_LOOP_PARITY_WHEN_VEL_OFF = false;
 const float PARITY_MIN_CURRENT = 0.1f;
-// True = require both Left and Right VESC UART replies before #ARM is accepted.
-// Keep false during Stage 3 USB-only bench testing (UARTs disconnected);
-// flip to true for Stage 4 powered testing once both UART cables are reconnected.
-const bool REQUIRE_VESC_LINK_TO_ARM = false;
+// Stage 4A bench safety locks (immutable on Teensy 4.1; overridable only in PC sim tests).
+#ifndef BENCH_LOCK_CONST
+#define BENCH_LOCK_CONST const
+#endif
+// True = require both Left and Right VESC UART replies before #ARM/#CLEAR is accepted.
+BENCH_LOCK_CONST bool REQUIRE_VESC_LINK_TO_ARM = true;
+// False = Step 1 monitor-only lock: unconditionally transmits 0.0 A regardless of #ARM/EEPROM/keys.
+// Flip to true ONLY when entering Stage 4A Step 2 (wheels raised, restrained, 0.5 A ceiling).
+BENCH_LOCK_CONST bool ALLOW_MOTOR_OUTPUT = false;
+// Hard dispatch/EEPROM/tuning ceiling independent of interactive commands.
+BENCH_LOCK_CONST float BENCH_HARD_CURRENT_CEILING_A = 0.5f;
 // True = do not feed VESC velocity into control loop when velocity loop is OFF (clean angle-only A/B mode).
 // Note: independent nonblocking L/R link health monitoring runs in BOTH modes.
 const bool BYPASS_VESC_FEEDBACK_WHEN_VEL_OFF = true;
@@ -385,7 +392,18 @@ float applyDither(float cmdA) {
 // bounded stop retries are never swallowed by dryRunZeroSent.
 void sendMotorCurrents(float leftA, float rightA, bool forceZero = false) {
   static bool dryRunZeroSent = false;
-  if (forceZero) {
+  if (isnan(leftA) || isinf(leftA) || isnan(rightA) || isinf(rightA)) {
+    fault_latch_set(&faultLatchState, FAULT_IMU_INVALID_SAMPLE);
+    motorOutputEnabled = false;
+    vescLeft.setCurrent(0.0f);
+    vescRight.setCurrent(0.0f);
+    lastTxLeftA = 0.0f;
+    lastTxRightA = 0.0f;
+    lastMotorTxMs = millis();
+    dryRunZeroSent = true;
+    return;
+  }
+  if (!ALLOW_MOTOR_OUTPUT || forceZero) {
     vescLeft.setCurrent(0.0f);
     vescRight.setCurrent(0.0f);
     lastTxLeftA = 0.0f;
@@ -396,10 +414,12 @@ void sendMotorCurrents(float leftA, float rightA, bool forceZero = false) {
   }
   if (motorOutputEnabled) {
     dryRunZeroSent = false;
-    vescLeft.setCurrent(leftA);
-    vescRight.setCurrent(rightA);
-    lastTxLeftA = leftA;
-    lastTxRightA = rightA;
+    const float clampedLeftA = constrain(leftA, -BENCH_HARD_CURRENT_CEILING_A, BENCH_HARD_CURRENT_CEILING_A);
+    const float clampedRightA = constrain(rightA, -BENCH_HARD_CURRENT_CEILING_A, BENCH_HARD_CURRENT_CEILING_A);
+    vescLeft.setCurrent(clampedLeftA);
+    vescRight.setCurrent(clampedRightA);
+    lastTxLeftA = clampedLeftA;
+    lastTxRightA = clampedRightA;
     lastMotorTxMs = millis();
   } else if (!dryRunZeroSent) {
     // Send a single zero command on transition to dry-run, then suppress further writes.
@@ -1113,17 +1133,28 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
         .pid_frozen = pidFrozen
       };
       bool gyroFresh = imu_is_gyro_fresh(&imuFreshness, nowMs, IMU_DATA_TIMEOUT_MS);
-      if (motor_link_is_faulted(&motorLinkState)) {
-        motor_link_try_recover(&motorLinkState, nowMs, MOTOR_LINK_TIMEOUT_MS);
-      }
-      if (try_clear_fault_latches(&clearState, gyroFresh, &tipoverLatchState,
-                                  &remoteKillState, &faultLatchState, &motorLinkState)) {
-        velocitySetpoint = 0.0;
-        angleSetpointFromVel = 0.0;
-        lastAngleSetpointFromVel = 0.0f;
-        yawSetpoint = yaw;
-        cmd_timeout_init(&cmdTimeoutState);
-        Serial.println("✅ Fault latches cleared (motors remain DISARMED — send #ARM to arm)");
+      const bool nonLinkClearReady =
+        clearState.imu_working && imu_is_settled(&clearState) &&
+        !should_safety_cutoff(&clearState) && gyroFresh &&
+        !motor_link_has_vesc_fault(&motorLinkState) &&
+        motor_link_is_fresh(&motorLinkState, nowMs, MOTOR_LINK_TIMEOUT_MS);
+      const bool linkRecoverable = !motor_link_is_faulted(&motorLinkState) ||
+        motor_link_can_recover(&motorLinkState, nowMs, MOTOR_LINK_TIMEOUT_MS);
+      if (nonLinkClearReady && linkRecoverable) {
+        if (motor_link_is_faulted(&motorLinkState)) {
+          motor_link_try_recover(&motorLinkState, nowMs, MOTOR_LINK_TIMEOUT_MS);
+        }
+        if (try_clear_fault_latches(&clearState, gyroFresh, &tipoverLatchState,
+                                    &remoteKillState, &faultLatchState, &motorLinkState)) {
+          velocitySetpoint = 0.0;
+          angleSetpointFromVel = 0.0;
+          lastAngleSetpointFromVel = 0.0f;
+          yawSetpoint = yaw;
+          cmd_timeout_init(&cmdTimeoutState);
+          Serial.println("✅ Fault latches cleared (motors remain DISARMED — send #ARM to arm)");
+        } else {
+          Serial.println("⚠️  #CLEAR REJECTED — conditions not upright/fresh/healthy");
+        }
       } else {
         Serial.println("⚠️  #CLEAR REJECTED — conditions not upright/fresh/healthy");
       }
@@ -2114,10 +2145,15 @@ void handleCommand(char cmd) {
       break;
       
     case 'M':
-      maxCurrent += (fineAdjust ? MAXCURRENT_STEP_FINE : MAXCURRENT_STEP_COARSE); if (maxCurrent > 10.0) maxCurrent = 10.0;
+      if (motorOutputEnabled) {
+        Serial.println("⚠️  Max current increase ('M') REJECTED while armed — disarm first");
+        break;
+      }
+      maxCurrent += (fineAdjust ? MAXCURRENT_STEP_FINE : MAXCURRENT_STEP_COARSE);
+      if (maxCurrent > BENCH_HARD_CURRENT_CEILING_A) maxCurrent = BENCH_HARD_CURRENT_CEILING_A;
       balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
       yawPID.SetOutputLimits(-maxCurrent, maxCurrent);
-      Serial.printf("Max Current = %.1fA (increased)\n", maxCurrent);
+      Serial.printf("Max Current = %.1fA (ceiling %.1fA)\n", maxCurrent, BENCH_HARD_CURRENT_CEILING_A);
       break;
     
     // MIN CURRENT (deadzone) CONTROL
@@ -2444,6 +2480,11 @@ bool loadSettings() {
   Kd = settings.kd;
   baseSetpoint = settings.baseSetpoint;
   maxCurrent = settings.maxCurrent;
+  if (isnan(maxCurrent) || isinf(maxCurrent) || maxCurrent < 0.0f) {
+    maxCurrent = 0.0f;
+  } else if (maxCurrent > BENCH_HARD_CURRENT_CEILING_A) {
+    maxCurrent = BENCH_HARD_CURRENT_CEILING_A;
+  }
   minCurrent = settings.minCurrent;
   Kp_vel = settings.kp_vel;
   Ki_vel = settings.ki_vel;

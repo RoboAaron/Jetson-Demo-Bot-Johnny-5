@@ -970,15 +970,21 @@ static inline bool motor_link_is_fresh(const MotorLinkState* s,
     return true;
 }
 
+static inline bool motor_link_can_recover(const MotorLinkState* s,
+                                          unsigned long now_ms,
+                                          unsigned long timeout_ms) {
+    return s->left_ok_seen && s->right_ok_seen &&
+           (now_ms - s->left_last_rx_ms) < timeout_ms &&
+           (now_ms - s->right_last_rx_ms) < timeout_ms &&
+           !motor_link_has_vesc_fault(s);
+}
+
 /* Called only from disarmed #CLEAR. Clears latched link faults only while BOTH
  * links are answering within timeout_ms and report fault == 0. */
 static inline bool motor_link_try_recover(MotorLinkState* s,
                                           unsigned long now_ms,
                                           unsigned long timeout_ms) {
-    if (!s->left_ok_seen || !s->right_ok_seen ||
-        (now_ms - s->left_last_rx_ms) >= timeout_ms ||
-        (now_ms - s->right_last_rx_ms) >= timeout_ms ||
-        motor_link_has_vesc_fault(s)) {
+    if (!motor_link_can_recover(s, now_ms, timeout_ms)) {
         return false;
     }
     s->left_faulted = false;
@@ -1144,7 +1150,8 @@ static inline bool try_clear_fault_latches(
 ) {
     if (!balance->imu_working || !imu_is_settled(balance) ||
         should_safety_cutoff(balance) || !gyro_data_fresh ||
-        motor_link_is_faulted(motor_link) || motor_link_has_vesc_fault(motor_link)) {
+        motor_link_is_faulted(motor_link) || motor_link_has_vesc_fault(motor_link) ||
+        !motor_link_is_fresh(motor_link, balance->current_time, MOTOR_LINK_TIMEOUT_MS)) {
         return false;
     }
     tipover_latch_clear(tipover);

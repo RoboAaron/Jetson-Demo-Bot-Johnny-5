@@ -72,6 +72,7 @@ bool loadSettings();
 void saveSettings();
 void runAngleControlISR();
 
+#define BENCH_LOCK_CONST
 #include "../../../teensy_balance_cascaded/teensy_balance_cascaded.ino"
 
 static int g_run = 0;
@@ -134,6 +135,9 @@ static void boot_and_settle() {
     vescRightStatus = {0.0f, 0.0f, 0u};
     hasPendingImuDiag = false;
     Wire.ack_status = 0;
+    REQUIRE_VESC_LINK_TO_ARM = false;
+    ALLOW_MOTOR_OUTPUT = true;
+    BENCH_HARD_CURRENT_CEILING_A = 10.0f;
     imuDataFresh = false;
     imuTimeoutActive = false;
     safetyCutoffActive = false;
@@ -369,10 +373,15 @@ static bool test_r_line_arm_state_and_mode_keys_blocked_armed() {
     CHECK(useVelocityLoop == orig_vel_loop);
     CHECK(tx_contains("REJECTED while armed"));
 
-    // Live gain nudge (M) must still work while armed
+    // Max current increase ('M') must be REJECTED while armed; decrease ('m') allowed
+    sim::clear_tx();
     sim::inject_rx("M");
     step_world(10, 0.0f);
-    CHECK(maxCurrent > orig_max_i);
+    CHECK(std::fabs(maxCurrent - orig_max_i) < 1e-6f);
+    CHECK(tx_contains("REJECTED while armed"));
+    sim::inject_rx("m");
+    step_world(10, 0.0f);
+    CHECK(maxCurrent < orig_max_i);
     return true;
 }
 
@@ -409,6 +418,9 @@ static bool test_double_startup_reset_grace_and_armed_reset_latch() {
     vescRightStatus = {0.0f, 0.0f, 0u};
     hasPendingImuDiag = false;
     Wire.ack_status = 0;
+    REQUIRE_VESC_LINK_TO_ARM = false;
+    ALLOW_MOTOR_OUTPUT = true;
+    BENCH_HARD_CURRENT_CEILING_A = 10.0f;
     imuWorking = false;
     startupResetGraceUntilMs = 0;
     firstImuDataReceived = false;
@@ -424,6 +436,10 @@ static bool test_double_startup_reset_grace_and_armed_reset_latch() {
     setup();
 
     // Emit TWO consecutive resets during the disarmed boot-recovery window (before first data)
+    REQUIRE_VESC_LINK_TO_ARM = false;
+    ALLOW_MOTOR_OUTPUT = true;
+    BENCH_HARD_CURRENT_CEILING_A = 10.0f;
+    motorLinkState.require_link_to_arm = false;
     bno08x.reset_pending = true;
     step_world(10, 0.0f, false, false);
     bno08x.reset_pending = true;
@@ -622,6 +638,67 @@ static bool test_clear_while_armed_rejected_stays_armed() {
     return true;
 }
 
+static bool test_stage4a_monitor_only_forces_zero_and_hard_ceiling_clamps() {
+    boot_and_settle();
+    // Monitor-only lock: unconditionally sends 0.0 A even if armed
+    ALLOW_MOTOR_OUTPUT = false;
+    BENCH_HARD_CURRENT_CEILING_A = 0.5f;
+    motorOutputEnabled = true;
+    vescLeft.sent_currents.clear();
+    vescRight.sent_currents.clear();
+    sendMotorCurrents(0.4f, -0.4f);
+    CHECK(vescLeft.last_current() == 0.0f && vescRight.last_current() == 0.0f);
+
+    // Step 2 hard ceiling: clamps +/-2.0 A down to +/-0.5 A
+    ALLOW_MOTOR_OUTPUT = true;
+    sendMotorCurrents(2.0f, -2.0f);
+    CHECK(std::fabs(vescLeft.last_current() - 0.5f) < 1e-5f);
+    CHECK(std::fabs(vescRight.last_current() + 0.5f) < 1e-5f);
+
+    // Nonfinite command latches FAULT_IMU_INVALID_SAMPLE and transmits 0.0 A
+    sendMotorCurrents(NAN, 0.2f);
+    CHECK(!motorOutputEnabled);
+    CHECK((faultLatchState.active_faults & FAULT_IMU_INVALID_SAMPLE) != 0);
+    CHECK(vescLeft.last_current() == 0.0f && vescRight.last_current() == 0.0f);
+    return true;
+}
+
+static bool test_mandatory_link_clear_rejects_when_vescs_absent_transactional() {
+    boot_and_settle();
+    REQUIRE_VESC_LINK_TO_ARM = true;
+    motorLinkState.require_link_to_arm = true;
+
+    // Neither VESC responding: #ARM before any kill latch must reject with reason=9
+    sim::clear_tx();
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(!motorOutputEnabled);
+    CHECK(tx_contains("reason=9"));
+
+    sim::inject_rx("#KILL\n");
+    step_world(10, 0.0f);
+    CHECK((faultLatchState.active_faults & FAULT_REMOTE_KILL) != 0);
+
+    // Neither VESC responding: #CLEAR must be rejected and keep fault latched
+    sim::clear_tx();
+    sim::inject_rx("#CLEAR\n");
+    step_world(10, 0.0f);
+    CHECK((faultLatchState.active_faults & FAULT_REMOTE_KILL) != 0);
+    CHECK(tx_contains("#CLEAR REJECTED"));
+
+    // Once both VESCs respond cleanly, #CLEAR succeeds and #ARM succeeds
+    inject_vesc_get_values(Serial1, 0);
+    inject_vesc_get_values(Serial2, 0);
+    step_world(10, 0.0f);
+    sim::inject_rx("#CLEAR\n");
+    step_world(10, 0.0f);
+    CHECK(!fault_latch_is_active(&faultLatchState));
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    return true;
+}
+
 int main() {
     std::printf("=== PC .ino Simulation Tests ===\n\n");
     RUN_TEST(test_boot_clean_no_false_fault);
@@ -640,6 +717,8 @@ int main() {
     RUN_TEST(test_late_vesc_reply_after_gap_still_trips_timeout);
     RUN_TEST(test_queued_tilt_then_upright_in_one_drain_latches);
     RUN_TEST(test_clear_while_armed_rejected_stays_armed);
+    RUN_TEST(test_stage4a_monitor_only_forces_zero_and_hard_ceiling_clamps);
+    RUN_TEST(test_mandatory_link_clear_rejects_when_vescs_absent_transactional);
 
     std::printf("\nResults: Total=%d Passed=%d Failed=%d\n",
                 g_run, g_run - g_failed, g_failed);

@@ -590,6 +590,31 @@ static bool test_vesc_nonblocking_parser_and_link_timeouts(void) {
     CHECK(rig_arm(&r, 650) == FULL_ARM_REJECT_MOTOR_LINK);
     CHECK(!motor_link_try_recover(&r.motor_link, 650, MOTOR_LINK_TIMEOUT_MS));
 
+    /* try_clear_fault_latches rejects when require_link_to_arm is true and links are absent/stale */
+    Rig r_req;
+    rig_init(&r_req, 0);
+    r_req.motor_link.require_link_to_arm = true;
+    r_req.first_imu_data_received = true;
+    r_req.first_imu_data_time = 0;
+    imu_record_rv_sample(&r_req.freshness, 600, 100);
+    imu_record_gyro_sample(&r_req.freshness, 600, 110);
+    BalanceState bs_req = {
+        .imu_working = true, .imu_data_fresh = true,
+        .first_imu_data_received = true, .first_imu_data_time = 0,
+        .current_time = 600, .roll = 0.0f, .angle_input = 0.0f,
+        .angle_setpoint = 0.0f, .safety_cutoff_active = false,
+        .motor_output_enabled = false, .motor_arm_start_time = 0, .pid_frozen = false
+    };
+    fault_latch_set(&r_req.fault_latch, FAULT_REMOTE_KILL);
+    CHECK(!try_clear_fault_latches(&bs_req, true, &r_req.tipover, &r_req.remote_kill,
+                                   &r_req.fault_latch, &r_req.motor_link));
+    CHECK(fault_latch_is_active(&r_req.fault_latch));
+    motor_link_record_rx(&r_req.motor_link, true, 600);
+    motor_link_record_rx(&r_req.motor_link, false, 600);
+    CHECK(try_clear_fault_latches(&bs_req, true, &r_req.tipover, &r_req.remote_kill,
+                                  &r_req.fault_latch, &r_req.motor_link));
+    CHECK(!fault_latch_is_active(&r_req.fault_latch));
+
     /* Recover after fault clears and both links are fresh */
     motor_link_record_fault(&r.motor_link, true, 0u);
     r.motor_link.right_faulted = true;
