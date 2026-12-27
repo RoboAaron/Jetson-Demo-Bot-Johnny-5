@@ -502,6 +502,90 @@ static bool test_host_reconnect_arm_guard(void) {
     return true;
 }
 
+/* 11. VESC CRC-16, nonblocking frame parser, ERPM decode, and time-based L/R link monitor */
+static size_t build_vesc_get_values_frame(uint8_t* out, int32_t erpm) {
+    uint8_t payload[56];
+    memset(payload, 0, sizeof(payload));
+    payload[0] = VESC_COMM_GET_VALUES;
+    uint32_t raw = (uint32_t)erpm;
+    payload[23] = (uint8_t)(raw >> 24);
+    payload[24] = (uint8_t)(raw >> 16);
+    payload[25] = (uint8_t)(raw >> 8);
+    payload[26] = (uint8_t)(raw & 0xFFu);
+    uint16_t crc = vesc_crc16(payload, sizeof(payload));
+    out[0] = 0x02u;
+    out[1] = (uint8_t)sizeof(payload);
+    memcpy(&out[2], payload, sizeof(payload));
+    out[2 + sizeof(payload)] = (uint8_t)(crc >> 8);
+    out[3 + sizeof(payload)] = (uint8_t)(crc & 0xFFu);
+    out[4 + sizeof(payload)] = 0x03u;
+    return sizeof(payload) + 5u;
+}
+
+static bool test_vesc_nonblocking_parser_and_link_timeouts(void) {
+    VescRxParser p;
+    vesc_rx_init(&p);
+    uint8_t frame[64];
+    size_t flen = build_vesc_get_values_frame(frame, -1234);
+
+    /* Garbage bytes before start marker must be ignored cleanly */
+    size_t pay_len = 0;
+    CHECK(!vesc_rx_feed_byte(&p, 0xAAu, &pay_len));
+    CHECK(!vesc_rx_feed_byte(&p, 0x55u, &pay_len));
+
+    /* Feed valid frame */
+    bool done = false;
+    for (size_t i = 0; i < flen; i++) {
+        done = vesc_rx_feed_byte(&p, frame[i], &pay_len);
+        if (i + 1 < flen) CHECK(!done);
+    }
+    CHECK(done);
+    CHECK(pay_len == 56u);
+    float erpm = 0.0f;
+    CHECK(vesc_parse_get_values_erpm(p.payload, pay_len, &erpm));
+    CHECK(fabsf(erpm + 1234.0f) < 0.01f);
+
+    /* Corrupt CRC must be rejected */
+    frame[10] ^= 0xFFu;
+    done = false;
+    for (size_t i = 0; i < flen; i++) {
+        if (vesc_rx_feed_byte(&p, frame[i], &pay_len)) done = true;
+    }
+    CHECK(!done);
+
+    /* Independent L/R timeout: right drops while left stays alive */
+    MotorLinkState ml;
+    motor_link_init(&ml);
+    motor_link_record_rx(&ml, true, 1000);
+    motor_link_record_rx(&ml, false, 1000);
+    CHECK(motor_link_check_timeout(&ml, 1200, MOTOR_LINK_TIMEOUT_MS) == FAULT_NONE);
+    motor_link_record_rx(&ml, true, 1250);
+    CHECK(motor_link_check_timeout(&ml, 1349, MOTOR_LINK_TIMEOUT_MS) == FAULT_NONE);
+    CHECK(motor_link_check_timeout(&ml, 1350, MOTOR_LINK_TIMEOUT_MS) == FAULT_MOTOR_LINK_RIGHT);
+    CHECK(ml.right_faulted && !ml.left_faulted);
+
+    /* Single unplugged side: left keeps responding, right never seen */
+    MotorLinkState ml2;
+    motor_link_init(&ml2);
+    ml2.require_link_to_arm = true;
+    motor_link_record_rx(&ml2, true, 2000);
+    CHECK(motor_link_check_timeout(&ml2, 2200, MOTOR_LINK_TIMEOUT_MS) == FAULT_NONE);
+    motor_link_record_rx(&ml2, true, 2300);
+    CHECK(motor_link_check_timeout(&ml2, 2350, MOTOR_LINK_TIMEOUT_MS) == FAULT_MOTOR_LINK_RIGHT);
+    CHECK(ml2.right_faulted);
+
+    /* require_link_to_arm blocks #ARM before both sides have answered */
+    Rig r;
+    rig_init(&r, 0);
+    r.motor_link.require_link_to_arm = true;
+    CHECK(rig_arm(&r, 600) == FULL_ARM_REJECT_MOTOR_LINK);
+    motor_link_record_rx(&r.motor_link, true, 600);
+    CHECK(rig_arm(&r, 600) == FULL_ARM_REJECT_MOTOR_LINK);
+    motor_link_record_rx(&r.motor_link, false, 600);
+    CHECK(rig_arm(&r, 600) == FULL_ARM_OK);
+    return true;
+}
+
 int main(void) {
     printf("=== Stage 2 Safety Containment Integration Tests ===\n\n");
     RUN_TEST(test_integrated_tilt_to_upright_latch);
@@ -514,6 +598,7 @@ int main(void) {
     RUN_TEST(test_jetson_vel_timeout_preserves_balance);
     RUN_TEST(test_loop_stall_latches_fault);
     RUN_TEST(test_host_reconnect_arm_guard);
+    RUN_TEST(test_vesc_nonblocking_parser_and_link_timeouts);
 
     printf("\nResults: Total=%d Passed=%d Failed=%d\n",
            g_tests_run, g_tests_run - g_tests_failed, g_tests_failed);

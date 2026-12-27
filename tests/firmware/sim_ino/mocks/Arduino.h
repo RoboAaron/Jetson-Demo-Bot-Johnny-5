@@ -59,15 +59,41 @@ inline void noInterrupts() { sim::interrupts_enabled = false; }
 inline void interrupts() { sim::interrupts_enabled = true; }
 
 struct MockSerial {
+    bool use_global_io;
+    std::string inst_rx;
+    std::vector<uint8_t> inst_tx;
+
+    explicit MockSerial(bool global_io = false) : use_global_io(global_io) {}
+
     void begin(unsigned long) {}
-    int available() const { return static_cast<int>(sim::rx_buf.size()); }
+    void reset_inst() {
+        inst_rx.clear();
+        inst_tx.clear();
+    }
+    void inject_bytes(const uint8_t* data, size_t n) {
+        if (use_global_io) {
+            sim::rx_buf.append(reinterpret_cast<const char*>(data), n);
+        } else {
+            inst_rx.append(reinterpret_cast<const char*>(data), n);
+        }
+    }
+    int available() const {
+        return static_cast<int>(use_global_io ? sim::rx_buf.size() : inst_rx.size());
+    }
     int read() {
-        if (sim::rx_buf.empty()) return -1;
-        unsigned char c = static_cast<unsigned char>(sim::rx_buf[0]);
-        sim::rx_buf.erase(0, 1);
+        std::string& buf = use_global_io ? sim::rx_buf : inst_rx;
+        if (buf.empty()) return -1;
+        unsigned char c = static_cast<unsigned char>(buf[0]);
+        buf.erase(0, 1);
         return c;
     }
     int availableForWrite() const { return sim::tx_room; }
+    size_t write(const uint8_t* data, size_t n) {
+        if (!use_global_io && data && n > 0) {
+            inst_tx.insert(inst_tx.end(), data, data + n);
+        }
+        return n;
+    }
     void flush() {}
     void _emit(const char* s) {
         if (!s) return;

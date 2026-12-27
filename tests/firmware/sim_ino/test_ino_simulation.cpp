@@ -53,9 +53,9 @@ namespace sim {
     void clear_tx() { tx_log.clear(); tx_lines.clear(); }
 }
 
-MockSerial Serial;
-MockSerial Serial1;
-MockSerial Serial2;
+MockSerial Serial(true);
+MockSerial Serial1(false);
+MockSerial Serial2(false);
 TwoWire Wire;
 EEPROMClass EEPROM;
 
@@ -125,9 +125,11 @@ static void boot_and_settle() {
     vescLeft = VescUart();
     vescRight = VescUart();
     imuWorking = false;
-    ignoreNextImuReset = false;
+    startupResetGraceUntilMs = 0;
     firstImuDataReceived = false;
     firstImuDataTime = 0;
+    Serial1.reset_inst();
+    Serial2.reset_inst();
     imuDataFresh = false;
     imuTimeoutActive = false;
     safetyCutoffActive = false;
@@ -370,6 +372,128 @@ static bool test_r_line_arm_state_and_mode_keys_blocked_armed() {
     return true;
 }
 
+static void inject_vesc_get_values(MockSerial& port, int32_t erpm) {
+    uint8_t payload[56];
+    std::memset(payload, 0, sizeof(payload));
+    payload[0] = VESC_COMM_GET_VALUES;
+    uint32_t raw = static_cast<uint32_t>(erpm);
+    payload[23] = static_cast<uint8_t>(raw >> 24);
+    payload[24] = static_cast<uint8_t>(raw >> 16);
+    payload[25] = static_cast<uint8_t>(raw >> 8);
+    payload[26] = static_cast<uint8_t>(raw & 0xFFu);
+    uint16_t crc = vesc_crc16(payload, sizeof(payload));
+    uint8_t frame[61];
+    frame[0] = 0x02u;
+    frame[1] = static_cast<uint8_t>(sizeof(payload));
+    std::memcpy(&frame[2], payload, sizeof(payload));
+    frame[58] = static_cast<uint8_t>(crc >> 8);
+    frame[59] = static_cast<uint8_t>(crc & 0xFFu);
+    frame[60] = 0x03u;
+    port.inject_bytes(frame, sizeof(frame));
+}
+
+static bool test_double_startup_reset_grace_and_armed_reset_latch() {
+    sim::reset_clock_and_io();
+    g_ts_us = 10000;
+    bno08x = Adafruit_BNO08x(BNO085_RST_PIN);
+    vescLeft = VescUart();
+    vescRight = VescUart();
+    Serial1.reset_inst();
+    Serial2.reset_inst();
+    imuWorking = false;
+    startupResetGraceUntilMs = 0;
+    firstImuDataReceived = false;
+    firstImuDataTime = 0;
+    imuDataFresh = false;
+    imuTimeoutActive = false;
+    safetyCutoffActive = false;
+    motorOutputEnabled = false;
+    streamData = false;
+    useVelocityLoop = false;
+    roll = 0.0f;
+    angleInput = 0.0f;
+    setup();
+
+    // Emit TWO consecutive resets during the disarmed boot-recovery window (before first data)
+    bno08x.reset_pending = true;
+    step_world(10, 0.0f, false, false);
+    bno08x.reset_pending = true;
+    step_world(10, 0.0f, false, false);
+    CHECK(!fault_latch_is_active(&faultLatchState));
+
+    // Settle with valid data and verify clean #ARM works without #CLEAR
+    for (int i = 0; i < 65; ++i) step_world(10, 0.0f);
+    sim::clear_tx();
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+
+    // Now a reset while ARMED must stop and latch FAULT_IMU_RESET
+    bno08x.reset_pending = true;
+    step_world(10, 0.0f);
+    CHECK(!motorOutputEnabled);
+    CHECK((faultLatchState.active_faults & FAULT_IMU_RESET) != 0);
+    return true;
+}
+
+static bool test_nonblocking_vesc_link_monitor_single_loop() {
+    boot_and_settle();
+    useVelocityLoop = false;
+    CHECK(!useVelocityLoop);
+
+    // Feed valid replies on both Left and Right and arm
+    inject_vesc_get_values(Serial1, 100);
+    inject_vesc_get_values(Serial2, 100);
+    step_world(10, 0.0f);
+    CHECK(motorLinkState.left_ok_seen && motorLinkState.right_ok_seen);
+    CHECK(!motor_link_is_faulted(&motorLinkState));
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    CHECK(Serial1.inst_tx.size() >= 6 || Serial2.inst_tx.size() >= 6);
+
+    // Keep Left alive every 100 ms, cut Right replies -> must trip within 350 ms and stay nonblocking
+    sim::clear_tx();
+    unsigned long max_step_ms = 0;
+    for (int i = 0; i < 45; ++i) {
+        if (i % 10 == 0) inject_vesc_get_values(Serial1, 100);
+        unsigned long t0 = millis();
+        step_world(10, 0.0f);
+        unsigned long dt = millis() - t0;
+        if (dt > max_step_ms) max_step_ms = dt;
+    }
+    CHECK(max_step_ms < 20);
+    CHECK(!motorOutputEnabled);
+    CHECK((faultLatchState.active_faults & FAULT_MOTOR_LINK_RIGHT) != 0);
+    CHECK(vescLeft.last_current() == 0.0f && vescRight.last_current() == 0.0f);
+    CHECK(tx_contains("RIGHT VESC LINK LOST"));
+    return true;
+}
+
+static bool test_disarmed_int_high_timeout_probes_i2c_no_sda_scl() {
+    boot_and_settle();
+    CHECK(!motorOutputEnabled);
+    sim::clear_tx();
+
+    // Queue an IMU packet in the mock driver while keeping INT pin HIGH (simulates open INT wire)
+    for (int i = 0; i < 12; ++i) {
+        sim::advance_ms(10);
+        sim::pin_state[BNO085_INT_PIN] = HIGH;
+        if (i == 10) {
+            g_ts_us += 5000;
+            bno08x.push_rv_roll_deg(1.0f, g_ts_us);
+        }
+        loop();
+    }
+    CHECK(tx_contains("IMU_DIAG:"));
+    CHECK(!tx_contains("sda="));
+    CHECK(!tx_contains("scl="));
+    CHECK(tx_contains("i2cProbe=1"));
+    CHECK(tx_contains("replayed="));
+    CHECK(tx_contains("invalid="));
+    return true;
+}
+
 int main() {
     std::printf("=== PC .ino Simulation Tests ===\n\n");
     RUN_TEST(test_boot_clean_no_false_fault);
@@ -381,6 +505,9 @@ int main() {
     RUN_TEST(test_in_loop_stall_trips_and_stops);
     RUN_TEST(test_total_vs_gyro_only_loss_and_imu_diag_buffer);
     RUN_TEST(test_r_line_arm_state_and_mode_keys_blocked_armed);
+    RUN_TEST(test_double_startup_reset_grace_and_armed_reset_latch);
+    RUN_TEST(test_nonblocking_vesc_link_monitor_single_loop);
+    RUN_TEST(test_disarmed_int_high_timeout_probes_i2c_no_sda_scl);
 
     std::printf("\nResults: Total=%d Passed=%d Failed=%d\n",
                 g_run, g_run - g_failed, g_failed);

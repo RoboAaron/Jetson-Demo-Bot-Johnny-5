@@ -799,6 +799,11 @@ static inline bool cmd_timeout_should_zero_setpoints(const CommandTimeoutState* 
     return s->timeout_short_active;
 }
 
+#define MOTOR_LINK_TIMEOUT_MS 350UL
+#define VESC_POLL_INTERVAL_MS 50UL
+#define VESC_RX_MAX_PAYLOAD 128u
+#define VESC_COMM_GET_VALUES 4u
+
 typedef struct {
     uint16_t left_consec_fails;
     uint16_t right_consec_fails;
@@ -806,6 +811,11 @@ typedef struct {
     bool right_faulted;
     bool left_ok_seen;
     bool right_ok_seen;
+    unsigned long left_last_rx_ms;
+    unsigned long right_last_rx_ms;
+    unsigned long left_first_ok_ms;
+    unsigned long right_first_ok_ms;
+    bool require_link_to_arm;
 } MotorLinkState;
 
 static inline void motor_link_init(MotorLinkState* s) {
@@ -815,6 +825,140 @@ static inline void motor_link_init(MotorLinkState* s) {
     s->right_faulted = false;
     s->left_ok_seen = false;
     s->right_ok_seen = false;
+    s->left_last_rx_ms = 0;
+    s->right_last_rx_ms = 0;
+    s->left_first_ok_ms = 0;
+    s->right_first_ok_ms = 0;
+    s->require_link_to_arm = false;
+}
+
+static inline uint16_t vesc_crc16(const uint8_t* data, size_t len) {
+    uint16_t cksum = 0u;
+    for (size_t i = 0; i < len; i++) {
+        cksum ^= (uint16_t)data[i] << 8;
+        for (int bit = 0; bit < 8; bit++) {
+            if (cksum & 0x8000u) {
+                cksum = (uint16_t)((cksum << 1) ^ 0x1021u);
+            } else {
+                cksum = (uint16_t)(cksum << 1);
+            }
+        }
+    }
+    return cksum;
+}
+
+typedef struct {
+    uint8_t state;
+    uint8_t expected_len;
+    uint8_t pos;
+    uint16_t crc_rx;
+    uint8_t payload[VESC_RX_MAX_PAYLOAD];
+} VescRxParser;
+
+static inline void vesc_rx_init(VescRxParser* p) {
+    p->state = 0u;
+    p->expected_len = 0u;
+    p->pos = 0u;
+    p->crc_rx = 0u;
+}
+
+static inline bool vesc_rx_feed_byte(VescRxParser* p, uint8_t b, size_t* out_len) {
+    switch (p->state) {
+        case 0u: /* WAIT_START */
+            if (b == 0x02u) {
+                p->state = 1u;
+            }
+            return false;
+        case 1u: /* WAIT_LEN */
+            if (b == 0u || b > VESC_RX_MAX_PAYLOAD) {
+                p->state = (b == 0x02u) ? 1u : 0u;
+                return false;
+            }
+            p->expected_len = b;
+            p->pos = 0u;
+            p->state = 2u;
+            return false;
+        case 2u: /* PAYLOAD */
+            p->payload[p->pos++] = b;
+            if (p->pos >= p->expected_len) {
+                p->state = 3u;
+            }
+            return false;
+        case 3u: /* CRC_HI */
+            p->crc_rx = (uint16_t)((uint16_t)b << 8);
+            p->state = 4u;
+            return false;
+        case 4u: /* CRC_LO */
+            p->crc_rx |= (uint16_t)b;
+            p->state = 5u;
+            return false;
+        case 5u: /* WAIT_END */
+            if (b == 0x03u && vesc_crc16(p->payload, p->expected_len) == p->crc_rx) {
+                if (out_len) *out_len = (size_t)p->expected_len;
+                p->state = 0u;
+                return true;
+            }
+            p->state = (b == 0x02u) ? 1u : 0u;
+            return false;
+        default:
+            p->state = 0u;
+            return false;
+    }
+}
+
+static inline bool vesc_parse_get_values_erpm(const uint8_t* payload, size_t len, float* out_erpm) {
+    if (!payload || !out_erpm || len < 56u || payload[0] != VESC_COMM_GET_VALUES) {
+        return false;
+    }
+    uint32_t raw = ((uint32_t)payload[23] << 24) |
+                   ((uint32_t)payload[24] << 16) |
+                   ((uint32_t)payload[25] << 8)  |
+                   ((uint32_t)payload[26]);
+    *out_erpm = (float)((int32_t)raw);
+    return true;
+}
+
+static inline void motor_link_record_rx(MotorLinkState* s, bool is_left, unsigned long now_ms) {
+    if (is_left) {
+        if (!s->left_ok_seen) {
+            s->left_first_ok_ms = now_ms;
+        }
+        s->left_consec_fails = 0;
+        s->left_ok_seen = true;
+        s->left_last_rx_ms = now_ms;
+    } else {
+        if (!s->right_ok_seen) {
+            s->right_first_ok_ms = now_ms;
+        }
+        s->right_consec_fails = 0;
+        s->right_ok_seen = true;
+        s->right_last_rx_ms = now_ms;
+    }
+}
+
+static inline uint32_t motor_link_check_timeout(MotorLinkState* s,
+                                                unsigned long now_ms,
+                                                unsigned long timeout_ms) {
+    uint32_t new_faults = FAULT_NONE;
+    if (!s->left_faulted && s->left_ok_seen && (now_ms - s->left_last_rx_ms >= timeout_ms)) {
+        s->left_faulted = true;
+        new_faults |= FAULT_MOTOR_LINK_LEFT;
+    }
+    if (!s->right_faulted && s->right_ok_seen && (now_ms - s->right_last_rx_ms >= timeout_ms)) {
+        s->right_faulted = true;
+        new_faults |= FAULT_MOTOR_LINK_RIGHT;
+    }
+    if (s->left_ok_seen && !s->right_ok_seen && !s->right_faulted &&
+        (now_ms - s->left_first_ok_ms >= timeout_ms)) {
+        s->right_faulted = true;
+        new_faults |= FAULT_MOTOR_LINK_RIGHT;
+    }
+    if (s->right_ok_seen && !s->left_ok_seen && !s->left_faulted &&
+        (now_ms - s->right_first_ok_ms >= timeout_ms)) {
+        s->left_faulted = true;
+        new_faults |= FAULT_MOTOR_LINK_LEFT;
+    }
+    return new_faults;
 }
 
 static inline bool motor_link_record_left(MotorLinkState* s, bool ok) {
@@ -905,6 +1049,9 @@ static inline FullArmRejectionReason check_full_arm_authorization(
         return FULL_ARM_REJECT_REMOTE_KILL;
     }
     if (motor_link_is_faulted(motor_link)) {
+        return FULL_ARM_REJECT_MOTOR_LINK;
+    }
+    if (motor_link->require_link_to_arm && (!motor_link->left_ok_seen || !motor_link->right_ok_seen)) {
         return FULL_ARM_REJECT_MOTOR_LINK;
     }
     if (fault_latch_is_active(fault_latch)) {

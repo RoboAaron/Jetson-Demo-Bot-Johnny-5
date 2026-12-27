@@ -46,7 +46,8 @@ IntervalTimer anglePIDTimer;
 
 // IMU data
 bool imuWorking = false;
-bool ignoreNextImuReset = false;
+unsigned long startupResetGraceUntilMs = 0;
+bool imuSettledSinceBoot = false;
 bool firstImuDataReceived = false;
 unsigned long firstImuDataTime = 0;
 // IMU_SETTLE_MS now defined in balance_state_logic.h
@@ -172,7 +173,12 @@ const float DRIVE_ZERO_EPS = 0.01f;     // Treat commands below this as true zer
 // when velocity+yaw are OFF, emulate single-loop actuator behavior.
 const bool SINGLE_LOOP_PARITY_WHEN_VEL_OFF = false;
 const float PARITY_MIN_CURRENT = 0.1f;
-// True = do not read VESC feedback when velocity loop is OFF (clean angle-only A/B mode).
+// True = require both Left and Right VESC UART replies before #ARM is accepted.
+// Keep false during Stage 3 USB-only bench testing (UARTs disconnected);
+// flip to true for Stage 4 powered testing once both UART cables are reconnected.
+const bool REQUIRE_VESC_LINK_TO_ARM = false;
+// True = do not feed VESC velocity into control loop when velocity loop is OFF (clean angle-only A/B mode).
+// Note: independent nonblocking L/R link health monitoring runs in BOTH modes.
 const bool BYPASS_VESC_FEEDBACK_WHEN_VEL_OFF = true;
 
 // Fine adjust mode (for smaller tuning steps)
@@ -188,11 +194,15 @@ MotorStopState motorStopState;
 LineParserState lineParserState;
 CommandTimeoutState cmdTimeoutState;
 MotorLinkState motorLinkState;
+VescRxParser vescLeftRx;
+VescRxParser vescRightRx;
+unsigned long lastVescPollMs = 0;
+bool vescPollLeftNext = true;
 HostSessionGuard hostSessionGuard;
 unsigned long prevLoopStartMs = 0;
 unsigned long lastRxCharMs = 0;
 unsigned long setupDoneMs = 0;
-static char pendingImuDiag[256] = {0};
+static char pendingImuDiag[320] = {0};
 static bool hasPendingImuDiag = false;
 float lastTxLeftA = 0.0f;
 float lastTxRightA = 0.0f;
@@ -616,9 +626,136 @@ bool initializeIMUAtAddress(uint8_t address) {
     return false;
   }
 
-  ignoreNextImuReset = true;
   Serial.println("   ✅ BNO085 sensor engine ready");
   return true;
+}
+
+// Nonblocking independent Left/Right VESC link health monitor & velocity reader.
+// Sends staggered 6-byte COMM_GET_VALUES requests and drains replies byte-by-byte
+// with zero blocking wait — safe to run in BOTH single-loop and cascaded modes.
+static void sendVescGetValuesRequest(bool isLeft) {
+  static const uint8_t reqPayload[1] = { VESC_COMM_GET_VALUES };
+  static uint8_t reqPacket[6];
+  static bool reqInitialized = false;
+  if (!reqInitialized) {
+    const uint16_t crc = vesc_crc16(reqPayload, 1u);
+    reqPacket[0] = 0x02u;
+    reqPacket[1] = 0x01u;
+    reqPacket[2] = VESC_COMM_GET_VALUES;
+    reqPacket[3] = (uint8_t)(crc >> 8);
+    reqPacket[4] = (uint8_t)(crc & 0xFFu);
+    reqPacket[5] = 0x03u;
+    reqInitialized = true;
+  }
+  if (isLeft) {
+    if (Serial1.availableForWrite() >= (int)sizeof(reqPacket)) {
+      Serial1.write(reqPacket, sizeof(reqPacket));
+    }
+  } else {
+    if (Serial2.availableForWrite() >= (int)sizeof(reqPacket)) {
+      Serial2.write(reqPacket, sizeof(reqPacket));
+    }
+  }
+}
+
+static void serviceNonblockingVescLink(bool feedVelocity) {
+  const unsigned long nowMs = millis();
+  static float lastLeftERPM = 0.0f, lastRightERPM = 0.0f;
+  static float lastLeftMechRPM = 0.0f, lastRightMechRPM = 0.0f;
+  static int velocityDebugCounter = 0;
+
+  if (nowMs - lastVescPollMs >= VESC_POLL_INTERVAL_MS) {
+    lastVescPollMs = nowMs;
+    sendVescGetValuesRequest(vescPollLeftNext);
+    vescPollLeftNext = !vescPollLeftNext;
+  }
+
+  // Drain up to 64 bytes per side per loop pass (nonblocking).
+  bool updatedVelocity = false;
+  for (int i = 0; i < 64 && Serial1.available() > 0; ++i) {
+    const uint8_t b = (uint8_t)Serial1.read();
+    size_t payLen = 0;
+    if (vesc_rx_feed_byte(&vescLeftRx, b, &payLen)) {
+      float erpm = 0.0f;
+      if (vesc_parse_get_values_erpm(vescLeftRx.payload, payLen, &erpm)) {
+        motor_link_record_rx(&motorLinkState, true, nowMs);
+        vescSuccessCount++;
+        if (feedVelocity) {
+          const float leftMechRPM = erpm / POLE_PAIRS;
+          leftVelocity = leftMechRPM * RPM_TO_MPS * LEFT_VELOCITY_SIGN;
+          lastLeftERPM = erpm;
+          lastLeftMechRPM = leftMechRPM;
+          updatedVelocity = true;
+        }
+      }
+    }
+  }
+  for (int i = 0; i < 64 && Serial2.available() > 0; ++i) {
+    const uint8_t b = (uint8_t)Serial2.read();
+    size_t payLen = 0;
+    if (vesc_rx_feed_byte(&vescRightRx, b, &payLen)) {
+      float erpm = 0.0f;
+      if (vesc_parse_get_values_erpm(vescRightRx.payload, payLen, &erpm)) {
+        motor_link_record_rx(&motorLinkState, false, nowMs);
+        vescSuccessCount++;
+        if (feedVelocity) {
+          const float rightMechRPM = erpm / POLE_PAIRS;
+          rightVelocity = rightMechRPM * RPM_TO_MPS * RIGHT_VELOCITY_SIGN;
+          lastRightERPM = erpm;
+          lastRightMechRPM = rightMechRPM;
+          updatedVelocity = true;
+        }
+      }
+    }
+  }
+
+  if (feedVelocity && updatedVelocity) {
+    avgVelocity = (leftVelocity + rightVelocity) / 2.0;
+    if ((leftVelocity * rightVelocity) < 0.0 &&
+        fabs(leftVelocity) > VELOCITY_SIGN_DISAGREE_THRESHOLD &&
+        fabs(rightVelocity) > VELOCITY_SIGN_DISAGREE_THRESHOLD) {
+      avgVelocity = 0.0;
+      static unsigned long lastSignMismatchWarning = 0;
+      if (nowMs - lastSignMismatchWarning > 1000) {
+        Serial.printf("⚠️  VEL SIGN MISMATCH: L=%.4f m/s, R=%.4f m/s -> Avg forced to 0.0\n",
+                      leftVelocity, rightVelocity);
+        lastSignMismatchWarning = nowMs;
+      }
+    }
+    velocityDebugCounter++;
+    if (!streamData && velocityDebugCounter >= 10) {
+      velocityDebugCounter = 0;
+      Serial.printf("🔍 VEL_COMP: L_rawRPM=%.1f L_mechRPM=%.2f L_mps=%.4f | R_rawRPM=%.1f R_mechRPM=%.2f R_mps=%.4f | Avg=%.4f m/s\n",
+                    lastLeftERPM, lastLeftMechRPM, leftVelocity,
+                    lastRightERPM, lastRightMechRPM, rightVelocity, avgVelocity);
+    }
+    // EMA then moving-average for reliable deadband at standstill (VESC noise).
+    float emaOut = VELOCITY_FILTER_ALPHA * avgVelocity + (1.0f - VELOCITY_FILTER_ALPHA) * filteredVelocity;
+    velocityEmaBuffer[velocityEmaIndex] = emaOut;
+    velocityEmaIndex = (velocityEmaIndex + 1) % VELOCITY_MA_SIZE;
+    if (velocityEmaIndex == 0) velocityMaFilled = true;
+    float sum = 0.0f;
+    int n = velocityMaFilled ? VELOCITY_MA_SIZE : (velocityEmaIndex == 0 ? 1 : velocityEmaIndex);
+    for (int i = 0; i < n; i++) sum += velocityEmaBuffer[i];
+    filteredVelocity = sum / (float)n;
+  } else if (!feedVelocity) {
+    // True angle-only mode: bypass velocity feedback path entirely.
+    leftVelocity = 0.0f;
+    rightVelocity = 0.0f;
+    avgVelocity = 0.0f;
+    filteredVelocity = 0.0f;
+  }
+
+  const uint32_t newLinkFault = motor_link_check_timeout(&motorLinkState, nowMs, MOTOR_LINK_TIMEOUT_MS);
+  if (newLinkFault != FAULT_NONE) {
+    forceImmediateMotorStop(newLinkFault);
+    if (newLinkFault & FAULT_MOTOR_LINK_LEFT) {
+      Serial.println("⚠️  LEFT VESC LINK LOST — BOTH motors latched OFF");
+    }
+    if (newLinkFault & FAULT_MOTOR_LINK_RIGHT) {
+      Serial.println("⚠️  RIGHT VESC LINK LOST — BOTH motors latched OFF");
+    }
+  }
 }
 
 // Passive post-stop IMU fault snapshot. Call strictly AFTER forceImmediateMotorStop()
@@ -641,11 +778,10 @@ static void captureAndLogImuFaultDiag(uint32_t faultReason,
                                       float reqLeftA,
                                       float reqRightA,
                                       float preTxLeftA,
-                                      float preTxRightA) {
+                                      float preTxRightA,
+                                      int i2cProbeResult = -1) {
   const unsigned long nowMs = millis();
   const int intLv = digitalRead(BNO085_INT_PIN);
-  const int sdaLv = digitalRead(18);
-  const int sclLv = digitalRead(19);
   const long rvAgeMs = imuFreshness.rv_received
     ? (long)(nowMs - imuFreshness.last_rv_arrival_ms) : -1L;
   const long gyroAgeMs = imuFreshness.gyro_received
@@ -654,11 +790,14 @@ static void captureAndLogImuFaultDiag(uint32_t faultReason,
     ? (unsigned)bno08x.prodIds.entry[0].resetCause : 0u;
   snprintf(
     pendingImuDiag, sizeof(pendingImuDiag),
-    "IMU_DIAG: ms=%lu preArmed=%d fault=0x%lx int=%d sda=%d scl=%d rvAge=%ld gyroAge=%ld recStep=%u recAtt=%u bootRst=%u reqL=%.2f reqR=%.2f txL=%.2f txR=%.2f lastTxMs=%lu\n",
+    "IMU_DIAG: ms=%lu preArmed=%d fault=0x%lx int=%d rvAge=%ld gyroAge=%ld recStep=%u recAtt=%u bootRst=%u reqL=%.2f reqR=%.2f txL=%.2f txR=%.2f lastTxMs=%lu replayed=%lu invalid=%lu i2cProbe=%d\n",
     nowMs, preFaultArmed ? 1 : 0, (unsigned long)faultReason,
-    intLv, sdaLv, sclLv, rvAgeMs, gyroAgeMs,
+    intLv, rvAgeMs, gyroAgeMs,
     (unsigned)imuRecoveryState.step, (unsigned)imuRecoveryState.attempts,
-    bootRst, reqLeftA, reqRightA, preTxLeftA, preTxRightA, lastMotorTxMs);
+    bootRst, reqLeftA, reqRightA, preTxLeftA, preTxRightA, lastMotorTxMs,
+    (unsigned long)imuFreshness.replayed_sample_count,
+    (unsigned long)imuFreshness.invalid_sample_count,
+    i2cProbeResult);
   hasPendingImuDiag = true;
   flushPendingImuDiag();
 }
@@ -748,6 +887,16 @@ void setup() {
       Serial.println("      • Try slower I2C speed: May need 100kHz initially");
     }
   }
+#if defined(__IMXRT1062__)
+  {
+    const uint32_t mccr0 = LPI2C1_MCCR0;
+    const uint32_t clklo = mccr0 & 0x3FUL;
+    const uint32_t clkhi = (mccr0 >> 8) & 0x3FUL;
+    const uint32_t approxKhz = (clklo + clkhi + 2UL > 0UL) ? (24000UL / (clklo + clkhi + 2UL)) : 0UL;
+    Serial.printf("   ℹ️  Post-init LPI2C1_MCCR0=0x%08lX (CLKLO=%lu CLKHI=%lu -> ~%lu kHz)\n",
+                  (unsigned long)mccr0, (unsigned long)clklo, (unsigned long)clkhi, (unsigned long)approxKhz);
+  }
+#endif
   Serial.println();
 
   // Load saved settings (if available)
@@ -819,6 +968,11 @@ void setup() {
   line_parser_init(&lineParserState);
   cmd_timeout_init(&cmdTimeoutState);
   motor_link_init(&motorLinkState);
+  motorLinkState.require_link_to_arm = REQUIRE_VESC_LINK_TO_ARM;
+  vesc_rx_init(&vescLeftRx);
+  vesc_rx_init(&vescRightRx);
+  lastVescPollMs = millis();
+  vescPollLeftNext = true;
   host_guard_init(&hostSessionGuard, millis());
   // Discard any queued startup bytes before entering loop()
   while (Serial.available()) {
@@ -883,6 +1037,8 @@ void setup() {
   Serial.println("Motor Output: DISABLED");
   Serial.println("USB stream idle until '!' or SPACE — prevents TX backlog before GUI connects.");
   setupDoneMs = millis();
+  startupResetGraceUntilMs = setupDoneMs + 3000UL;
+  imuSettledSinceBoot = false;
 }
 
 static void handleLineCommand(const ParsedLineCommand& parsed) {
@@ -1084,6 +1240,8 @@ void loop() {
           if (!firstImuDataReceived) {
             firstImuDataReceived = true;
             firstImuDataTime = millis();
+          } else if (!imuSettledSinceBoot && (millis() - firstImuDataTime >= IMU_SETTLE_MS)) {
+            imuSettledSinceBoot = true;
           }
 
           // Convert to Euler angles
@@ -1192,9 +1350,17 @@ void loop() {
         const float preTxL = lastTxLeftA;
         const float preTxR = lastTxRightA;
         // Stop-before-diagnostics: revoke authorization and transmit 0 A to
-        // both sides BEFORE any passive diagnostic capture, print, or recovery.
+        // both sides BEFORE any passive diagnostic capture, probe, print, or recovery.
         forceImmediateMotorStop(staleReason);
-        captureAndLogImuFaultDiag(staleReason, preArmed, reqL, reqR, preTxL, preTxR);
+        int i2cProbeResult = -1;
+        if (!preArmed && digitalRead(BNO085_INT_PIN) == HIGH) {
+          // On a disarmed int=1 timeout, attempt one bounded direct I2C read
+          // to separate an open INT wire (BNO085 still answers) from a silent chip.
+          sh2_SensorValue_t probeEvt;
+          memset(&probeEvt, 0, sizeof(probeEvt));
+          i2cProbeResult = bno08x.getSensorEvent(&probeEvt) ? 1 : 0;
+        }
+        captureAndLogImuFaultDiag(staleReason, preArmed, reqL, reqR, preTxL, preTxR, i2cProbeResult);
         imu_freshness_invalidate(&imuFreshness);
         imuTimeoutActive = true;
         imuDataFresh = false;
@@ -1231,9 +1397,12 @@ void loop() {
       const float reqR = rightMotorCurrent;
       const float preTxL = lastTxLeftA;
       const float preTxR = lastTxRightA;
-      // The expected reset after begin_I2C() is not a fault while disarmed.
-      // Any reset while armed, and every later reset, still stops and latches.
-      const bool expectedStartupReset = ignoreNextImuReset && !preArmed;
+      // Expected resets during the disarmed boot-recovery window (before the first
+      // full settle completes) are absorbed without latching, even if a reset arrives
+      // in the same loop pass as initial RV/gyro packets. Any reset while armed,
+      // after initial settle, or after the 3 s startup grace window latches FAULT_IMU_RESET.
+      const bool expectedStartupReset = !preArmed && !imuSettledSinceBoot &&
+        ((long)(millis() - startupResetGraceUntilMs) <= 0);
       if (!expectedStartupReset) {
         // Stop-before-diagnostics: revoke authorization and transmit 0 A first.
         forceImmediateMotorStop(FAULT_IMU_RESET);
@@ -1247,9 +1416,8 @@ void loop() {
       imuVelocity = 0.0f;
       gyroRollRate = 0.0f;
       lastGyroMicros = 0;
-      if (ignoreNextImuReset) {
+      if (expectedStartupReset) {
         Serial.println("\nℹ️  BNO085 startup reset acknowledged — queuing report re-enable...");
-        ignoreNextImuReset = false;
       } else {
         Serial.println("\n⚠️  BNO085 SPONTANEOUS RESET DETECTED — queuing report re-enable...");
       }
@@ -1283,27 +1451,10 @@ void loop() {
                       100.0f * hintLowCount / (hintLowCount + hintHighCount) : 0.0f);
       maxLoopUs = 0;
 
-      if (BYPASS_VESC_FEEDBACK_WHEN_VEL_OFF && !velocityLoopActive) {
-        Serial.println("📊 VESC Stats: Feedback bypassed (velocity loop OFF)");
-      } else {
-        unsigned long totalVesc = vescSuccessCount + vescFailCount;
-        if (totalVesc > 0) {
-          float vescRate = 100.0f * vescSuccessCount / totalVesc;
-          // Calculate VESC read rate (Hz) - based on update interval and success rate
-          float theoreticalHz = 1000.0f / VESC_UPDATE_INTERVAL_MS;  // Max theoretical rate
-          float actualHz = theoreticalHz * (vescRate / 100.0f);  // Actual rate based on success
-          
-          if (actualHz > 0.1 && vescSuccessCount > 10) {
-            Serial.printf("📊 VESC Stats: Success=%lu (%.1f%%), Fail=%lu, Rate=%.1f Hz\n", 
-                          vescSuccessCount, vescRate, vescFailCount, actualHz);
-          } else {
-            Serial.printf("📊 VESC Stats: Success=%lu (%.1f%%), Fail=%lu, Rate=-- Hz (inactive)\n", 
-                          vescSuccessCount, vescRate, vescFailCount);
-          }
-        } else {
-          Serial.printf("📊 VESC Stats: No reads yet, Rate=-- Hz (inactive)\n");
-        }
-      }
+      Serial.printf("📊 VESC Link: L=%s R=%s RX_ok=%lu\n",
+                    motorLinkState.left_ok_seen ? (motorLinkState.left_faulted ? "LOST" : "OK") : "NO",
+                    motorLinkState.right_ok_seen ? (motorLinkState.right_faulted ? "LOST" : "OK") : "NO",
+                    vescSuccessCount);
       
       prevIMUReadCount = imuReadCount;
       prevIMUStatsTime = nowMs;
@@ -1311,100 +1462,9 @@ void loop() {
     }
   }
   
-  // Read VESC encoder data (rate limited to prevent buffer overflow)
-  static unsigned long lastVescRead = 0;
-  static float lastLeftERPM = 0.0, lastRightERPM = 0.0;
-  static float lastLeftMechRPM = 0.0, lastRightMechRPM = 0.0;
-  
-  if (!BYPASS_VESC_FEEDBACK_WHEN_VEL_OFF || velocityLoopActive) {
-    if (millis() - lastVescRead >= VESC_UPDATE_INTERVAL_MS) {
-    lastVescRead = millis();
-    
-    // Read left VESC
-    if (vescLeft.getVescValues()) {
-      vescSuccessCount++;
-      motor_link_record_left(&motorLinkState, true);
-      float leftERPM = vescLeft.data.rpm;  // VESC returns ERPM (electrical RPM)
-      // Convert ERPM to mechanical RPM: mech_rpm = erpm / pole_pairs
-      // Note: gear_ratio is 1.0 (direct drive), so not needed in division
-      float leftMechRPM = leftERPM / POLE_PAIRS;
-      // Convert mechanical RPM to m/s: mps = mech_rpm * pi * wheel_diameter / 60
-      leftVelocity = leftMechRPM * RPM_TO_MPS * LEFT_VELOCITY_SIGN;
-      // SIGN CHECK: Forward spin should give positive velocity
-      lastLeftERPM = leftERPM;
-      lastLeftMechRPM = leftMechRPM;
-    } else {
-      vescFailCount++;
-      if (motor_link_record_left(&motorLinkState, false)) {
-        forceImmediateMotorStop(FAULT_MOTOR_LINK_LEFT);
-        Serial.println("⚠️  LEFT VESC LINK LOST — BOTH motors latched OFF");
-      }
-      // Keep last known velocity (don't reset to 0)
-    }
-    
-    // Read right VESC
-    if (vescRight.getVescValues()) {
-      vescSuccessCount++;
-      motor_link_record_right(&motorLinkState, true);
-      float rightERPM = vescRight.data.rpm;  // VESC returns ERPM (electrical RPM)
-      // Convert ERPM to mechanical RPM: mech_rpm = erpm / pole_pairs
-      // Note: gear_ratio is 1.0 (direct drive), so not needed in division
-      float rightMechRPM = rightERPM / POLE_PAIRS;
-      // Convert mechanical RPM to m/s: mps = mech_rpm * pi * wheel_diameter / 60
-      rightVelocity = rightMechRPM * RPM_TO_MPS * RIGHT_VELOCITY_SIGN;
-      // SIGN CHECK: Forward spin should give positive velocity
-      lastRightERPM = rightERPM;
-      lastRightMechRPM = rightMechRPM;
-    } else {
-      vescFailCount++;
-      if (motor_link_record_right(&motorLinkState, false)) {
-        forceImmediateMotorStop(FAULT_MOTOR_LINK_RIGHT);
-        Serial.println("⚠️  RIGHT VESC LINK LOST — BOTH motors latched OFF");
-      }
-      // Keep last known velocity (don't reset to 0)
-    }
-    
-    // Calculate average velocity (raw)
-    avgVelocity = (leftVelocity + rightVelocity) / 2.0;
-    if ((leftVelocity * rightVelocity) < 0.0 &&
-        fabs(leftVelocity) > VELOCITY_SIGN_DISAGREE_THRESHOLD &&
-        fabs(rightVelocity) > VELOCITY_SIGN_DISAGREE_THRESHOLD) {
-      avgVelocity = 0.0;
-      static unsigned long lastSignMismatchWarning = 0;
-      if (millis() - lastSignMismatchWarning > 1000) {
-        Serial.printf("⚠️  VEL SIGN MISMATCH: L=%.4f m/s, R=%.4f m/s -> Avg forced to 0.0\n",
-                      leftVelocity, rightVelocity);
-        lastSignMismatchWarning = millis();
-      }
-    }
-    
-    // Debug print for velocity computation (~6.7Hz) — only when stream is off
-    static int velocityDebugCounter = 0;
-    velocityDebugCounter++;
-    if (!streamData && velocityDebugCounter >= 10) {
-      velocityDebugCounter = 0;
-      Serial.printf("🔍 VEL_COMP: L_rawRPM=%.1f L_mechRPM=%.2f L_mps=%.4f | R_rawRPM=%.1f R_mechRPM=%.2f R_mps=%.4f | Avg=%.4f m/s\n", 
-                   lastLeftERPM, lastLeftMechRPM, leftVelocity,
-                   lastRightERPM, lastRightMechRPM, rightVelocity, avgVelocity);
-    }
-    
-    // === CHANGED === EMA then moving-average for reliable deadband at standstill (VESC noise).
-    float emaOut = VELOCITY_FILTER_ALPHA * avgVelocity + (1.0f - VELOCITY_FILTER_ALPHA) * filteredVelocity;
-    velocityEmaBuffer[velocityEmaIndex] = emaOut;
-    velocityEmaIndex = (velocityEmaIndex + 1) % VELOCITY_MA_SIZE;
-    if (velocityEmaIndex == 0) velocityMaFilled = true;
-    float sum = 0.0f;
-    int n = velocityMaFilled ? VELOCITY_MA_SIZE : (velocityEmaIndex == 0 ? 1 : velocityEmaIndex);
-    for (int i = 0; i < n; i++) sum += velocityEmaBuffer[i];
-      filteredVelocity = sum / (float)n;
-    }
-  } else {
-    // True angle-only mode: bypass velocity feedback path entirely.
-    leftVelocity = 0.0f;
-    rightVelocity = 0.0f;
-    avgVelocity = 0.0f;
-    filteredVelocity = 0.0f;
-  }
+  // Nonblocking independent L/R VESC link health monitor & velocity reader.
+  // Runs in BOTH single-loop and cascaded modes with zero blocking wait.
+  serviceNonblockingVescLink(!BYPASS_VESC_FEEDBACK_WHEN_VEL_OFF || velocityLoopActive);
   
   // === CHANGED === Compute every loop so angleSetpoint is correct every cycle (not only every 50ms).
   float velocityFeedback = imuWorking ? constrain((float)imuVelocity, -2.0f, 2.0f) : 0.0f;
