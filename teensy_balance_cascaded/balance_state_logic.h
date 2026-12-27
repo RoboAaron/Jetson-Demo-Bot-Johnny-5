@@ -418,4 +418,163 @@ static inline MotorAuthDecision evaluate_motor_output_authorization(
     return decision;
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// IMU FRESHNESS, SAMPLE VALIDATION & BOUNDED RECOVERY
+// ═══════════════════════════════════════════════════════════════════
+
+typedef struct {
+    unsigned long last_rv_arrival_ms;
+    uint64_t last_rv_sensor_ts_us;
+    bool rv_received;
+    unsigned long last_gyro_arrival_ms;
+    uint64_t last_gyro_sensor_ts_us;
+    bool gyro_received;
+    unsigned long invalid_sample_count;
+    unsigned long replayed_sample_count;
+} ImuFreshnessState;
+
+static inline void imu_freshness_init(ImuFreshnessState* state) {
+    state->last_rv_arrival_ms = 0;
+    state->last_rv_sensor_ts_us = 0;
+    state->rv_received = false;
+    state->last_gyro_arrival_ms = 0;
+    state->last_gyro_sensor_ts_us = 0;
+    state->gyro_received = false;
+    state->invalid_sample_count = 0;
+    state->replayed_sample_count = 0;
+}
+
+static inline void imu_freshness_invalidate(ImuFreshnessState* state) {
+    state->rv_received = false;
+    state->gyro_received = false;
+}
+
+static inline bool imu_validate_quaternion(float qw, float qx, float qy, float qz) {
+    if (!isfinite(qw) || !isfinite(qx) || !isfinite(qy) || !isfinite(qz)) {
+        return false;
+    }
+    float norm_sq = qw * qw + qx * qx + qy * qy + qz * qz;
+    return (norm_sq >= 0.25f) && (norm_sq <= 2.25f);
+}
+
+static inline bool imu_validate_gyro(float gx, float gy, float gz) {
+    if (!isfinite(gx) || !isfinite(gy) || !isfinite(gz)) {
+        return false;
+    }
+    return (fabsf(gx) <= 50.0f) && (fabsf(gy) <= 50.0f) && (fabsf(gz) <= 50.0f);
+}
+
+static inline bool imu_record_rv_sample(ImuFreshnessState* state,
+                                        unsigned long arrival_ms,
+                                        uint64_t sensor_ts_us) {
+    if (state->rv_received && sensor_ts_us != 0 && sensor_ts_us == state->last_rv_sensor_ts_us) {
+        state->replayed_sample_count++;
+        return false;
+    }
+    state->last_rv_arrival_ms = arrival_ms;
+    state->last_rv_sensor_ts_us = sensor_ts_us;
+    state->rv_received = true;
+    return true;
+}
+
+static inline bool imu_record_gyro_sample(ImuFreshnessState* state,
+                                          unsigned long arrival_ms,
+                                          uint64_t sensor_ts_us) {
+    if (state->gyro_received && sensor_ts_us != 0 && sensor_ts_us == state->last_gyro_sensor_ts_us) {
+        state->replayed_sample_count++;
+        return false;
+    }
+    state->last_gyro_arrival_ms = arrival_ms;
+    state->last_gyro_sensor_ts_us = sensor_ts_us;
+    state->gyro_received = true;
+    return true;
+}
+
+static inline bool imu_is_rv_fresh(const ImuFreshnessState* state,
+                                   unsigned long now_ms,
+                                   unsigned long timeout_ms) {
+    return state->rv_received && ((now_ms - state->last_rv_arrival_ms) <= timeout_ms);
+}
+
+static inline bool imu_is_gyro_fresh(const ImuFreshnessState* state,
+                                     unsigned long now_ms,
+                                     unsigned long timeout_ms) {
+    return state->gyro_received && ((now_ms - state->last_gyro_arrival_ms) <= timeout_ms);
+}
+
+#define IMU_RECOVERY_IDLE 0u
+#define IMU_RECOVERY_ENABLE_RV 1u
+#define IMU_RECOVERY_ENABLE_GYRO 2u
+#define IMU_RECOVERY_MAX_ATTEMPTS 3u
+#define IMU_RECOVERY_MAX_ELAPSED_MS 1500UL
+#define IMU_RECOVERY_STEP_INTERVAL_MS 50UL
+
+typedef struct {
+    uint8_t step;
+    uint8_t attempts;
+    unsigned long start_ms;
+    unsigned long last_step_ms;
+    bool exhausted;
+} ImuRecoveryState;
+
+static inline void imu_recovery_init(ImuRecoveryState* state) {
+    state->step = IMU_RECOVERY_IDLE;
+    state->attempts = 0;
+    state->start_ms = 0;
+    state->last_step_ms = 0;
+    state->exhausted = false;
+}
+
+static inline void imu_recovery_request(ImuRecoveryState* state,
+                                        bool restart,
+                                        unsigned long now_ms) {
+    if (!restart && state->step != IMU_RECOVERY_IDLE) {
+        return;
+    }
+    state->step = IMU_RECOVERY_ENABLE_RV;
+    state->attempts = 0;
+    state->start_ms = now_ms;
+    state->last_step_ms = 0;
+    state->exhausted = false;
+}
+
+static inline bool imu_recovery_can_step(ImuRecoveryState* state,
+                                         unsigned long now_ms,
+                                         bool hint_low) {
+    if (state->step == IMU_RECOVERY_IDLE || state->exhausted) {
+        return false;
+    }
+    if (state->attempts >= IMU_RECOVERY_MAX_ATTEMPTS ||
+        (now_ms - state->start_ms) >= IMU_RECOVERY_MAX_ELAPSED_MS) {
+        state->exhausted = true;
+        state->step = IMU_RECOVERY_IDLE;
+        return false;
+    }
+    if (hint_low) {
+        return false;
+    }
+    if (state->last_step_ms != 0 &&
+        (now_ms - state->last_step_ms) < IMU_RECOVERY_STEP_INTERVAL_MS) {
+        return false;
+    }
+    return true;
+}
+
+static inline void imu_recovery_record_result(ImuRecoveryState* state,
+                                              bool ok,
+                                              unsigned long now_ms) {
+    state->last_step_ms = now_ms;
+    state->attempts++;
+    if (ok) {
+        if (state->step == IMU_RECOVERY_ENABLE_RV) {
+            state->step = IMU_RECOVERY_ENABLE_GYRO;
+        } else if (state->step == IMU_RECOVERY_ENABLE_GYRO) {
+            state->step = IMU_RECOVERY_IDLE;
+        }
+    } else if (state->attempts >= IMU_RECOVERY_MAX_ATTEMPTS) {
+        state->exhausted = true;
+        state->step = IMU_RECOVERY_IDLE;
+    }
+}
+
 #endif // BALANCE_STATE_LOGIC_H

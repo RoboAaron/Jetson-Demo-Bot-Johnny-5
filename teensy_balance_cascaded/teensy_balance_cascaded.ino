@@ -311,12 +311,12 @@ static unsigned long hintHighCount = 0;  // Times we skipped because INT was HIG
 static unsigned long hintLowCount = 0;   // Times INT was LOW and we entered drain
 static unsigned long maxLoopUs = 0;
 
-// Non-blocking SH2 report re-enable (loop() must not call enableIMUReports()).
-static const uint8_t IMU_RECOVER_IDLE = 0;
-static const uint8_t IMU_RECOVER_ENABLE_RV = 1;
-static const uint8_t IMU_RECOVER_ENABLE_GYRO = 2;
-static uint8_t imuRecoverStep = IMU_RECOVER_IDLE;
-static unsigned long imuRecoverStepMs = 0;
+// Non-blocking, bounded SH2 report re-enable (loop() must not call enableIMUReports()).
+// NEVER call sh2_getProdIds() synchronously in loop() — Adafruit_BNO08x/src/sh2.c:747
+// leaves getProdIdOp.timeout_us == 0 and hangs forever on a wedged IMU.
+// Preserve the 100 kHz BusIO clock baseline until SCL is measured on the bench.
+static ImuRecoveryState imuRecoveryState;
+static ImuFreshnessState imuFreshness;
 static unsigned long lastLoopUs = 0;
 
 // Data arrays for analysis
@@ -546,39 +546,33 @@ static void printImuRecoverStatus(const char* what, bool ok) {
   Serial.printf("   IMU recover %s: %s\n", what, ok ? "ok" : "fail");
 }
 
-// SH2_RESET clears subscriptions. Queue a split re-enable; never call
+// SH2_RESET clears subscriptions. Queue a split, bounded re-enable; never call
 // enableIMUReports() from loop() (that pair of I2C writes stalled ~100 ms
 // and coincided with BNO resets in robot_log_20260816_162244.txt).
+// NEVER call sh2_getProdIds() synchronously here (timeout_us == 0 hang in sh2.c:747).
 static void requestImuReportRecover(bool restart) {
-  if (!restart && imuRecoverStep != IMU_RECOVER_IDLE) return;
-  imuRecoverStep = IMU_RECOVER_ENABLE_RV;
-  imuRecoverStepMs = 0;
+  imu_recovery_request(&imuRecoveryState, restart, millis());
 }
 
 static void serviceImuReportRecover() {
-  if (imuRecoverStep == IMU_RECOVER_IDLE) return;
-
   const unsigned long now = millis();
-  if (imuRecoverStepMs != 0 && (now - imuRecoverStepMs) < IMU_RECOVER_STEP_MS) {
+  // Never I2C-write while H_INTN is low (cargo pending), and enforce bounded
+  // attempt count / elapsed time so a stuck I2C bus cannot trap loop().
+  if (!imu_recovery_can_step(&imuRecoveryState, now, bnoHintAsserted())) {
     return;
   }
 
-  // Never I2C-write while H_INTN is low (cargo pending). Timeout recovery
-  // used to force enableReport here and clock-stretch ~100 ms on a sick bus.
-  if (bnoHintAsserted()) return;
-
-  imuRecoverStepMs = now;
-  if (imuRecoverStep == IMU_RECOVER_ENABLE_RV) {
+  if (imuRecoveryState.step == IMU_RECOVERY_ENABLE_RV) {
     bool ok = bno08x.enableReport(SH2_ROTATION_VECTOR, IMU_REPORT_INTERVAL_US);
     printImuRecoverStatus("RV", ok);
-    if (ok) imuRecoverStep = IMU_RECOVER_ENABLE_GYRO;
+    imu_recovery_record_result(&imuRecoveryState, ok, now);
     return;
   }
 
-  if (imuRecoverStep == IMU_RECOVER_ENABLE_GYRO) {
+  if (imuRecoveryState.step == IMU_RECOVERY_ENABLE_GYRO) {
     bool ok = bno08x.enableReport(SH2_GYROSCOPE_CALIBRATED, GYRO_REPORT_INTERVAL_US);
     printImuRecoverStatus("gyro", ok);
-    if (ok) imuRecoverStep = IMU_RECOVER_IDLE;
+    imu_recovery_record_result(&imuRecoveryState, ok, now);
   }
 }
 
@@ -757,6 +751,8 @@ void setup() {
   remote_kill_init(&remoteKillState);
   fault_latch_init(&faultLatchState);
   motor_stop_init(&motorStopState);
+  imu_freshness_init(&imuFreshness);
+  imu_recovery_init(&imuRecoveryState);
 
   anglePIDTimer.begin(runAngleControlISR, 2000);  // 500 Hz hardware timer ISR
   Serial.println("   ✅ Angle PID ISR timer: 500 Hz (2000 us)");
@@ -848,6 +844,23 @@ void loop() {
         drainEvents++;
         if (!bno08x.getSensorEvent(&sensorValue)) continue;
         if (sensorValue.sensorId == SH2_ROTATION_VECTOR) {
+          // Get quaternion
+          float qw = sensorValue.un.rotationVector.real;
+          float qx = sensorValue.un.rotationVector.i;
+          float qy = sensorValue.un.rotationVector.j;
+          float qz = sensorValue.un.rotationVector.k;
+
+          if (!imu_validate_quaternion(qw, qx, qy, qz)) {
+            imuFreshness.invalid_sample_count++;
+            if (motorOutputEnabled) {
+              forceImmediateMotorStop(FAULT_IMU_INVALID_SAMPLE);
+            }
+            continue;
+          }
+          if (!imu_record_rv_sample(&imuFreshness, millis(), sensorValue.timestamp)) {
+            continue;  // reject replayed non-zero sensor timestamp
+          }
+
           imuDataReceived = true;
           imuReadCount++;
           lastIMUUpdate = millis();
@@ -862,12 +875,6 @@ void loop() {
             firstImuDataReceived = true;
             firstImuDataTime = millis();
           }
-
-          // Get quaternion
-          float qw = sensorValue.un.rotationVector.real;
-          float qx = sensorValue.un.rotationVector.i;
-          float qy = sensorValue.un.rotationVector.j;
-          float qz = sensorValue.un.rotationVector.k;
 
           // Convert to Euler angles
           float sinp = 2.0f * (qw * qy - qz * qx);
@@ -900,10 +907,24 @@ void loop() {
           angleInput = angleFiltered;
           newImuData = true;
         } else if (sensorValue.sensorId == SH2_GYROSCOPE_CALIBRATED) {
+          float gx = sensorValue.un.gyroscope.x;
+          float gy = sensorValue.un.gyroscope.y;
+          float gz = sensorValue.un.gyroscope.z;
+          if (!imu_validate_gyro(gx, gy, gz)) {
+            imuFreshness.invalid_sample_count++;
+            if (motorOutputEnabled) {
+              forceImmediateMotorStop(FAULT_IMU_INVALID_SAMPLE);
+            }
+            continue;
+          }
+          if (!imu_record_gyro_sample(&imuFreshness, millis(), sensorValue.timestamp)) {
+            continue;  // reject replayed non-zero sensor timestamp
+          }
+
           // Gyro Y axis = pitch rate. Sign: positive = tilting forward.
           // IMU is mounted upside down, so negate to match pitch orientation correction.
-          gyroPitchRate = -sensorValue.un.gyroscope.y;
-          gyroRollRate = sensorValue.un.gyroscope.x;
+          gyroPitchRate = -gy;
+          gyroRollRate = gx;
 
           unsigned long nowGyroMicros = micros();
           if (lastGyroMicros > 0) {
@@ -927,39 +948,49 @@ void loop() {
       hintHighCount++;
     }
 
+    // Evaluate RV and gyro freshness independently on every loop pass so a
+    // healthy RV stream can never mask a stale gyroscope report.
+    const unsigned long imuNowMs = millis();
+    bool rvFreshNow = imu_is_rv_fresh(&imuFreshness, imuNowMs, IMU_DATA_TIMEOUT_MS);
+    bool gyroFreshNow = imu_is_gyro_fresh(&imuFreshness, imuNowMs, IMU_DATA_TIMEOUT_MS);
+    bool rvLost = imuFreshness.rv_received && !rvFreshNow;
+    bool gyroLost = imuFreshness.gyro_received && !gyroFreshNow;
+    bool neverSent = !imuFreshness.rv_received && (imuNowMs > 3000);
+
     if (!imuDataReceived) {
       imuFailCount++;
+    }
 
-      bool dataLost  = (lastIMUUpdate > 0) && (millis() - lastIMUUpdate > IMU_DATA_TIMEOUT_MS);
-      bool neverSent = (lastIMUUpdate == 0) && (millis() > 3000);
+    if (rvLost || gyroLost || neverSent) {
+      if (!imuTimeoutActive) {
+        uint32_t staleReason = gyroLost ? FAULT_IMU_STALE_GYRO : FAULT_IMU_STALE_RV;
+        // Stop-before-diagnostics: revoke authorization and transmit 0 A to
+        // both sides BEFORE any serial output, diagnostics, or recovery.
+        forceImmediateMotorStop(staleReason);
+        imu_freshness_invalidate(&imuFreshness);
+        imuTimeoutActive = true;
+        imuDataFresh = false;
+        firstImuDataReceived = false;
+        firstImuDataTime = 0;
+        // Timeout: fail-closed and keep HINT-gated polling. Do not
+        // enableReport — that write stalled ~100 ms on a sick bus.
+      }
 
-      if (dataLost || neverSent) {
-        if (!imuTimeoutActive) {
-          // Stop-before-diagnostics: revoke authorization and transmit 0 A to
-          // both sides BEFORE any serial output, diagnostics, or recovery.
-          forceImmediateMotorStop(FAULT_IMU_STALE_RV);
-          imuTimeoutActive = true;
-          imuDataFresh = false;
-          firstImuDataReceived = false;
-          firstImuDataTime = 0;
-          // Timeout: fail-closed and keep HINT-gated polling. Do not
-          // enableReport — that write stalled ~100 ms on a sick bus.
+      static unsigned long lastIMUWarning = 0;
+      if (millis() - lastIMUWarning > 2000) {
+        if (neverSent) {
+          Serial.printf("\n⚠️  IMU NEVER SENT DATA! Init looked OK but no rotation vectors after %lu ms\n", millis());
+          Serial.println("   Likely cause: I2C bus marginal — init ACKs but sensor can't sustain transfer");
+        } else if (gyroLost && !rvLost) {
+          Serial.printf("\n⚠️  IMU GYROSCOPE STALE! Last gyro update exceeded %lu ms\n", IMU_DATA_TIMEOUT_MS);
+        } else {
+          Serial.printf("\n⚠️  IMU COMMUNICATION LOST! Last update: %lu ms ago\n", millis() - lastIMUUpdate);
         }
-
-        static unsigned long lastIMUWarning = 0;
-        if (millis() - lastIMUWarning > 2000) {
-          if (neverSent) {
-            Serial.printf("\n⚠️  IMU NEVER SENT DATA! Init looked OK but no rotation vectors after %lu ms\n", millis());
-            Serial.println("   Likely cause: I2C bus marginal — init ACKs but sensor can't sustain transfer");
-          } else {
-            Serial.printf("\n⚠️  IMU COMMUNICATION LOST! Last update: %lu ms ago\n", millis() - lastIMUUpdate);
-          }
-          Serial.printf("   Rotation-vector events: %lu, Loop passes without new event: %lu\n", imuReadCount, imuFailCount);
-          Serial.println("   Note: 'without new event' is a loop-level metric, not direct I2C transaction failures.");
-          Serial.println("   Possible causes: Loose wiring, I2C speed too high, weak pull-ups");
-          printTuningValues();
-          lastIMUWarning = millis();
-        }
+        Serial.printf("   Rotation-vector events: %lu, Loop passes without new event: %lu\n", imuReadCount, imuFailCount);
+        Serial.println("   Note: 'without new event' is a loop-level metric, not direct I2C transaction failures.");
+        Serial.println("   Possible causes: Loose wiring, I2C speed too high, weak pull-ups");
+        printTuningValues();
+        lastIMUWarning = millis();
       }
     }
 
@@ -969,6 +1000,7 @@ void loop() {
     if (bno08x.wasReset()) {
       // Stop-before-diagnostics: revoke authorization and transmit 0 A first.
       forceImmediateMotorStop(FAULT_IMU_RESET);
+      imu_freshness_invalidate(&imuFreshness);
       imuDataFresh = false;
       imuTimeoutActive = true;
       firstImuDataReceived = false;
@@ -1313,7 +1345,7 @@ void loop() {
     };
     MotorAuthInput authIn = {
       .balance = &authState,
-      .gyro_data_fresh = true,
+      .gyro_data_fresh = imu_is_gyro_fresh(&imuFreshness, authState.current_time, IMU_DATA_TIMEOUT_MS),
       .motor_link_faulted = false,
       .loop_stalled = false,
       .requested_left_a = pendingLeftCurrent,
