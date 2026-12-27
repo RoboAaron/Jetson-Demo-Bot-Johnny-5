@@ -1,7 +1,7 @@
 # 2026-12-26 Troubleshooting Analysis — IMU Dropouts, USB Resets & UART Back-Feed
 
 **Date:** 2026-12-26  
-**Related:** [power_and_logic_architecture.md](./power_and_logic_architecture.md) (power/logic diagrams & pinouts), [imu_drive_interference.md](./imu_drive_interference.md) (local copy of fetched 2026-12-26 interference notes), [recovery_wiring_guide.md](./recovery_wiring_guide.md) (April 2026 Teensy failure), [SPI_WIRING_GUIDE.md](../../SPI_WIRING_GUIDE.md), [imu_timeout_diag.patch](./imu_timeout_diag.patch) (unapplied timeout diagnostic patch).  
+**Related:** [power_and_logic_architecture.md](./power_and_logic_architecture.md) (power/logic diagrams & pinouts), [imu_drive_interference.md](./imu_drive_interference.md) (local copy of fetched 2026-12-26 interference notes), [recovery_wiring_guide.md](./recovery_wiring_guide.md) (April 2026 Teensy failure), [SPI_WIRING_GUIDE.md](../../SPI_WIRING_GUIDE.md), [imu_timeout_diag.patch](./imu_timeout_diag.patch) (**DO NOT APPLY** — superseded by Stage 2 stop-before-diagnostics containment work).  
 **Firmware state during tests:** `teensy_balance_cascaded/teensy_balance_cascaded.ino` @ `f643b44` with uncommitted laptop edit `BNO085_INT_PIN = 20`. **GitHub `main` still has `BNO085_INT_PIN = 16`** until that firmware change is committed separately.
 
 ---
@@ -49,6 +49,7 @@ Two separate observations were recorded on 2026-12-26:
 | `robot_log_20261226_172038.txt` | Boot check | — | `I2C address not found` at both `0x4B` and `0x4A` |
 | `robot_log_20261226_172115.txt` → `gui_debug_..._172215.log` | On-robot, armed | `MaxI=2.5A`, large oscillation | **Teensy dropped off USB**, followed by `OSError: [Errno 71] Protocol error` & `Errno 5: Input/output error` (same USB errors seen at `16:03–16:04`) |
 | `robot_log_20261226_172445.txt` | On-robot, **fresh boot, disarmed** (zero `'o'` arm commands in file) | ~10 s (`SAFETY: Roll=-25.18°` at `17:24:48`) | **Disarmed dropout #2:** permanent `IMU COMMUNICATION LOST` at `17:24:53.148` (line 186, `TUNE: mot=OFF`) after two `LoopUs` spikes (`1303`, `1297 µs`) while Teensy stayed alive on USB. *(Note: `Left/Right:0.50` in that file is dry-run commanded current.)* |
+| `robot_log_20261226_173055.txt` → `gui_debug_..._173030.log` | **Gate 0 operator-confirmed (off-mount):** IMU held in hand, 10S connected & ON, wheels observed moving, root `teensy_balance_cascaded.ino` (change since `17:24`: probably the mount) | ~167 s post-arm (`17:31:20–17:34:07`), `MaxI` raised `1.0 → 1.5 → 2.0 A` | **0 IMU timeouts, 69 `SAFETY` lines** (tilt-to-upright returns without fresh rearm). Not an on-robot pass — joins `164653`/`165409` as off-mount runs. `/dev/ttyACM0` hit `Errno 5` at `17:34:07`; reconnected on `/dev/ttyACM1` `17:34:22–17:34:36`, then `Errno 5`. |
 | **Manual unplug test** | Unplugged Teensy USB with 10S ON | — | **Reproduced dim, pale green Adafruit BNO085 power LED** |
 
 ---
@@ -86,8 +87,8 @@ Before ordering isolators, treat these as **unproven hypotheses** to test:
    - **Finished-robot Teensy power:** Consider a dedicated `≥ 60 V`-rated `10S→5 V` buck (with `VUSB–VIN` cut) instead of powering the balance MCU solely off Jetson USB.
    - **Other missing safeguards:** Per-cell LiPo low-voltage alarms (controlled stop, not abrupt cutoff), hardware E-stop, regen-into-full-pack protection (`FSESC` max 60 V incl. spikes), and reviewing/merging `origin/cursor/firmware-failsafes-and-replay-tests-7691` (`54470fa`).
 
-8. **Timeout diagnostic patch (unapplied draft):**
-   - [imu_timeout_diag.patch](./imu_timeout_diag.patch) is drafted and checked (`git apply --check` passed) but **NOT applied**. It logs `int`, `sda`, `scl`, `i2cAck`, one forced `getSensorEvent()` bypass read, and cached boot `resetCause` without calling `sh2_getProdIds()` in `loop()`.
+8. **Timeout diagnostic patch (**DO NOT APPLY**):**
+   - [imu_timeout_diag.patch](./imu_timeout_diag.patch) is kept for reference only and is **DO NOT APPLY (superseded by Stage 2 stop-before-diagnostics containment work)**. It contains unsafe probe-before-stop ordering (inserts active I2C probe/read before motor stop dispatch), uses stack-local event storage while `getSensorEvent()` retains its pointer, consumes `wasReset()` in a second site, and assumes 400 kHz I2C before verifying the BusIO 100 kHz reset.
 
 ---
 
