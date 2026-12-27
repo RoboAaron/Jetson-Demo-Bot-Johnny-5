@@ -34,7 +34,7 @@
 
 // Global objects
 const int8_t BNO085_RST_PIN = 17;  // Teensy pin 17 → BNO085 RST (active-low). Set to -1 if not wired.
-const int8_t BNO085_INT_PIN = 16;  // H_INTN: active-low, 10kΩ pull-up to 3.3V
+const int8_t BNO085_INT_PIN = 20;  // H_INTN: active-low, 10kΩ pull-up to 3.3V
 Adafruit_BNO08x bno08x(BNO085_RST_PIN);
 sh2_SensorValue_t sensorValue;
 VescUart vescLeft;
