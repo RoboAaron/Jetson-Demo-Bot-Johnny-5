@@ -17,6 +17,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <math.h>
+#include <string.h>
+#include <stdlib.h>
 
 // Configuration constants (from firmware - do not change these)
 #define SETTINGS_MAGIC 0xC45C4DF1
@@ -193,6 +195,227 @@ static inline bool is_balance_state_rising_edge(
     transition->was_not_balanceable = !currently_balanceable;
     
     return is_rising_edge;
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// SAFETY CONTAINMENT: FAULT LATCHES, TIP-OVER LATCH, STOP RETRIES
+// ═══════════════════════════════════════════════════════════════════
+
+#define MOTOR_STOP_RETRY_COUNT 3
+#define IMU_DATA_TIMEOUT_MS_LIMIT 100UL
+#define LOOP_STALL_THRESHOLD_MS 50UL
+
+typedef uint32_t FaultReasonMask;
+enum {
+    FAULT_NONE               = 0u,
+    FAULT_TIPOVER            = (1u << 0),
+    FAULT_IMU_STALE_RV       = (1u << 1),
+    FAULT_IMU_STALE_GYRO     = (1u << 2),
+    FAULT_IMU_RESET          = (1u << 3),
+    FAULT_IMU_INVALID_SAMPLE = (1u << 4),
+    FAULT_REMOTE_KILL        = (1u << 5),
+    FAULT_MOTOR_LINK_LEFT    = (1u << 6),
+    FAULT_MOTOR_LINK_RIGHT   = (1u << 7),
+    FAULT_LOOP_STALL         = (1u << 8)
+};
+
+typedef struct {
+    bool latch_active;
+} TipOverLatchState;
+
+static inline void tipover_latch_init(TipOverLatchState* state) {
+    state->latch_active = false;
+}
+
+static inline bool tipover_latch_update(TipOverLatchState* state,
+                                        bool motors_armed,
+                                        bool safety_cutoff) {
+    if (motors_armed && safety_cutoff && !state->latch_active) {
+        state->latch_active = true;
+        return true;
+    }
+    return false;
+}
+
+static inline void tipover_latch_clear(TipOverLatchState* state) {
+    state->latch_active = false;
+}
+
+static inline bool tipover_latch_should_block_arm(const TipOverLatchState* state) {
+    return state->latch_active;
+}
+
+typedef struct {
+    bool kill_active;
+} RemoteKillState;
+
+static inline void remote_kill_init(RemoteKillState* state) {
+    state->kill_active = false;
+}
+
+static inline bool remote_kill_update(RemoteKillState* state, bool button_pressed) {
+    if (button_pressed != state->kill_active) {
+        state->kill_active = button_pressed;
+        return true;
+    }
+    return false;
+}
+
+static inline void remote_kill_clear(RemoteKillState* state) {
+    state->kill_active = false;
+}
+
+static inline bool remote_kill_should_disable_motors(const RemoteKillState* state) {
+    return state->kill_active;
+}
+
+typedef struct {
+    uint32_t active_faults;
+    uint32_t last_fault_reason;
+} FaultLatchState;
+
+static inline void fault_latch_init(FaultLatchState* state) {
+    state->active_faults = FAULT_NONE;
+    state->last_fault_reason = FAULT_NONE;
+}
+
+static inline void fault_latch_set(FaultLatchState* state, uint32_t reason) {
+    if (reason != FAULT_NONE) {
+        state->active_faults |= reason;
+        state->last_fault_reason = reason;
+    }
+}
+
+static inline bool fault_latch_is_active(const FaultLatchState* state) {
+    return state->active_faults != FAULT_NONE;
+}
+
+static inline void fault_latch_clear(FaultLatchState* state) {
+    state->active_faults = FAULT_NONE;
+}
+
+typedef struct {
+    uint8_t zero_retries_remaining;
+    bool last_was_authorized;
+} MotorStopState;
+
+static inline void motor_stop_init(MotorStopState* state) {
+    state->zero_retries_remaining = 0;
+    state->last_was_authorized = false;
+}
+
+static inline void motor_stop_request_retries(MotorStopState* state) {
+    state->zero_retries_remaining = MOTOR_STOP_RETRY_COUNT;
+}
+
+typedef struct {
+    const BalanceState* balance;
+    bool gyro_data_fresh;
+    bool motor_link_faulted;
+    bool loop_stalled;
+    float requested_left_a;
+    float requested_right_a;
+} MotorAuthInput;
+
+typedef struct {
+    bool safety_cutoff_active;
+    bool allow_motor_output;
+    bool tipover_newly_latched;
+    bool fault_triggered;
+    bool should_transmit;
+    float tx_left_a;
+    float tx_right_a;
+    uint32_t fault_mask;
+} MotorAuthDecision;
+
+static inline MotorAuthDecision evaluate_motor_output_authorization(
+    const MotorAuthInput* in,
+    bool* motor_output_enabled,
+    TipOverLatchState* tipover,
+    RemoteKillState* remote_kill,
+    FaultLatchState* fault_latch,
+    MotorStopState* stop_state
+) {
+    MotorAuthDecision decision = {
+        .safety_cutoff_active = true,
+        .allow_motor_output = false,
+        .tipover_newly_latched = false,
+        .fault_triggered = false,
+        .should_transmit = false,
+        .tx_left_a = 0.0f,
+        .tx_right_a = 0.0f,
+        .fault_mask = FAULT_NONE
+    };
+
+    bool cutoff = should_safety_cutoff(in->balance) || !in->gyro_data_fresh;
+    decision.safety_cutoff_active = cutoff;
+
+    bool tipped = cutoff && !angle_is_balanceable(in->balance->roll);
+    if (tipover_latch_update(tipover, *motor_output_enabled, tipped)) {
+        decision.tipover_newly_latched = true;
+        fault_latch_set(fault_latch, FAULT_TIPOVER);
+    }
+
+    if (remote_kill_should_disable_motors(remote_kill)) {
+        fault_latch_set(fault_latch, FAULT_REMOTE_KILL);
+    }
+
+    if (in->loop_stalled) {
+        fault_latch_set(fault_latch, FAULT_LOOP_STALL);
+    }
+
+    bool any_inhibit = cutoff ||
+                       tipover_latch_should_block_arm(tipover) ||
+                       remote_kill_should_disable_motors(remote_kill) ||
+                       fault_latch_is_active(fault_latch) ||
+                       in->motor_link_faulted ||
+                       in->loop_stalled;
+
+    if (any_inhibit && *motor_output_enabled) {
+        *motor_output_enabled = false;
+        motor_stop_request_retries(stop_state);
+        decision.fault_triggered = true;
+    }
+
+    bool allow = in->balance->imu_working &&
+                 in->balance->imu_data_fresh &&
+                 in->gyro_data_fresh &&
+                 !cutoff &&
+                 *motor_output_enabled &&
+                 !tipover_latch_should_block_arm(tipover) &&
+                 !remote_kill_should_disable_motors(remote_kill) &&
+                 !fault_latch_is_active(fault_latch) &&
+                 !in->motor_link_faulted &&
+                 !in->loop_stalled;
+
+    decision.allow_motor_output = allow;
+    decision.fault_mask = fault_latch->active_faults;
+
+    if (allow) {
+        float arm_scale = get_motor_arm_ramp_scale(in->balance);
+        float left = in->requested_left_a * arm_scale;
+        float right = in->requested_right_a * arm_scale;
+        decision.tx_left_a = isfinite(left) ? left : 0.0f;
+        decision.tx_right_a = isfinite(right) ? right : 0.0f;
+        decision.should_transmit = true;
+        stop_state->last_was_authorized = true;
+        stop_state->zero_retries_remaining = 0;
+    } else {
+        decision.tx_left_a = 0.0f;
+        decision.tx_right_a = 0.0f;
+        if (stop_state->last_was_authorized) {
+            stop_state->last_was_authorized = false;
+            motor_stop_request_retries(stop_state);
+        }
+        if (stop_state->zero_retries_remaining > 0) {
+            decision.should_transmit = true;
+            stop_state->zero_retries_remaining--;
+        } else {
+            decision.should_transmit = false;
+        }
+    }
+
+    return decision;
 }
 
 #endif // BALANCE_STATE_LOGIC_H

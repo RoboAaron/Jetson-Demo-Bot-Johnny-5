@@ -178,6 +178,13 @@ bool fineAdjust = false;
 bool motorOutputEnabled = false;
 // MOTOR_ARM_MAX_ERROR_DEG and MOTOR_ARM_RAMP_MS now defined in balance_state_logic.h
 unsigned long motorArmStartTime = 0;
+TipOverLatchState tipoverLatchState;
+RemoteKillState remoteKillState;
+FaultLatchState faultLatchState;
+MotorStopState motorStopState;
+float lastTxLeftA = 0.0f;
+float lastTxRightA = 0.0f;
+unsigned long lastMotorTxMs = 0;
 const float KP_STEP_COARSE = 0.5;
 const float KP_STEP_FINE = 0.1;
 const float KI_STEP_COARSE = 0.05;
@@ -346,18 +353,59 @@ float applyDither(float cmdA) {
 }
 
 // Send current commands unless dry-run mode is active.
-void sendMotorCurrents(float leftA, float rightA) {
+// When forceZero is true, always transmit 0 A to both sides unconditionally so
+// bounded stop retries are never swallowed by dryRunZeroSent.
+void sendMotorCurrents(float leftA, float rightA, bool forceZero = false) {
   static bool dryRunZeroSent = false;
+  if (forceZero) {
+    vescLeft.setCurrent(0.0f);
+    vescRight.setCurrent(0.0f);
+    lastTxLeftA = 0.0f;
+    lastTxRightA = 0.0f;
+    lastMotorTxMs = millis();
+    dryRunZeroSent = true;
+    return;
+  }
   if (motorOutputEnabled) {
     dryRunZeroSent = false;
     vescLeft.setCurrent(leftA);
     vescRight.setCurrent(rightA);
+    lastTxLeftA = leftA;
+    lastTxRightA = rightA;
+    lastMotorTxMs = millis();
   } else if (!dryRunZeroSent) {
     // Send a single zero command on transition to dry-run, then suppress further writes.
     vescLeft.setCurrent(0.0f);
     vescRight.setCurrent(0.0f);
+    lastTxLeftA = 0.0f;
+    lastTxRightA = 0.0f;
+    lastMotorTxMs = millis();
     dryRunZeroSent = true;
   }
+}
+
+// Stop-before-diagnostics: latch fault, revoke authorization, zero ISR outputs,
+// arm bounded zero retries, and immediately send 0 A to both motors BEFORE any
+// serial print, passive diagnostic read, or recovery call.
+static void forceImmediateMotorStop(uint32_t faultReason) {
+  if (faultReason != FAULT_NONE) {
+    fault_latch_set(&faultLatchState, faultReason);
+    if (faultReason == FAULT_TIPOVER) {
+      tipoverLatchState.latch_active = true;
+    }
+  }
+  motorOutputEnabled = false;
+  motorArmStartTime = 0;
+  safetyCutoffActive = true;
+  noInterrupts();
+  leftMotorCurrent = 0.0f;
+  rightMotorCurrent = 0.0f;
+  motorCurrent = 0.0f;
+  pidMotorCurrent = 0.0;
+  motorCommandPending = false;
+  interrupts();
+  motor_stop_request_retries(&motorStopState);
+  sendMotorCurrents(0.0f, 0.0f, true);
 }
 
 // === PID state-reset helpers (4-8) ===
@@ -704,6 +752,12 @@ void setup() {
   Serial.printf("   ✅ Angle Gains: Kp=%.2f, Ki=%.2f, Kd=%.3f (gyro-rate D)\n", Kp, Ki, Kd);
   Serial.printf("   ✅ Velocity Gains: Kp=%.2f, Ki=%.2f, Kd=%.2f\n", Kp_vel, Ki_vel, Kd_vel);
   Serial.printf("   ✅ Max Current: %.1fA\n", maxCurrent);
+  // Initialize safety containment latches before enabling ISR
+  tipover_latch_init(&tipoverLatchState);
+  remote_kill_init(&remoteKillState);
+  fault_latch_init(&faultLatchState);
+  motor_stop_init(&motorStopState);
+
   anglePIDTimer.begin(runAngleControlISR, 2000);  // 500 Hz hardware timer ISR
   Serial.println("   ✅ Angle PID ISR timer: 500 Hz (2000 us)");
   Serial.println();
@@ -881,17 +935,13 @@ void loop() {
 
       if (dataLost || neverSent) {
         if (!imuTimeoutActive) {
-          // Fail closed on the first stale-data detection. Keep imuWorking true
-          // so loop() can continue polling and recover, but require a manual
-          // re-arm after fresh data has settled.
+          // Stop-before-diagnostics: revoke authorization and transmit 0 A to
+          // both sides BEFORE any serial output, diagnostics, or recovery.
+          forceImmediateMotorStop(FAULT_IMU_STALE_RV);
           imuTimeoutActive = true;
           imuDataFresh = false;
           firstImuDataReceived = false;
           firstImuDataTime = 0;
-          safetyCutoffActive = true;
-          motorOutputEnabled = false;
-          motorArmStartTime = 0;
-          motorCommandPending = true;
           // Timeout: fail-closed and keep HINT-gated polling. Do not
           // enableReport — that write stalled ~100 ms on a sick bus.
         }
@@ -917,12 +967,10 @@ void loop() {
     // Handle it after drain so this pass's reset cargo is visible, then
     // re-enable reports one sensor per loop() (no blocking enableIMUReports).
     if (bno08x.wasReset()) {
+      // Stop-before-diagnostics: revoke authorization and transmit 0 A first.
+      forceImmediateMotorStop(FAULT_IMU_RESET);
       imuDataFresh = false;
       imuTimeoutActive = true;
-      safetyCutoffActive = true;
-      motorOutputEnabled = false;
-      motorArmStartTime = 0;
-      motorCommandPending = true;
       firstImuDataReceived = false;
       firstImuDataTime = 0;
       imuVelocity = 0.0f;
@@ -1220,8 +1268,12 @@ void loop() {
       }
     }
   } else {
-    // IMU not working - ISR will hold motors at zero.
-    safetyCutoffActive = true;
+    // IMU not working - stop immediately and hold motors at zero.
+    if (motorOutputEnabled) {
+      forceImmediateMotorStop(FAULT_IMU_STALE_RV);
+    } else {
+      safetyCutoffActive = true;
+    }
     motorCurrent = 0.0f;
     pidMotorCurrent = 0.0;  // keep PID output double clean for next rearm (4-8)
     leftMotorCurrent = 0.0f;
@@ -1231,9 +1283,9 @@ void loop() {
   }
 
   // Dispatch motor commands from loop() only (never from ISR).
-  // This prevents serial/UART congestion and stream lockups when safety trips.
+  // Single authoritative authorization gate handles cutoff, tip-over latch,
+  // remote kill, fault latches, and bounded zero-current stop retries.
   static unsigned long lastMotorCommandWrite = 0;
-  static bool forcedZeroSent = false;
   bool pendingMotorCommand = false;
   float pendingLeftCurrent = 0.0f;
   float pendingRightCurrent = 0.0f;
@@ -1245,21 +1297,42 @@ void loop() {
   }
   interrupts();
   if (pendingMotorCommand && (millis() - lastMotorCommandWrite >= MOTOR_COMMAND_UPDATE_INTERVAL_MS)) {
-    bool allowMotorOutput = imuWorking && imuDataFresh &&
-                            !safetyCutoffActive && motorOutputEnabled;
-    if (allowMotorOutput) {
-      // Use shared motor ramp scale logic
-      BalanceState rampState = {
-        .current_time = millis(),
-        .motor_arm_start_time = motorArmStartTime
-      };
-      float armScale = get_motor_arm_ramp_scale(&rampState);
-      sendMotorCurrents(pendingLeftCurrent * armScale,
-                        pendingRightCurrent * armScale);
-      forcedZeroSent = false;
-    } else if (!forcedZeroSent) {
-      sendMotorCurrents(0.0f, 0.0f);
-      forcedZeroSent = true;
+    BalanceState authState = {
+      .imu_working = imuWorking,
+      .imu_data_fresh = imuDataFresh,
+      .first_imu_data_received = firstImuDataReceived,
+      .first_imu_data_time = firstImuDataTime,
+      .current_time = millis(),
+      .roll = roll,
+      .angle_input = angleInput,
+      .angle_setpoint = angleSetpoint,
+      .safety_cutoff_active = safetyCutoffActive,
+      .motor_output_enabled = motorOutputEnabled,
+      .motor_arm_start_time = motorArmStartTime,
+      .pid_frozen = pidFrozen
+    };
+    MotorAuthInput authIn = {
+      .balance = &authState,
+      .gyro_data_fresh = true,
+      .motor_link_faulted = false,
+      .loop_stalled = false,
+      .requested_left_a = pendingLeftCurrent,
+      .requested_right_a = pendingRightCurrent
+    };
+    MotorAuthDecision decision = evaluate_motor_output_authorization(
+      &authIn,
+      &motorOutputEnabled,
+      &tipoverLatchState,
+      &remoteKillState,
+      &faultLatchState,
+      &motorStopState
+    );
+    safetyCutoffActive = decision.safety_cutoff_active;
+    if (decision.should_transmit) {
+      sendMotorCurrents(decision.tx_left_a, decision.tx_right_a, !decision.allow_motor_output);
+    }
+    if (decision.tipover_newly_latched) {
+      Serial.println("⚠️  TIP-OVER LATCH: Robot tipped past 25° while armed — motors latched OFF");
     }
     lastMotorCommandWrite = millis();
     noInterrupts();
