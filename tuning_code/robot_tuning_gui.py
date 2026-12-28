@@ -100,7 +100,9 @@ class SerialReader:
             'vel_scale': 1.0,          # IMU velocity estimator scale (n/N)
             'use_vel_loop': False,   # Velocity loop ON/OFF (cascaded mode)
             'motor_output_enabled': None,  # UNKNOWN until authoritative firmware status arrives
-            'fine_adjust': False   # When True, firmware uses smaller step sizes for live param keys
+            'fine_adjust': False,  # When True, firmware uses smaller step sizes for live param keys
+            'dither_amp': None,    # Amps; 0 = off, None until firmware reports it
+            'imu_bus': None        # Latest "I2C:" health line as a dict
         }
         
         # Control direction state
@@ -408,6 +410,8 @@ class SerialReader:
             'h': 'Decrease Yaw Kd', 'H': 'Increase Yaw Kd',
             'f': 'Toggle Yaw Control', 'F': 'Toggle Yaw Control',
             # Other controls
+            '7': 'Toggle Dither',
+            '8': 'Switch IMU Bus Speed (100/400 kHz)',
             'd': 'Toggle Diagnostic Mode',
             'o': 'Disarm Motor Output (o - disarm only)', 'O': 'Disarm Motor Output (o - disarm only)',
             '#ARM': 'Arm Motor Output (#ARM)', '#ARM\n': 'Arm Motor Output (#ARM)',
@@ -569,6 +573,11 @@ class SerialReader:
         # Per-second effective gains (firmware GAINS: line)
         if line.startswith('GAINS:'):
             self._parse_gains_data(line)
+            return
+
+        # Per-second IMU bus health (firmware I2C: line)
+        if line.startswith('I2C:'):
+            self._parse_i2c_data(line)
             return
         
         # Do regex parsing OUTSIDE the lock to minimize lock time
@@ -937,6 +946,7 @@ class SerialReader:
             elif any(tag in line for tag in (
                 'TIP-OVER LATCH',
                 'REMOTE KILL (#KILL)',
+                'OVERSPEED',
                 'LOOP STALL',
                 'VESC LINK LOST',
                 'IMU COMMUNICATION LOST',
@@ -946,10 +956,12 @@ class SerialReader:
                 new_safety_event = line.strip()
             elif ('Motor Output: ARM REJECTED' in line or
                   '#CLEAR REJECTED' in line or
+                  '#IMU_RESET REJECTED' in line or
                   'REJECTED while armed' in line):
                 # Do NOT overwrite motor_output_enabled on ARM REJECTED; wait for authoritative Arm:0/1.
                 new_safety_event = line.strip()
             elif ('Fault latches cleared' in line or
+                  'IMU_RESET:' in line or
                   'Motor Output: ENABLED' in line or
                   'Motor Output: DISABLED' in line):
                 new_safety_event = line.strip()
@@ -1004,13 +1016,23 @@ class SerialReader:
             'MaxI': 'max_current',
             'Filt': 'angle_filter_alpha',
             'VelLoop': 'use_vel_loop',
+            'Dither': 'dither_amp',
         }
         gains_updates = self._parse_key_value_line(
-            line, 'GAINS:', key_map, bool_keys=('use_vel_loop',)
+            line.split('@', 1)[0], 'GAINS:', key_map, bool_keys=('use_vel_loop',)
         )
         if gains_updates:
             with self.lock:
                 self.tuning_values.update(gains_updates)
+
+    def _parse_i2c_data(self, line):
+        """Parse I2C:khz=400,rv=200,...,timeouts=0 into tuning_values['imu_bus']."""
+        keys = ('khz', 'rv', 'gyro', 'readUs', 'maxReadUs', 'busy', 'step',
+                'empty', 'bad', 'resets', 'timeouts')
+        stats = self._parse_key_value_line(line, 'I2C:', {k: k for k in keys})
+        if stats:
+            with self.lock:
+                self.tuning_values['imu_bus'] = stats
 
     def _parse_sync_data(self, line):
         """Parse SYNC line from firmware and update all tuning values
@@ -1486,12 +1508,34 @@ class RobotTuningGUI:
         # Angle Setpoint: Target roll angle for balance (typically -3° to +3°, not necessarily 0°)
         self.create_param_control(motor_frame, "Angle Setpt", 'z', 'Z', 'angle_setpoint', 0.1)
         
+        # Dither and IMU bus speed (test switches; both return to defaults at power-up)
+        dither_frame = ttk.Frame(motor_frame)
+        dither_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(dither_frame, text="Dither:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.dither_status_label = ttk.Label(dither_frame, text="--", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.dither_status_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(dither_frame, text="Toggle (7)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('7')).pack(side=tk.LEFT, padx=2)
+
+        imu_bus_frame = ttk.Frame(motor_frame)
+        imu_bus_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(imu_bus_frame, text="IMU Bus:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.imu_bus_status_label = ttk.Label(imu_bus_frame, text="--", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.imu_bus_status_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(imu_bus_frame, text="100/400 (8)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('8')).pack(side=tk.LEFT, padx=2)
+        self.imu_bus_stats_label = ttk.Label(motor_frame, text="", font=self.medium_font,
+                                             wraplength=360, justify=tk.LEFT, anchor=tk.W)
+        self.imu_bus_stats_label.pack(fill=tk.X, padx=3)
+
         # Motor output explicit containment controls (Stage 2) — status + full-width button row
         motor_out_frame = ttk.Frame(motor_frame)
         motor_out_frame.pack(fill=tk.X, pady=(4, 2))
         ttk.Label(motor_out_frame, text="Motor Output:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
         self.motor_output_status_label = ttk.Label(motor_out_frame, text="UNKNOWN", foreground="gray", font=self.medium_font, width=10, anchor=tk.CENTER)
         self.motor_output_status_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(motor_out_frame, text="IMU Reset", font=self.button_font, padx=6, pady=1,
+                 command=lambda: self.serial_reader.send_command('#IMU_RESET\n')).pack(side=tk.RIGHT, padx=2)
 
         motor_btn_row = ttk.Frame(motor_frame)
         motor_btn_row.pack(fill=tk.X, pady=(2, 3))
@@ -1920,6 +1964,23 @@ GUI Features:
             vel_loop_text = "ON" if use_vel_loop else "OFF"
             vel_loop_color = "green" if use_vel_loop else "gray"
             self.velocity_loop_status_label.config(text=vel_loop_text, foreground=vel_loop_color)
+
+        # Update dither and IMU bus readouts
+        if hasattr(self, 'dither_status_label'):
+            dither_amp = tuning.get('dither_amp')
+            if dither_amp is not None:
+                self.dither_status_label.config(text="ON" if dither_amp > 0 else "OFF",
+                                                foreground="green" if dither_amp > 0 else "gray")
+        if hasattr(self, 'imu_bus_status_label'):
+            bus = tuning.get('imu_bus')
+            if bus:
+                faults = bus.get('bad', 0) + bus.get('resets', 0) + bus.get('timeouts', 0)
+                self.imu_bus_status_label.config(text=f"{bus.get('khz', 0):.0f} kHz")
+                self.imu_bus_stats_label.config(
+                    text=(f"IMU {bus.get('rv', 0):.0f}/s, gyro {bus.get('gyro', 0):.0f}/s, "
+                          f"busy {bus.get('busy', 0):.0f}%, empty {bus.get('empty', 0):.0f}, "
+                          f"faults {faults:.0f}"),
+                    foreground="red" if faults else "black")
 
         # Update motor output status from authoritative Arm:0/1 / ENABLED / DISABLED (UNKNOWN until reported)
         if hasattr(self, 'motor_output_status_label'):

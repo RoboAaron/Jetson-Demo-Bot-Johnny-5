@@ -1,5 +1,6 @@
 #pragma once
 #include "Arduino.h"
+#include "Wire.h"
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -57,6 +58,7 @@ struct Adafruit_BNO08x {
         if (addr == 0x4A) {
             // Simulate expected reset after begin_I2C()
             reset_pending = true;
+            Wire.begin();  // the real library does this, resetting the bus to 100 kHz
             return true;
         }
         return false;

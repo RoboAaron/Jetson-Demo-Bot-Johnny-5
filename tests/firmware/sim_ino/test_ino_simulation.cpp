@@ -699,6 +699,303 @@ static bool test_mandatory_link_clear_rejects_when_vescs_absent_transactional() 
     return true;
 }
 
+static bool test_manual_imu_reset_disarmed_only() {
+    // Armed: #IMU_RESET must be rejected and leave motors armed
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+
+    sim::clear_tx();
+    sim::inject_rx("#IMU_RESET\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    CHECK(tx_contains("#IMU_RESET REJECTED"));
+
+    // Disarmed with a fault latch: #IMU_RESET runs, keeps latch active and motors disarmed
+    sim::inject_rx("#KILL\n");
+    step_world(10, 0.0f);
+    CHECK(!motorOutputEnabled);
+    CHECK((faultLatchState.active_faults & FAULT_REMOTE_KILL) != 0);
+
+    sim::clear_tx();
+    sim::inject_rx("#IMU_RESET\n");
+    step_world(10, 0.0f);
+    CHECK(!motorOutputEnabled);
+    CHECK((faultLatchState.active_faults & FAULT_REMOTE_KILL) != 0);
+    CHECK(tx_contains("IMU_RESET:"));
+    return true;
+}
+
+/* Run armed or disarmed with both VESCs reporting the given wheel speed (m/s). */
+static void run_with_wheel_speed(float mps, int steps) {
+    const int32_t erpm = static_cast<int32_t>(std::lround(mps / RPM_TO_MPS * POLE_PAIRS));
+    for (int i = 0; i < steps; ++i) {
+        if (i % 5 == 0) {
+            inject_vesc_get_values(Serial1, erpm);
+            inject_vesc_get_values(Serial2, erpm);
+        }
+        step_world(10, 0.0f);
+    }
+}
+
+static bool test_velocity_trim_held_in_deadband() {
+    boot_and_settle();
+    Kp_vel = 2.0; Ki_vel = 0.5;
+    velocityPID.SetTunings(Kp_vel, Ki_vel, Kd_vel);
+    yawControlEnabled = false;
+    useVelocityLoop = true;
+
+    // Disarmed hand-roll must not build trim
+    run_with_wheel_speed(0.20f, 100);
+    CHECK(std::fabs(angleSetpointFromVel) < 1e-9);
+    run_with_wheel_speed(0.0f, 30);
+
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    CHECK(std::fabs(angleSetpointFromVel) < 1e-9);
+
+    // Rolling +0.20 m/s for 2 s builds a negative (braking) lean
+    run_with_wheel_speed(0.20f, 200);
+    CHECK(angleSetpointFromVel < -0.4);
+
+    // Stopped: P drops out, integral trim (~ -0.5 * 0.4 m = -0.2 deg) must be HELD
+    run_with_wheel_speed(0.0f, 100);
+    CHECK(std::fabs(filteredVelocity) < VELOCITY_DEADBAND);
+    const double held = angleSetpointFromVel;
+    CHECK(held < -0.15 && held > -0.30);
+    run_with_wheel_speed(0.0f, 300);
+    CHECK(std::fabs(angleSetpointFromVel - held) < 1e-6);
+    CHECK(std::fabs(angleSetpoint - (baseSetpoint + held)) < 1e-5);
+
+    // Opposite travel must unwind it (sign check)
+    run_with_wheel_speed(-0.20f, 100);
+    CHECK(angleSetpointFromVel > held);
+
+    // Disarm clears trim, and re-arming starts from zero
+    sim::inject_rx("#DISARM\n");
+    step_world(10, 0.0f);
+    CHECK(std::fabs(angleSetpointFromVel) < 1e-9);
+    run_with_wheel_speed(0.0f, 30);
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    run_with_wheel_speed(0.0f, 30);
+    CHECK(std::fabs(angleSetpointFromVel) < 1e-6);
+    useVelocityLoop = false;
+    return true;
+}
+
+static bool test_velocity_trim_clamped_and_slewed() {
+    boot_and_settle();
+    Kp_vel = 2.0; Ki_vel = 1.0;
+    velocityPID.SetTunings(Kp_vel, Ki_vel, Kd_vel);
+    useVelocityLoop = true;
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    double prev = angleSetpointFromVel;
+    for (int i = 0; i < 100; ++i) {
+        run_with_wheel_speed(1.0f, 5);
+        CHECK(std::fabs(angleSetpointFromVel) <= VELOCITY_OUTPUT_MAX + 1e-6);
+        CHECK(std::fabs(angleSetpointFromVel - prev) <= VELOCITY_SLEW_RATE + 1e-6);
+        prev = angleSetpointFromVel;
+    }
+    CHECK(angleSetpointFromVel < -1.4);
+    useVelocityLoop = false;
+    return true;
+}
+
+static bool test_imu_bus_speed_switch_and_reset_keeps_it() {
+    imuBusClockHz = I2C_CLOCK_STANDARD_HZ;
+    boot_and_settle();
+    CHECK(Wire.clock_hz == 100000);  // default is unchanged
+
+    sim::clear_tx();
+    sim::inject_rx("8");
+    step_world(10, 0.0f);
+    CHECK(Wire.clock_hz == 400000);
+    CHECK(tx_contains("IMU Bus: 400 kHz"));
+
+    // The mock's begin_I2C() resets the bus like the real library does.
+    Wire.clock_hz = 100000;
+    sim::inject_rx("#IMU_RESET\n");
+    step_world(10, 0.0f);
+    CHECK(Wire.clock_hz == 400000);
+    for (int i = 0; i < 70; ++i) step_world(10, 0.0f);
+
+    // Armed: speed change rejected, robot stays armed
+    sim::inject_rx("#CLEAR\n");
+    step_world(10, 0.0f);
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    sim::clear_tx();
+    sim::inject_rx("8");
+    step_world(10, 0.0f);
+    CHECK(Wire.clock_hz == 400000);
+    CHECK(motorOutputEnabled);
+    CHECK(tx_contains("('8') REJECTED while armed"));
+
+    // Health line, and a failed read is counted
+    sim::inject_rx("!");
+    step_world(10, 0.0f);
+    const unsigned long emptyBefore = imuBusEmptyTotal;
+    sim::advance_ms(5);
+    sim::pin_state[BNO085_INT_PIN] = LOW;  // HINT asserted but nothing to read
+    loop();
+    sim::pin_state[BNO085_INT_PIN] = HIGH;
+    CHECK(imuBusEmptyTotal > emptyBefore);
+    for (int i = 0; i < 110; ++i) step_world(10, 0.0f);
+    CHECK(tx_contains("I2C:khz=400,rv=100,gyro=100,"));
+
+    sim::inject_rx("#DISARM\n");
+    step_world(10, 0.0f);
+    sim::inject_rx("8");
+    step_world(10, 0.0f);
+    CHECK(Wire.clock_hz == 100000);
+    CHECK(imuBusEmptyTotal == 0);
+    streamData = false;
+    return true;
+}
+
+static bool test_dither_toggle() {
+    boot_and_settle();
+    CHECK(ditherEnabled);  // ON by default
+    sim::advance_ms(6);
+    float peak = 0.0f;
+    for (int i = 0; i < 25; ++i) { sim::advance_ms(1); peak = std::max(peak, std::fabs(applyDither(0.0f))); }
+    CHECK(peak > 0.07f);
+
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    sim::clear_tx();
+    sim::inject_rx("7");
+    step_world(10, 0.0f);
+    CHECK(!ditherEnabled);
+    CHECK(motorOutputEnabled);  // allowed while armed
+    CHECK(tx_contains("Dither: OFF"));
+    for (int i = 0; i < 25; ++i) { sim::advance_ms(1); CHECK(applyDither(0.5f) == 0.5f); }
+    sim::inject_rx("7");
+    step_world(10, 0.0f);
+    CHECK(ditherEnabled);
+    sim::inject_rx("#DISARM\n");
+    step_world(10, 0.0f);
+    return true;
+}
+
+static bool test_yaw_toggle_rejected_while_armed_and_steps() {
+    boot_and_settle();
+    yawControlEnabled = false;
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    sim::clear_tx();
+    sim::inject_rx("f");
+    step_world(10, 0.0f);
+    CHECK(!yawControlEnabled);
+    CHECK(tx_contains("('f') REJECTED while armed"));
+
+    sim::inject_rx("#DISARM\n");
+    step_world(10, 0.0f);
+    yawSetpoint = 123.0;  // stale target
+    sim::inject_rx("f");
+    step_world(10, 0.0f);
+    CHECK(yawControlEnabled);
+    CHECK(std::fabs(yawSetpoint - yaw) < 1e-6);
+
+    Kp_yaw = 0.0; fineAdjust = true;
+    sim::inject_rx("YYYYY");
+    step_world(10, 0.0f);
+    CHECK(std::fabs(Kp_yaw - 0.05) < 1e-6);
+    Ki_vel = 0.20; fineAdjust = false;
+    sim::inject_rx("EEEEEE");
+    step_world(10, 0.0f);
+    CHECK(std::fabs(Ki_vel - 0.50) < 1e-6);
+
+    // Mixer polarity: positive heading error => left down, right up (vR > vL raises yaw)
+    Kp_yaw = 0.05;
+    yawPID.SetTunings(Kp_yaw, 0.0, 0.0);
+    maxCurrent = 3.0f;  // earlier ceiling tests leave this at 0
+    yawPID.SetOutputLimits(-maxCurrent, maxCurrent);
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    step_world(10, 0.0f);  // first yaw-enabled ISR pass after boot snaps the target to yaw
+    yawSetpoint = yaw + 5.0;
+    for (int i = 0; i < 5; ++i) step_world(10, 0.0f);
+    CHECK(yawOutput > 0.0);
+    CHECK(rightMotorCurrent > leftMotorCurrent);
+    yawControlEnabled = false;
+    return true;
+}
+
+static void inject_wheel_speeds(float left_mps, float right_mps) {
+    inject_vesc_get_values(Serial1, static_cast<int32_t>(std::lround(left_mps / RPM_TO_MPS * POLE_PAIRS)));
+    inject_vesc_get_values(Serial2, static_cast<int32_t>(std::lround(right_mps / RPM_TO_MPS * POLE_PAIRS)));
+}
+
+static bool test_wheel_overspeed_latches_per_wheel() {
+    boot_and_settle();
+    useVelocityLoop = false;
+    // Spinning fast while disarmed (hand-spun wheel) is not a fault
+    for (int i = 0; i < 3; ++i) { inject_wheel_speeds(3.0f, 3.0f); step_world(10, 0.0f); }
+    CHECK(!fault_latch_is_active(&faultLatchState));
+    inject_wheel_speeds(0.0f, 0.0f);
+    step_world(10, 0.0f);
+
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+
+    // Just under the limit never trips
+    for (int i = 0; i < 10; ++i) { inject_wheel_speeds(1.95f, -1.95f); step_world(10, 0.0f); }
+    CHECK(motorOutputEnabled);
+    // A single fast sample does not trip
+    inject_wheel_speeds(8.0f, 0.0f);
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    inject_wheel_speeds(0.0f, 0.0f);
+    step_world(10, 0.0f);
+    inject_wheel_speeds(8.0f, 0.0f);
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+
+    // Opposite spin averages to 0 but must still trip, on the second sample
+    inject_wheel_speeds(0.0f, 0.0f);
+    step_world(10, 0.0f);
+    sim::clear_tx();
+    inject_wheel_speeds(2.1f, -2.1f);
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    CHECK(avgVelocity == 0.0f);
+    inject_wheel_speeds(2.1f, -2.1f);
+    step_world(10, 0.0f);
+    CHECK(!motorOutputEnabled);
+    CHECK((faultLatchState.active_faults & FAULT_OVERSPEED) != 0);
+    CHECK(vescLeft.last_current() == 0.0f && vescRight.last_current() == 0.0f);
+    CHECK(tx_contains("OVERSPEED:"));
+
+    // Latched: #ARM is refused until #CLEAR
+    for (int i = 0; i < 3; ++i) { inject_wheel_speeds(0.0f, 0.0f); step_world(10, 0.0f); }
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(!motorOutputEnabled);
+    sim::inject_rx("#CLEAR\n");
+    step_world(10, 0.0f);
+    CHECK(!fault_latch_is_active(&faultLatchState));
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+
+    // Right wheel alone
+    for (int i = 0; i < 2; ++i) { inject_wheel_speeds(0.0f, -2.5f); step_world(10, 0.0f); }
+    CHECK(!motorOutputEnabled);
+    CHECK((faultLatchState.active_faults & FAULT_OVERSPEED) != 0);
+    return true;
+}
+
 int main() {
     std::printf("=== PC .ino Simulation Tests ===\n\n");
     RUN_TEST(test_boot_clean_no_false_fault);
@@ -719,6 +1016,13 @@ int main() {
     RUN_TEST(test_clear_while_armed_rejected_stays_armed);
     RUN_TEST(test_stage4a_monitor_only_forces_zero_and_hard_ceiling_clamps);
     RUN_TEST(test_mandatory_link_clear_rejects_when_vescs_absent_transactional);
+    RUN_TEST(test_manual_imu_reset_disarmed_only);
+    RUN_TEST(test_velocity_trim_held_in_deadband);
+    RUN_TEST(test_velocity_trim_clamped_and_slewed);
+    RUN_TEST(test_yaw_toggle_rejected_while_armed_and_steps);
+    RUN_TEST(test_imu_bus_speed_switch_and_reset_keeps_it);
+    RUN_TEST(test_dither_toggle);
+    RUN_TEST(test_wheel_overspeed_latches_per_wheel);
 
     std::printf("\nResults: Total=%d Passed=%d Failed=%d\n",
                 g_run, g_run - g_failed, g_failed);

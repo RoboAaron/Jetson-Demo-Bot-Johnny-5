@@ -367,6 +367,10 @@ static bool test_command_parser_framing(void) {
         CHECK(cmd.type == LINE_CMD_INVALID);
     }
 
+    /* Verify #IMU_RESET parses to LINE_CMD_IMU_RESET */
+    CHECK(feed_str(&p, "#IMU_RESET\n", &cmd));
+    CHECK(cmd.type == LINE_CMD_IMU_RESET);
+
     /* 120-byte overflow without newline then valid frame */
     CHECK(feed_str(&p, "#VEL=", &cmd) == false);
     for (int i = 0; i < 120; i++) {

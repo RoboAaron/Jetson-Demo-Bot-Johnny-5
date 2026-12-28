@@ -475,6 +475,7 @@ class TeensyComms:
             'ARM': '#ARM\n',
             'DISARM': '#DISARM\n',
             'CLEAR': '#CLEAR\n',
+            'IMU_RESET': '#IMU_RESET\n',
             'KILL': '#KILL\n',
         }
         key = action.strip().upper()
@@ -493,6 +494,10 @@ class TeensyComms:
     def send_clear(self) -> bool:
         """Send explicit framed #CLEAR command (does not arm motors)."""
         return self.send_command(self.format_containment_command('CLEAR'))
+
+    def send_imu_reset(self) -> bool:
+        """Send explicit framed #IMU_RESET command (disarmed-only hardware reset)."""
+        return self.send_command(self.format_containment_command('IMU_RESET'))
 
     def send_kill(self) -> bool:
         """Send explicit framed #KILL emergency latch command."""
@@ -548,6 +553,7 @@ class TeensyComms:
             'h': 'Decrease Yaw Kd',     'H': 'Increase Yaw Kd',
             'n': 'Toggle Yaw Control',  'N': 'Toggle Yaw Control',
             'd': 'Toggle Diagnostic',
+            '7': 'Toggle Dither',       '8': 'Switch IMU Bus Speed (100/400 kHz)',
             't': 'Toggle Fine Adjust',  'T': 'Toggle Fine Adjust',
             'x': 'Show Tuning Values',  'X': 'Show Tuning Values',
             ' ': 'Toggle Data Stream',
@@ -564,6 +570,8 @@ class TeensyComms:
             '#DISARM\n': 'Disarm Motor Output (#DISARM)',
             '#CLEAR': 'Clear Fault Latches (#CLEAR)',
             '#CLEAR\n': 'Clear Fault Latches (#CLEAR)',
+            '#IMU_RESET': 'Manual IMU Hardware Reset (#IMU_RESET)',
+            '#IMU_RESET\n': 'Manual IMU Hardware Reset (#IMU_RESET)',
             '#KILL': 'Remote Kill Latch (#KILL)',
             '#KILL\n': 'Remote Kill Latch (#KILL)',
         }
@@ -729,6 +737,7 @@ class TeensyComms:
         elif any(tag in line for tag in (
             'TIP-OVER LATCH',
             'REMOTE KILL (#KILL)',
+            'OVERSPEED',
             'LOOP STALL',
             'VESC LINK LOST',
             'IMU COMMUNICATION LOST',

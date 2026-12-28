@@ -350,6 +350,10 @@ class TestStage2ContainmentProtocol:
         self.comms._process_line("Motor Output: DISABLED (#DISARM)")
         assert self.comms.get_data()['tuning']['motor_output_enabled'] is False
 
+    def test_format_imu_reset_command(self):
+        assert self.comms.format_containment_command('IMU_RESET') == '#IMU_RESET\n'
+        assert self.comms.format_containment_command('imu_reset') == '#IMU_RESET\n'
+
     def test_authoritative_arm_field_and_unknown_initial(self):
         comms = TeensyComms(debug=False)
         assert comms.get_data()['tuning']['motor_output_enabled'] is None

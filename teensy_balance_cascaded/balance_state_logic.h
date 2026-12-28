@@ -217,7 +217,8 @@ enum {
     FAULT_MOTOR_LINK_LEFT    = (1u << 6),
     FAULT_MOTOR_LINK_RIGHT   = (1u << 7),
     FAULT_LOOP_STALL         = (1u << 8),
-    FAULT_VESC_REPORTED      = (1u << 9)   /* a VESC answered with a nonzero fault code */
+    FAULT_VESC_REPORTED      = (1u << 9),  /* a VESC answered with a nonzero fault code */
+    FAULT_OVERSPEED          = (1u << 10)  /* a wheel exceeded WHEEL_OVERSPEED_LIMIT_MPS while armed */
 };
 
 typedef struct {
@@ -613,6 +614,7 @@ typedef enum {
     LINE_CMD_ARM,       // #ARM
     LINE_CMD_DISARM,    // #DISARM
     LINE_CMD_CLEAR,     // #CLEAR
+    LINE_CMD_IMU_RESET, // #IMU_RESET (disarmed-only hardware RST pulse + re-init)
     LINE_CMD_INVALID    // malformed, non-finite, out-of-range, or overflow
 } LineCommandType;
 
@@ -680,6 +682,10 @@ static inline ParsedLineCommand parse_line_command(const char* line) {
     }
     if (strcmp(line, "#CLEAR") == 0) {
         result.type = LINE_CMD_CLEAR;
+        return result;
+    }
+    if (strcmp(line, "#IMU_RESET") == 0) {
+        result.type = LINE_CMD_IMU_RESET;
         return result;
     }
 
@@ -798,6 +804,22 @@ static inline bool cmd_timeout_update(CommandTimeoutState* s,
 
 static inline bool cmd_timeout_should_zero_setpoints(const CommandTimeoutState* s) {
     return s->timeout_short_active;
+}
+
+/* ── Wheel overspeed cutoff ──────────────────────────────────────────
+ * Checked per wheel, because the averaged velocity is forced to 0 when the
+ * wheels disagree in sign. Two consecutive replies are required so one odd
+ * ERPM reading cannot drop the robot (each wheel is polled every 100 ms). */
+#define WHEEL_OVERSPEED_LIMIT_MPS 2.0f
+#define WHEEL_OVERSPEED_CONFIRM_SAMPLES 2u
+
+static inline bool wheel_overspeed_update(uint8_t* count, float speed_mps, bool motors_armed) {
+    if (!motors_armed || !(fabsf(speed_mps) > WHEEL_OVERSPEED_LIMIT_MPS)) {
+        *count = 0u;
+        return false;
+    }
+    if (*count < WHEEL_OVERSPEED_CONFIRM_SAMPLES) (*count)++;
+    return *count >= WHEEL_OVERSPEED_CONFIRM_SAMPLES;
 }
 
 #define MOTOR_LINK_TIMEOUT_MS 350UL

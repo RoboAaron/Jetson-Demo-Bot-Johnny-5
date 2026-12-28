@@ -85,24 +85,25 @@ double Ki_vel = 0.0;    // Integral gain (KEEP AT 0 for initial tuning)
 double Kd_vel = 0.0;    // Derivative gain (ALWAYS 0 - PI only)
 
 // Velocity PID: Input=velocity, Output=angleSetpointFromVel, Setpoint=velocitySetpoint
-// REVERSE mode: When velocity is too low (negative error), increase angle offset (tilt forward)
-// SIGN VERIFICATION: +VelSet with -velocity → positive error → REVERSE gives negative angleFromVel (tilt forward)
-PID velocityPID(&velocityInput, &angleSetpointFromVel, &velocitySetpoint, Kp_vel, Ki_vel, Kd_vel, REVERSE);
+// DIRECT mode (Phase 0 verified in robot_log_20261228_132651.txt): moving in +Roll gives +velocity.
+// To brake +velocity drift (setpoint=0, error<0), DIRECT outputs negative angleFromVel (-Roll braking lean);
+// to drive +velocitySetpoint (error>0), DIRECT outputs positive angleFromVel (+Roll forward lean).
+PID velocityPID(&velocityInput, &angleSetpointFromVel, &velocitySetpoint, Kp_vel, Ki_vel, Kd_vel, DIRECT);
 
 // Velocity filtering and control
 // === CHANGED === Stronger filtering and wider deadband so standstill stays in deadband (VESC ERPM noise).
 float filteredVelocity = 0.0;           // EMA + moving-average filtered velocity (m/s)
-const float VELOCITY_FILTER_ALPHA = 0.30;  // IMU velocity is cleaner; use lighter filtering for responsiveness
-const float VELOCITY_DEADBAND = 0.02;      // IMU standstill signal is near genuine zero
-const float VELOCITY_OUTPUT_MAX = 0.5;    // Maximum velocity PID output (±degrees)
-const float VELOCITY_SLEW_RATE = 0.05;    // Maximum change per update (degrees)
+const float VELOCITY_FILTER_ALPHA = 0.55;  // Fast low-lag filter for isolated VESC ERPM
+const float VELOCITY_DEADBAND = 0.02;      // Standstill VESC signal is genuine zero
+const float VELOCITY_OUTPUT_MAX = 1.5;    // Maximum velocity PID output (±degrees)
+const float VELOCITY_SLEW_RATE = 0.15;    // Maximum change per update (degrees)
 float velScale = 1.0f;                    // Tunable scale factor for IMU pitch-rate velocity model
 const float VEL_DECAY = 0.002f;           // Per-sample decay to bound long-term integration drift
 const float VEL_SCALE_STEP_COARSE = 0.10f;
 const float VEL_SCALE_STEP_FINE = 0.02f;
 float lastAngleSetpointFromVel = 0.0;     // For slew rate limiting
-// Moving-average buffer (samples of EMA output) for extra smoothing at standstill
-const int VELOCITY_MA_SIZE = 6;
+// Moving-average buffer (MA=1 eliminates extra phase lag now that VESC ERPM is isolated & clean)
+const int VELOCITY_MA_SIZE = 1;
 float velocityEmaBuffer[VELOCITY_MA_SIZE];
 int velocityEmaIndex = 0;
 bool velocityMaFilled = false;
@@ -245,10 +246,12 @@ const float VELOCITY_STEP_FINE = 0.02;
 const float VELOCITY_MAX = 1.0;  // Maximum velocity setpoint (m/s) for safety
 
 // Velocity PID tuning steps
+const float KP_YAW_STEP_COARSE = 0.05;  // A per deg of heading error (output clamped to 0.3 * maxCurrent)
+const float KP_YAW_STEP_FINE = 0.01;
 const float KP_VEL_STEP_COARSE = 0.05;
 const float KP_VEL_STEP_FINE = 0.01;
-const float KI_VEL_STEP_COARSE = 0.01;
-const float KI_VEL_STEP_FINE = 0.002;
+const float KI_VEL_STEP_COARSE = 0.05;  // Ki_vel is deg of trim per metre rolled; useful range ~0.2-1.0
+const float KI_VEL_STEP_FINE = 0.01;
 const float KD_VEL_STEP_COARSE = 0.01;
 const float KD_VEL_STEP_FINE = 0.002;
 
@@ -303,11 +306,32 @@ ControlMode controlMode = MODE_PID;
 const float LEFT_MOTOR_DIRECTION_SIGN = 1.0;   // -1.0 if left motor is inverted, 1.0 if normal
 const float RIGHT_MOTOR_DIRECTION_SIGN = -1.0; // -1.0: right motor inverted (wheels were opposite; fix for balance)
 const float LEFT_VELOCITY_SIGN = 1.0;          // Must match LEFT_MOTOR_DIRECTION_SIGN
-const float RIGHT_VELOCITY_SIGN = -1.0;       // Must match RIGHT_MOTOR_DIRECTION_SIGN
+const float RIGHT_VELOCITY_SIGN = 1.0;        // Phase 0 (robot_log_20261228_132651.txt): both VESCs report +ERPM in +Roll, -ERPM in -Roll
 const float VELOCITY_SIGN_DISAGREE_THRESHOLD = 0.05;  // m/s threshold to detect sign mismatch
 
 // I2C Configuration
-const uint32_t I2C_CLOCK_SPEED = 400000;  // 400kHz Fast Mode
+// Boots at 100 kHz (the speed every floor test so far actually ran at). Key '8'
+// switches to 400 kHz while disarmed; a power cycle always returns to 100 kHz.
+// 400 kHz is the BNO085's I2C maximum, so nothing faster is offered.
+const uint32_t I2C_CLOCK_STANDARD_HZ = 100000;
+const uint32_t I2C_CLOCK_FAST_HZ = 400000;
+static uint32_t imuBusClockHz = I2C_CLOCK_STANDARD_HZ;
+
+// IMU bus health, reported once per second on the "I2C:" line.
+struct ImuBusStats {
+  unsigned long rv, gyro;        // valid samples this window
+  unsigned long reads, readUs;   // HINT-gated reads this window and time spent in them
+  unsigned long maxReadUs;
+  float maxStepDeg;              // largest roll change between consecutive samples
+};
+static ImuBusStats imuBusStats = {};
+// Totals since the last speed change (I2C has no checksum, so compare 400 vs 100 kHz).
+static unsigned long imuBusEmptyTotal = 0;   // HINT was low but no sensor report came back
+static unsigned long imuBusBadTotal = 0;     // failed quaternion/gyro validation
+static unsigned long imuBusResetTotal = 0;   // BNO085 resets
+static unsigned long imuBusTimeoutTotal = 0; // RV or gyro went stale
+static bool imuBusHaveLastRoll = false;
+static float imuBusLastRoll = 0.0f;
 const uint8_t BNO085_PRIMARY_ADDRESS = 0x4B;
 const uint8_t BNO085_ALTERNATE_ADDRESS = 0x4A;
 const uint32_t IMU_UPDATE_RATE_HZ = 200;  // 200Hz rotation vector
@@ -389,7 +413,10 @@ bool logBufferFullNotified = false;
 static const float DITHER_AMPLITUDE = 0.08f;   // Peak dither current (Amps)
 static const float DITHER_FREQ_HZ   = 40.0f;   // Dither frequency (Hz); no gearbox, so resonance is not a concern
 
+static volatile bool ditherEnabled = true;  // key '7'; not saved, always ON at boot
+
 float applyDither(float cmdA) {
+  if (!ditherEnabled) return cmdA;
   float t_sec = micros() * 1.0e-6f;
   float dither = DITHER_AMPLITUDE * sinf(2.0f * PI * DITHER_FREQ_HZ * t_sec);
   return cmdA + dither;
@@ -496,6 +523,9 @@ static inline void applyBalanceTunings() {
 static inline void rearmVelocityPID() {
   angleSetpointFromVel = 0.0;
   lastAngleSetpointFromVel = 0.0f;
+  velocityInput = velocitySetpoint;
+  // PID_v1 only re-initializes its integrator on a MANUAL -> AUTOMATIC transition.
+  velocityPID.SetMode(MANUAL);
   velocityPID.SetMode(AUTOMATIC);
 }
 
@@ -551,7 +581,10 @@ void runAngleControlISR() {
     if (!yawSetpointInitialized) yawSetpoint = yaw;
     yawSetpointInitialized = true;
 
-    yawInput = yaw;
+    float yawErr = (float)yawSetpoint - yaw;
+    while (yawErr > 180.0f) yawErr -= 360.0f;
+    while (yawErr < -180.0f) yawErr += 360.0f;
+    yawInput = yawSetpoint - yawErr;
     yawPID.Compute();
     yawCorr = (float)yawOutput;
     if (isnan(yawCorr) || isinf(yawCorr)) yawCorr = 0.0f;
@@ -562,11 +595,11 @@ void runAngleControlISR() {
     yawOutput = 0.0;
   }
 
-  float leftCmd = -outputCurrent - yawCorr;
-  float rightCmd = outputCurrent + yawCorr;
-
-  leftCmd *= LEFT_MOTOR_DIRECTION_SIGN;
-  rightCmd *= RIGHT_MOTOR_DIRECTION_SIGN;
+  // Apply motor direction signs to balance output FIRST, then add true
+  // differential yaw steering (-yawCorr on Left, +yawCorr on Right so vR > vL
+  // increases yaw, matching robot_log_20261228_135617.txt).
+  float leftCmd = (-outputCurrent * LEFT_MOTOR_DIRECTION_SIGN) - yawCorr;
+  float rightCmd = (outputCurrent * RIGHT_MOTOR_DIRECTION_SIGN) + yawCorr;
 
   bool velocityLoopActive = useVelocityLoop && !FORCE_SINGLE_LOOP_MODE;
   bool parityModeActive = SINGLE_LOOP_PARITY_WHEN_VEL_OFF && !velocityLoopActive && !yawControlEnabled;
@@ -639,8 +672,29 @@ static void serviceImuReportRecover() {
   }
 }
 
+// Bus speed read back from the Teensy's I2C registers (0 if unavailable). The
+// real rate is a little lower because it excludes the wires' rise time.
+static unsigned long readImuBusKhz() {
+#if defined(__IMXRT1062__)
+  const uint32_t mccr0 = LPI2C1_MCCR0;
+  const uint32_t ticks = ((mccr0 & 0x3FUL) + ((mccr0 >> 8) & 0x3FUL) + 2UL) << (LPI2C1_MCFGR1 & 0x7UL);
+  return 24000UL / ticks;
+#else
+  return 0UL;
+#endif
+}
+
+// begin_I2C() calls Wire.begin(), which silently resets the bus to 100 kHz.
+// Call this after EVERY successful begin_I2C().
+static void applyImuBusClock() {
+  Wire.setClock(imuBusClockHz);
+  imuBusStats = {};
+  imuBusHaveLastRoll = false;
+}
+
 bool initializeIMUAtAddress(uint8_t address) {
   if (!bno08x.begin_I2C(address)) return false;
+  applyImuBusClock();
 
   activeImuAddress = address;
   Serial.printf("   ✅ IMU initialized at 0x%02X\n", address);
@@ -708,10 +762,10 @@ static void recordVescStatus(bool isLeft, const uint8_t* payload, size_t payLen)
 }
 
 static void printVescDiagLine(unsigned long nowMs) {
-  if (Serial.availableForWrite() < 160) {
+  if (Serial.availableForWrite() < 180) {
     return;
   }
-  Serial.printf("VESC_DIAG: L[bAge=%ld rx=%lu ok=%lu crc=%lu len=%lu rst=%lu] | R[bAge=%ld rx=%lu ok=%lu crc=%lu len=%lu rst=%lu]\n",
+  Serial.printf("VESC_DIAG: L[bAge=%ld rx=%lu ok=%lu crc=%lu len=%lu rst=%lu] | R[bAge=%ld rx=%lu ok=%lu crc=%lu len=%lu rst=%lu] vL=%.2f vR=%.2f\n",
                 leftRxByteSeen ? (long)(nowMs - lastLeftRxByteMs) : -1L,
                 (unsigned long)vescLeftRx.rx_bytes,
                 (unsigned long)vescLeftRx.valid_frames,
@@ -723,7 +777,20 @@ static void printVescDiagLine(unsigned long nowMs) {
                 (unsigned long)vescRightRx.valid_frames,
                 (unsigned long)vescRightRx.crc_errors,
                 (unsigned long)vescRightRx.len_errors,
-                (unsigned long)vescRightRx.frame_resets);
+                (unsigned long)vescRightRx.frame_resets,
+                leftVelocity,
+                rightVelocity);
+}
+
+static void checkWheelOverspeed(bool isLeft, float speedMps) {
+  static uint8_t leftCount = 0, rightCount = 0;
+  uint8_t* count = isLeft ? &leftCount : &rightCount;
+  if (wheel_overspeed_update(count, speedMps, motorOutputEnabled)) {
+    *count = 0;
+    forceImmediateMotorStop(FAULT_OVERSPEED);
+    Serial.printf("⚠️  OVERSPEED: %s wheel %.2f m/s (limit %.1f) — BOTH motors latched OFF\n",
+                  isLeft ? "LEFT" : "RIGHT", speedMps, WHEEL_OVERSPEED_LIMIT_MPS);
+  }
 }
 
 static void serviceNonblockingVescLink(bool feedVelocity) {
@@ -772,6 +839,7 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
           leftVelocity = leftMechRPM * RPM_TO_MPS * LEFT_VELOCITY_SIGN;
           lastLeftERPM = erpm;
           lastLeftMechRPM = leftMechRPM;
+          checkWheelOverspeed(true, leftVelocity);
           updatedVelocity = true;
         }
       }
@@ -793,6 +861,7 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
           rightVelocity = rightMechRPM * RPM_TO_MPS * RIGHT_VELOCITY_SIGN;
           lastRightERPM = erpm;
           lastRightMechRPM = rightMechRPM;
+          checkWheelOverspeed(false, rightVelocity);
           updatedVelocity = true;
         }
       }
@@ -916,7 +985,7 @@ void setup() {
   Serial.println();
 
   Serial.println("🚀 SYSTEM CONFIGURATION:");
-  Serial.printf("   • I2C Clock Speed: %d kHz (Fast Mode)\n", I2C_CLOCK_SPEED / 1000);
+  Serial.printf("   • I2C Clock Speed: %lu kHz\n", (unsigned long)(imuBusClockHz / 1000));
   Serial.printf("   • IMU Update Rate: %d Hz\n", IMU_UPDATE_RATE_HZ);
   Serial.printf("   • Angle PID Rate: %d Hz\n", 1000 / PID_SAMPLE_TIME_MS);
   Serial.printf("   • Velocity PID Rate: %d Hz\n", 1000 / VELOCITY_PID_SAMPLE_TIME_MS);
@@ -926,8 +995,8 @@ void setup() {
   // Initialize I2C
   Serial.println("📡 Initializing I2C bus...");
   Wire.begin();
-  Wire.setClock(I2C_CLOCK_SPEED);
-  Serial.printf("   ✓ I2C initialized at %d kHz\n", I2C_CLOCK_SPEED / 1000);
+  Wire.setClock(imuBusClockHz);
+  Serial.printf("   ✓ I2C initialized at %lu kHz\n", (unsigned long)(imuBusClockHz / 1000));
   Serial.printf("   ✓ BNO085 RST pin: %d (held LOW since power-on)\n", BNO085_RST_PIN);
   Serial.printf("   ✓ BNO085 INT pin: %d (H_INTN active-low, external 10kΩ pull-up)\n", BNO085_INT_PIN);
   Serial.println();
@@ -981,16 +1050,8 @@ void setup() {
       Serial.println("      • Try slower I2C speed: May need 100kHz initially");
     }
   }
-#if defined(__IMXRT1062__)
-  {
-    const uint32_t mccr0 = LPI2C1_MCCR0;
-    const uint32_t clklo = mccr0 & 0x3FUL;
-    const uint32_t clkhi = (mccr0 >> 8) & 0x3FUL;
-    const uint32_t approxKhz = (clklo + clkhi + 2UL > 0UL) ? (24000UL / (clklo + clkhi + 2UL)) : 0UL;
-    Serial.printf("   ℹ️  Post-init LPI2C1_MCCR0=0x%08lX (CLKLO=%lu CLKHI=%lu -> ~%lu kHz)\n",
-                  (unsigned long)mccr0, (unsigned long)clklo, (unsigned long)clkhi, (unsigned long)approxKhz);
-  }
-#endif
+  Serial.printf("   ℹ️  I2C bus after IMU init: set %lu kHz, registers ~%lu kHz\n",
+                (unsigned long)(imuBusClockHz / 1000), readImuBusKhz());
   Serial.println();
 
   // Load saved settings (if available)
@@ -1083,7 +1144,7 @@ void setup() {
   Serial.println();
   Serial.println("📊 CONTROL ARCHITECTURE:");
   Serial.println("   • Cascaded PID: Velocity → Angle → Motor Current");
-  Serial.printf("   • IMU: %dHz RV @ 400kHz I2C (HINT-gated)\n", IMU_UPDATE_RATE_HZ);
+  Serial.printf("   • IMU: %dHz RV @ %lukHz I2C (HINT-gated)\n", IMU_UPDATE_RATE_HZ, (unsigned long)(imuBusClockHz / 1000));
   Serial.println("   • Angle PID: 500Hz (inner loop)");
   Serial.println("   • Velocity PID: 20Hz (outer loop)");
   Serial.println();
@@ -1115,6 +1176,8 @@ void setup() {
   Serial.println("=== OTHER COMMANDS ===");
   Serial.println("x - Show current tuning values");
   Serial.println("@ - Sync parameters to GUI (machine-readable format)");
+  Serial.println("7 - Toggle dither ON/OFF (ON at boot)");
+  Serial.println("8 - Switch IMU bus 100/400 kHz (disarmed only; 100 at boot)");
   Serial.println("k - Save tuning values to EEPROM");
   Serial.println("g - Load tuning values from EEPROM");
   Serial.println("t - Toggle fine adjust (smaller step sizes)");
@@ -1135,6 +1198,49 @@ void setup() {
   imuSettledSinceBoot = false;
 }
 
+static bool performManualImuHardwareReset() {
+  Wire.beginTransmission(activeImuAddress);
+  const int preAck = (Wire.endTransmission() == 0) ? 1 : 0;
+
+  digitalWrite(BNO085_RST_PIN, LOW);
+  delay(20);
+  digitalWrite(BNO085_RST_PIN, HIGH);
+  delay(250);
+
+  const uint8_t altAddr = (activeImuAddress == BNO085_ALTERNATE_ADDRESS)
+    ? BNO085_PRIMARY_ADDRESS : BNO085_ALTERNATE_ADDRESS;
+  bool ok = false;
+  if (bno08x.begin_I2C(activeImuAddress)) {
+    applyImuBusClock();
+    ok = enableIMUReports();
+  } else if (bno08x.begin_I2C(altAddr)) {
+    applyImuBusClock();
+    activeImuAddress = altAddr;
+    ok = enableIMUReports();
+  }
+
+  Wire.beginTransmission(activeImuAddress);
+  const int postAck = (Wire.endTransmission() == 0) ? 1 : 0;
+
+  imu_freshness_invalidate(&imuFreshness);
+  imu_recovery_init(&imuRecoveryState);
+  imuTimeoutActive = false;
+  imuDataFresh = false;
+  firstImuDataReceived = false;
+  firstImuDataTime = 0;
+  imuWorking = ok;
+  gyroRollRate = 0.0f;
+  imuVelocity = 0.0f;
+  lastGyroMicros = 0;
+  prevLoopStartMs = millis();
+  startupResetGraceUntilMs = prevLoopStartMs + 3000UL;
+  imuSettledSinceBoot = false;
+
+  Serial.printf("🔄 IMU_RESET: preAck=%d postAck=%d ok=%d addr=0x%02X (motors remain DISARMED — wait 500 ms then #CLEAR)\n",
+                preAck, postAck, ok ? 1 : 0, activeImuAddress);
+  return ok;
+}
+
 static void handleLineCommand(const ParsedLineCommand& parsed) {
   const unsigned long nowMs = millis();
   switch (parsed.type) {
@@ -1147,6 +1253,14 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
     case LINE_CMD_DISARM:
       forceImmediateMotorStop(FAULT_NONE);
       Serial.println("Motor Output: DISABLED (#DISARM)");
+      break;
+
+    case LINE_CMD_IMU_RESET:
+      if (motorOutputEnabled) {
+        Serial.println("⚠️  #IMU_RESET REJECTED — disarm first");
+        break;
+      }
+      performManualImuHardwareReset();
       break;
 
     case LINE_CMD_CLEAR: {
@@ -1223,6 +1337,7 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
         &faultLatchState, &motorLinkState, &hostSessionGuard
       );
       if (reason == FULL_ARM_OK) {
+        yawSetpoint = yaw;
         motorOutputEnabled = true;
         motorArmStartTime = nowMs;
         motorCommandPending = true;
@@ -1314,7 +1429,10 @@ void loop() {
              (micros() - drainStartUs) < IMU_MAX_DRAIN_US) {
         if (!bnoHintAsserted()) break;
         drainEvents++;
-        if (!bno08x.getSensorEvent(&sensorValue)) continue;
+        if (!bno08x.getSensorEvent(&sensorValue)) {
+          imuBusEmptyTotal++;
+          continue;
+        }
         if (sensorValue.sensorId == SH2_ROTATION_VECTOR) {
           // Get quaternion
           float qw = sensorValue.un.rotationVector.real;
@@ -1324,6 +1442,7 @@ void loop() {
 
           if (!imu_validate_quaternion(qw, qx, qy, qz)) {
             imuFreshness.invalid_sample_count++;
+            imuBusBadTotal++;
             if (motorOutputEnabled) {
               const bool preArmed = motorOutputEnabled;
               const float reqL = leftMotorCurrent;
@@ -1378,6 +1497,14 @@ void loop() {
           roll *= IMU_MOUNT_YAW180_SIGN;
           pitch *= IMU_MOUNT_YAW180_SIGN;
 
+          imuBusStats.rv++;
+          if (imuBusHaveLastRoll) {
+            const float stepDeg = fabsf(roll - imuBusLastRoll);
+            if (stepDeg > imuBusStats.maxStepDeg) imuBusStats.maxStepDeg = stepDeg;
+          }
+          imuBusLastRoll = roll;
+          imuBusHaveLastRoll = true;
+
           // Latch tip-over on EVERY queued RV sample while armed so a later
           // upright sample in the same drain pass cannot mask an excursion.
           if (motorOutputEnabled && !angle_is_balanceable(roll)) {
@@ -1403,6 +1530,7 @@ void loop() {
           float gz = sensorValue.un.gyroscope.z;
           if (!imu_validate_gyro(gx, gy, gz)) {
             imuFreshness.invalid_sample_count++;
+            imuBusBadTotal++;
             if (motorOutputEnabled) {
               const bool preArmed = motorOutputEnabled;
               const float reqL = leftMotorCurrent;
@@ -1422,6 +1550,7 @@ void loop() {
           // IMU is mounted upside down, so negate to match pitch orientation correction.
           gyroPitchRate = -gy * IMU_MOUNT_YAW180_SIGN;
           gyroRollRate = gx * IMU_MOUNT_YAW180_SIGN;
+          imuBusStats.gyro++;
 
           unsigned long nowGyroMicros = micros();
           if (lastGyroMicros > 0) {
@@ -1438,6 +1567,9 @@ void loop() {
       }
       const unsigned long drainUs = micros() - drainStartUs;
       if (drainUs > telemetryMaxImuDrainUs) telemetryMaxImuDrainUs = drainUs;
+      imuBusStats.reads += (unsigned long)drainEvents;
+      imuBusStats.readUs += drainUs;
+      if (drainUs > imuBusStats.maxReadUs) imuBusStats.maxReadUs = drainUs;
       if ((unsigned long)drainEvents > telemetryMaxImuDrainEvents) {
         telemetryMaxImuDrainEvents = (unsigned long)drainEvents;
       }
@@ -1466,6 +1598,7 @@ void loop() {
         const bool rvStillFlowing = imuFreshness.rv_received &&
           (imuNowMs - imuFreshness.last_rv_arrival_ms) <= 25UL;
         gyroOnlyLoss = gyroLost && rvStillFlowing;
+        imuBusTimeoutTotal++;
         const uint32_t staleReason = gyroOnlyLoss ? FAULT_IMU_STALE_GYRO : FAULT_IMU_STALE_RV;
         const bool preArmed = motorOutputEnabled;
         const float reqL = leftMotorCurrent;
@@ -1525,6 +1658,8 @@ void loop() {
     // Handle it after drain so this pass's reset cargo is visible, then
     // re-enable reports one sensor per loop() (no blocking enableIMUReports).
     if (bno08x.wasReset()) {
+      imuBusResetTotal++;
+      imuBusHaveLastRoll = false;
       const bool preArmed = motorOutputEnabled;
       const float reqL = leftMotorCurrent;
       const float reqR = rightMotorCurrent;
@@ -1596,47 +1731,45 @@ void loop() {
   }
   
   // Nonblocking independent L/R VESC link health monitor & velocity reader.
-  // Runs in BOTH single-loop and cascaded modes with zero blocking wait.
-  serviceNonblockingVescLink(!BYPASS_VESC_FEEDBACK_WHEN_VEL_OFF || velocityLoopActive);
+  // Always compute wheel velocity from existing nonblocking ERPM replies (zero extra UART traffic)
+  // so vL/vR and R: Vel/RawVel are live even while disarmed for sign verification.
+  serviceNonblockingVescLink(true);
   
-  // === CHANGED === Compute every loop so angleSetpoint is correct every cycle (not only every 50ms).
-  float velocityFeedback = imuWorking ? constrain((float)imuVelocity, -2.0f, 2.0f) : 0.0f;
+  // === CHANGED === Use real nonblocking VESC encoder velocity (instead of pitch-rate imuVelocity).
+  float velocityFeedback = motor_link_is_fresh(&motorLinkState, millis(), MOTOR_LINK_TIMEOUT_MS)
+    ? constrain(filteredVelocity, -2.0f, 2.0f) : 0.0f;
   bool inDeadband = (fabs(velocitySetpoint) < 0.01f) && (fabs(velocityFeedback) < VELOCITY_DEADBAND);
-  bool velocityOutputActive = velocityLoopActive && !inDeadband;
+  // The velocity loop may only build lean trim while armed. Rolling the robot by
+  // hand while disarmed must not leave trim behind for the next #ARM.
+  bool velocityOutputActive = velocityLoopActive && motorOutputEnabled;
 
-  // Guarantee angle setpoint: when velocity loop off or in deadband, exactly baseSetpoint (no creep).
+  static bool velocityPidHeldAtZero = true;
+  static unsigned long lastVelocityPIDUpdate = 0;
   if (!velocityOutputActive) {
+    // Loop off or disarmed: exactly baseSetpoint, integrator cleared.
+    if (!velocityPidHeldAtZero) {
+      velocityPidHeldAtZero = true;
+      velocityPID.SetMode(MANUAL);
+    }
     angleSetpointFromVel = 0.0;
+    lastAngleSetpointFromVel = 0.0f;
     angleSetpoint = baseSetpoint;
   } else {
+    if (velocityPidHeldAtZero) {
+      velocityPidHeldAtZero = false;
+      rearmVelocityPID();
+    }
     angleSetpoint = baseSetpoint + angleSetpointFromVel;
   }
 
-  static unsigned long lastVelocityPIDUpdate = 0;
-  static bool deadbandActive = false;  // State flag to prevent mode thrashing
   if (millis() - lastVelocityPIDUpdate >= VELOCITY_PID_SAMPLE_TIME_MS) {
     lastVelocityPIDUpdate = millis();
 
-    if (!velocityOutputActive) {
-      // Velocity loop off or in deadband: force angleFromVel and internal state to exactly 0 (no creep).
-      angleSetpointFromVel = 0.0;
-      lastAngleSetpointFromVel = 0.0;
-      if (velocityLoopActive && inDeadband) {
-        if (!deadbandActive) {
-          deadbandActive = true;
-          velocityPID.SetMode(MANUAL);
-        }
-      } else if (!velocityLoopActive) {
-        deadbandActive = true;
-        velocityPID.SetMode(MANUAL);
-      }
-    } else {
-      // useVelocityLoop true and not in deadband: run velocity PID
-      if (deadbandActive) {
-        deadbandActive = false;
-        rearmVelocityPID();
-      }
-      velocityInput = velocityFeedback;
+    if (velocityOutputActive) {
+      // In the standstill deadband feed zero error: P drops out and the integrator
+      // HOLDS its trim. (Zeroing it here discarded the lean needed on a slope and
+      // caused creep -> catch -> zero trim -> creep.)
+      velocityInput = inDeadband ? velocitySetpoint : (double)velocityFeedback;
       velocityPID.Compute();
       angleSetpointFromVel = constrain(angleSetpointFromVel, -VELOCITY_OUTPUT_MAX, VELOCITY_OUTPUT_MAX);
       float desiredChange = angleSetpointFromVel - lastAngleSetpointFromVel;
@@ -1660,7 +1793,7 @@ void loop() {
     signVerificationCounter++;
     if (!streamData && signVerificationCounter >= 20) {
       signVerificationCounter = 0;
-      Serial.printf("✅ SIGN CHECK: setpt=%.3f m/s, imuVel=%.3f m/s, angleFromVel=%.4f° | Expected: +setpt with -vel → -angleFromVel (forward tilt)\n",
+      Serial.printf("✅ SIGN CHECK: setpt=%.3f m/s, vel=%.3f m/s, angleFromVel=%.4f° | Expected: +setpt with 0 vel -> +angleFromVel (+Roll lean); +vel with 0 setpt -> -angleFromVel (-Roll brake)\n",
                    velocitySetpoint, velocityFeedback, angleSetpointFromVel);
     }
   }
@@ -1879,7 +2012,7 @@ void loop() {
           lastGainsPrint = millis();
           Serial.printf("GAINS:Kp=%.2f,Ki=%.2f,Kd=%.3f,Dsrc=gyro,Setpt:%.2f,MaxI=%.1f,Filt=%.2f,VelLoop=%d,Dither=%.2f@%.0fHz\n",
                         Kp, Ki, Kd, baseSetpoint, maxCurrent, angleFilterAlpha,
-                        useVelocityLoop ? 1 : 0, DITHER_AMPLITUDE, DITHER_FREQ_HZ);
+                        useVelocityLoop ? 1 : 0, ditherEnabled ? DITHER_AMPLITUDE : 0.0f, DITHER_FREQ_HZ);
         }
       } else {
         telemetrySkipCount++;
@@ -1911,6 +2044,22 @@ void loop() {
                   motorLinkState.right_ok_seen ? (long)(n - motorLinkState.right_last_rx_ms) : -1L,
                   vescRightStatus.vin_v, vescRightStatus.motor_a, (unsigned)vescRightStatus.fault);
     printVescDiagLine(n);
+  }
+
+  // IMU bus health at 1 Hz while streaming. busy = share of time spent reading the IMU.
+  static unsigned long lastI2cLinePrint = 0;
+  const unsigned long i2cWindowMs = millis() - lastI2cLinePrint;
+  if (streamData && i2cWindowMs >= 1000 && Serial.availableForWrite() >= 200) {
+    lastI2cLinePrint = millis();
+    const float perSec = 1000.0f / (float)i2cWindowMs;
+    Serial.printf("I2C:khz=%lu,rv=%.0f,gyro=%.0f,readUs=%lu,maxReadUs=%lu,busy=%.0f,step=%.2f,empty=%lu,bad=%lu,resets=%lu,timeouts=%lu\n",
+                  (unsigned long)(imuBusClockHz / 1000),
+                  imuBusStats.rv * perSec, imuBusStats.gyro * perSec,
+                  imuBusStats.reads ? imuBusStats.readUs / imuBusStats.reads : 0UL,
+                  imuBusStats.maxReadUs,
+                  imuBusStats.readUs * perSec / 10000.0f, imuBusStats.maxStepDeg,
+                  imuBusEmptyTotal, imuBusBadTotal, imuBusResetTotal, imuBusTimeoutTotal);
+    imuBusStats = {};
   }
 
   // Periodic TEL summary while streaming (only when TX has room).
@@ -2090,7 +2239,7 @@ void handleCommand(char cmd) {
       }
       Kd_vel = 0.0;  // Always keep Kd = 0 (PI only)
       velocityPID.SetTunings(Kp_vel, Ki_vel, Kd_vel);
-      Serial.printf("Velocity Ki = %.3f (%s) [Keep at 0 for initial tuning - P only]\n", Ki_vel, (cmd == 'e') ? "decreased" : "increased");
+      Serial.printf("Velocity Ki = %.3f (%s)\n", Ki_vel, (cmd == 'e') ? "decreased" : "increased");
       break;
     
     case 'r':
@@ -2248,14 +2397,14 @@ void handleCommand(char cmd) {
     // YAW PID TUNING (from single-loop, kept for compatibility)
     case 'y':
       if (isnan(Kp_yaw) || isinf(Kp_yaw)) Kp_yaw = 0.5;
-      Kp_yaw -= (fineAdjust ? KP_STEP_FINE : KP_STEP_COARSE); if (Kp_yaw < 0) Kp_yaw = 0;
+      Kp_yaw -= (fineAdjust ? KP_YAW_STEP_FINE : KP_YAW_STEP_COARSE); if (Kp_yaw < 0) Kp_yaw = 0;
       yawPID.SetTunings(Kp_yaw, Ki_yaw, Kd_yaw);
       Serial.printf("Yaw Kp = %.2f (decreased)\n", Kp_yaw);
       break;
       
     case 'Y':
       if (isnan(Kp_yaw) || isinf(Kp_yaw)) Kp_yaw = 0.5;
-      Kp_yaw += (fineAdjust ? KP_STEP_FINE : KP_STEP_COARSE);
+      Kp_yaw += (fineAdjust ? KP_YAW_STEP_FINE : KP_YAW_STEP_COARSE);
       yawPID.SetTunings(Kp_yaw, Ki_yaw, Kd_yaw);
       Serial.printf("Yaw Kp = %.2f (increased)\n", Kp_yaw);
       break;
@@ -2298,10 +2447,36 @@ void handleCommand(char cmd) {
     
     case 'f':
     case 'F':
+      // Heading target is only snapped to the current yaw at #ARM, so enabling
+      // yaw mid-run could command a full-clamp spin toward a stale heading.
+      if (motorOutputEnabled) {
+        Serial.println("⚠️  Mode switch ('f') REJECTED while armed — disarm first");
+        break;
+      }
       yawControlEnabled = !yawControlEnabled;
+      if (yawControlEnabled) rearmYawPID();
       Serial.printf("Yaw Control: %s\n", yawControlEnabled ? "ENABLED" : "DISABLED");
       break;
     
+    // Dither only adds 0.08 A, so it may be toggled while armed for a direct comparison.
+    case '7':
+      ditherEnabled = !ditherEnabled;
+      Serial.printf("Dither: %s\n", ditherEnabled ? "ON" : "OFF");
+      break;
+
+    // IMU bus speed: 100 <-> 400 kHz. Disarmed only, since a bad link drops the IMU.
+    case '8':
+      if (motorOutputEnabled) {
+        Serial.println("⚠️  IMU bus speed ('8') REJECTED while armed — disarm first");
+        break;
+      }
+      imuBusClockHz = (imuBusClockHz == I2C_CLOCK_FAST_HZ) ? I2C_CLOCK_STANDARD_HZ : I2C_CLOCK_FAST_HZ;
+      applyImuBusClock();
+      imuBusEmptyTotal = imuBusBadTotal = imuBusResetTotal = imuBusTimeoutTotal = 0;
+      Serial.printf("IMU Bus: %lu kHz (registers ~%lu kHz)\n",
+                    (unsigned long)(imuBusClockHz / 1000), readImuBusKhz());
+      break;
+
     // Show current settings
     case 'x':
     case 'X':
@@ -2392,11 +2567,11 @@ void printTuningValues() {
   Serial.printf("  Yaw Setpoint: %.2f°  Yaw Control: %s\n", yawSetpoint, yawControlEnabled ? "ENABLED" : "DISABLED");
   Serial.println("MOTOR CONTROL:");
   Serial.printf("  Max Current: %.2fA\n", maxCurrent);
-  Serial.printf("  Dither: ±%.2fA @ %.0f Hz (anti-stiction, zero-mean)\n", DITHER_AMPLITUDE, DITHER_FREQ_HZ);
+  Serial.printf("  Dither: %s (±%.2fA @ %.0f Hz)\n", ditherEnabled ? "ON" : "OFF", DITHER_AMPLITUDE, DITHER_FREQ_HZ);
   Serial.printf("  Motor Direction Signs: Left=%.1f, Right=%.1f\n", LEFT_MOTOR_DIRECTION_SIGN, RIGHT_MOTOR_DIRECTION_SIGN);
   Serial.printf("  Velocity Signs: Left=%.1f, Right=%.1f\n", LEFT_VELOCITY_SIGN, RIGHT_VELOCITY_SIGN);
   Serial.println("SYSTEM CONFIG:");
-  Serial.printf("  I2C Clock: %d kHz  IMU Rate: %d Hz\n", I2C_CLOCK_SPEED / 1000, IMU_UPDATE_RATE_HZ);
+  Serial.printf("  I2C Clock: %lu kHz  IMU Rate: %d Hz\n", (unsigned long)(imuBusClockHz / 1000), IMU_UPDATE_RATE_HZ);
   Serial.printf("  Angle PID Rate: %d Hz  Velocity PID Rate: %d Hz (PI only)\n", 
                 1000 / PID_SAMPLE_TIME_MS, 1000 / VELOCITY_PID_SAMPLE_TIME_MS);
   Serial.printf("  Control Mode: %s\n", (controlMode == MODE_DIAGNOSTIC) ? "DIAGNOSTIC" : "PID");
@@ -2502,7 +2677,7 @@ void downloadLogData() {
   Serial.printf("  Velocity Signs: Left=%.1f, Right=%.1f\n", LEFT_VELOCITY_SIGN, RIGHT_VELOCITY_SIGN);
   Serial.println("SYSTEM INFO:");
   Serial.printf("  IMU Update Rate: %d Hz\n", IMU_UPDATE_RATE_HZ);
-  Serial.printf("  I2C Clock: %d kHz\n", I2C_CLOCK_SPEED / 1000);
+  Serial.printf("  I2C Clock: %lu kHz\n", (unsigned long)(imuBusClockHz / 1000));
   Serial.printf("  Control Architecture: CASCADED (Velocity→Angle→Current)\n");
   Serial.printf("  Control Mode: %s\n", (controlMode == MODE_DIAGNOSTIC) ? "DIAGNOSTIC" : "PID");
   Serial.printf("  Wheel Diameter: %.3f m\n", WHEEL_DIAMETER);
