@@ -166,7 +166,7 @@ N/A (firmware-focused; debugging via serial monitor).
 ## Lessons Learned & Findings
 
 ### SPI Communication Failure (2025-01)
-> **Correction (2026-12-28):** the wiring guide had MISO and MOSI reversed, so the board-routing conclusion below is unproven. The I2C bus was also measured at 100 kHz, not 400 kHz. See [IMU connection](../../PROJECT_GOALS_AND_ROADMAP.md#5-imu-connection).
+> **Correction (2026-12-28):** the wiring guide lists MISO and MOSI reversed compared with Adafruit's pinout. Many variations were tried, so this may not be why SPI failed. The I2C bus was also measured at 100 kHz, not 400 kHz. See [IMU connection](../../PROJECT_GOALS_AND_ROADMAP.md#5-imu-connection).
 
 **Symptoms Observed**:
 - MISO line consistently returns `0xFF` (floating/high)

@@ -100,14 +100,17 @@ rebuild is the natural time to do it.
 
 **Correction to the SPI history:** `SPI_WIRING_GUIDE.md` has the two data wires reversed. Per
 [Adafruit's pinout](https://learn.adafruit.com/adafruit-9-dof-orientation-imu-fusion-breakout-bno085), `SDA` is
-MISO (sensor out) and `DI` (`ADO` on the Teyleten board) is MOSI (sensor in). That would explain the constant
-`0xFF` readings, so the old board may not have been at fault. This has not been retested.
+MISO (sensor out) and `DI` (`ADO` on the Teyleten board) is MOSI (sensor in). Many
+variations were tried on the old board without success, so the cause of that failure is still unknown. Use
+Adafruit's pinout for any new SPI wiring.
 
 ## 6. Measurements needed
 
-Disconnect the batteries but leave them mounted. Measure with the mast on. Until the depth camera is fitted,
-use a dummy weight that matches the camera and its mount, at the same height. A small weight that high changes
-the balance noticeably: about 0.15 kg at 1.6 m could add 15-20% to the balance moment (estimate).
+Disconnect the batteries but leave them mounted. Measure with the mast on and nothing on top.
+
+**Decision (2026-12-28):** keep the top of the mast light, with no camera and no dummy weight, until the robot is
+trusted. When the camera goes on, weigh it with its mount, recalculate the gains and repeat the stand and push
+tests. About 0.15 kg at 1.6 m could add 15-20% to the balance moment (estimate).
 
 | Measurement | How | Value |
 |---|---|---|
