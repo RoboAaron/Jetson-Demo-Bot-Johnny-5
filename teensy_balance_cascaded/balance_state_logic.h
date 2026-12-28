@@ -858,6 +858,11 @@ typedef struct {
     uint8_t pos;
     uint16_t crc_rx;
     uint8_t payload[VESC_RX_MAX_PAYLOAD];
+    uint32_t rx_bytes;
+    uint32_t valid_frames;
+    uint32_t crc_errors;
+    uint32_t len_errors;
+    uint32_t frame_resets;
 } VescRxParser;
 
 static inline void vesc_rx_init(VescRxParser* p) {
@@ -865,9 +870,25 @@ static inline void vesc_rx_init(VescRxParser* p) {
     p->expected_len = 0u;
     p->pos = 0u;
     p->crc_rx = 0u;
+    p->rx_bytes = 0u;
+    p->valid_frames = 0u;
+    p->crc_errors = 0u;
+    p->len_errors = 0u;
+    p->frame_resets = 0u;
+}
+
+static inline void vesc_rx_reset_frame(VescRxParser* p) {
+    if (p->state != 0u) {
+        p->frame_resets++;
+    }
+    p->state = 0u;
+    p->expected_len = 0u;
+    p->pos = 0u;
+    p->crc_rx = 0u;
 }
 
 static inline bool vesc_rx_feed_byte(VescRxParser* p, uint8_t b, size_t* out_len) {
+    p->rx_bytes++;
     switch (p->state) {
         case 0u: /* WAIT_START */
             if (b == 0x02u) {
@@ -876,6 +897,7 @@ static inline bool vesc_rx_feed_byte(VescRxParser* p, uint8_t b, size_t* out_len
             return false;
         case 1u: /* WAIT_LEN */
             if (b == 0u || b > VESC_RX_MAX_PAYLOAD) {
+                p->len_errors++;
                 p->state = (b == 0x02u) ? 1u : 0u;
                 return false;
             }
@@ -899,10 +921,12 @@ static inline bool vesc_rx_feed_byte(VescRxParser* p, uint8_t b, size_t* out_len
             return false;
         case 5u: /* WAIT_END */
             if (b == 0x03u && vesc_crc16(p->payload, p->expected_len) == p->crc_rx) {
+                p->valid_frames++;
                 if (out_len) *out_len = (size_t)p->expected_len;
                 p->state = 0u;
                 return true;
             }
+            p->crc_errors++;
             p->state = (b == 0x02u) ? 1u : 0u;
             return false;
         default:

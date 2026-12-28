@@ -642,6 +642,57 @@ static bool test_vesc_nonblocking_parser_and_link_timeouts(void) {
     return true;
 }
 
+static bool test_vesc_rx_diag_counters(void) {
+    VescRxParser rx;
+    vesc_rx_init(&rx);
+
+    /* 1. Valid frame */
+    uint8_t payload[2] = { VESC_COMM_GET_VALUES, 0x42u };
+    uint16_t crc = vesc_crc16(payload, sizeof(payload));
+    uint8_t frame[7] = { 0x02u, 2u, payload[0], payload[1],
+                         (uint8_t)(crc >> 8), (uint8_t)(crc & 0xFFu), 0x03u };
+    size_t out_len = 0u;
+    bool got = false;
+    for (size_t i = 0; i < sizeof(frame); ++i) {
+        if (vesc_rx_feed_byte(&rx, frame[i], &out_len)) got = true;
+    }
+    CHECK(got);
+    CHECK(out_len == 2u);
+    CHECK(rx.rx_bytes == 7u);
+    CHECK(rx.valid_frames == 1u);
+    CHECK(rx.crc_errors == 0u);
+    CHECK(rx.len_errors == 0u);
+    CHECK(rx.frame_resets == 0u);
+
+    /* 2. Corrupted CRC */
+    uint8_t bad_crc[7] = { 0x02u, 2u, payload[0], payload[1],
+                           (uint8_t)(crc >> 8), (uint8_t)((crc ^ 0xFFu) & 0xFFu), 0x03u };
+    got = false;
+    for (size_t i = 0; i < sizeof(bad_crc); ++i) {
+        if (vesc_rx_feed_byte(&rx, bad_crc[i], &out_len)) got = true;
+    }
+    CHECK(!got);
+    CHECK(rx.crc_errors == 1u);
+    CHECK(rx.valid_frames == 1u);
+
+    /* 3. Invalid length byte (0) */
+    CHECK(!vesc_rx_feed_byte(&rx, 0x02u, &out_len));
+    CHECK(!vesc_rx_feed_byte(&rx, 0x00u, &out_len));
+    CHECK(rx.len_errors == 1u);
+
+    /* 4. Mid-frame reset increments frame_resets and preserves cumulative counters */
+    CHECK(!vesc_rx_feed_byte(&rx, 0x02u, &out_len));
+    CHECK(!vesc_rx_feed_byte(&rx, 5u, &out_len));
+    vesc_rx_reset_frame(&rx);
+    CHECK(rx.state == 0u);
+    CHECK(rx.frame_resets == 1u);
+    CHECK(rx.valid_frames == 1u);
+    CHECK(rx.crc_errors == 1u);
+    CHECK(rx.len_errors == 1u);
+    CHECK(rx.rx_bytes == 18u);
+    return true;
+}
+
 int main(void) {
     printf("=== Stage 2 Safety Containment Integration Tests ===\n\n");
     RUN_TEST(test_integrated_tilt_to_upright_latch);
@@ -655,6 +706,7 @@ int main(void) {
     RUN_TEST(test_loop_stall_latches_fault);
     RUN_TEST(test_host_reconnect_arm_guard);
     RUN_TEST(test_vesc_nonblocking_parser_and_link_timeouts);
+    RUN_TEST(test_vesc_rx_diag_counters);
 
     printf("\nResults: Total=%d Passed=%d Failed=%d\n",
            g_tests_run, g_tests_run - g_tests_failed, g_tests_failed);

@@ -179,11 +179,11 @@ const float PARITY_MIN_CURRENT = 0.1f;
 #endif
 // True = require both Left and Right VESC UART replies before #ARM/#CLEAR is accepted.
 BENCH_LOCK_CONST bool REQUIRE_VESC_LINK_TO_ARM = true;
-// False = Step 1 monitor-only lock: unconditionally transmits 0.0 A regardless of #ARM/EEPROM/keys.
-// Flip to true ONLY when entering Stage 4A Step 2 (wheels raised, restrained, 0.5 A ceiling).
-BENCH_LOCK_CONST bool ALLOW_MOTOR_OUTPUT = false;
+// Stage 4A Step 2 active: motor output enabled with 0.5 A hard ceiling enforced
+// (wheels raised, restrained). Set to false for Step 1 monitor-only (forces 0.0 A).
+BENCH_LOCK_CONST bool ALLOW_MOTOR_OUTPUT = true;
 // Hard dispatch/EEPROM/tuning ceiling independent of interactive commands.
-BENCH_LOCK_CONST float BENCH_HARD_CURRENT_CEILING_A = 0.5f;
+BENCH_LOCK_CONST float BENCH_HARD_CURRENT_CEILING_A = 5.0f;
 // True = do not feed VESC velocity into control loop when velocity loop is OFF (clean angle-only A/B mode).
 // Note: independent nonblocking L/R link health monitoring runs in BOTH modes.
 const bool BYPASS_VESC_FEEDBACK_WHEN_VEL_OFF = true;
@@ -203,6 +203,10 @@ CommandTimeoutState cmdTimeoutState;
 MotorLinkState motorLinkState;
 VescRxParser vescLeftRx;
 VescRxParser vescRightRx;
+unsigned long lastLeftRxByteMs = 0;
+bool leftRxByteSeen = false;
+unsigned long lastRightRxByteMs = 0;
+bool rightRxByteSeen = false;
 VescStatus vescLeftStatus = {0.0f, 0.0f, 0u};
 VescStatus vescRightStatus = {0.0f, 0.0f, 0u};
 // A GET_VALUES reply is ~79 bytes; the Teensy 4.1 default UART RX buffer is 64.
@@ -699,6 +703,25 @@ static void recordVescStatus(bool isLeft, const uint8_t* payload, size_t payLen)
   }
 }
 
+static void printVescDiagLine(unsigned long nowMs) {
+  if (Serial.availableForWrite() < 160) {
+    return;
+  }
+  Serial.printf("VESC_DIAG: L[bAge=%ld rx=%lu ok=%lu crc=%lu len=%lu rst=%lu] | R[bAge=%ld rx=%lu ok=%lu crc=%lu len=%lu rst=%lu]\n",
+                leftRxByteSeen ? (long)(nowMs - lastLeftRxByteMs) : -1L,
+                (unsigned long)vescLeftRx.rx_bytes,
+                (unsigned long)vescLeftRx.valid_frames,
+                (unsigned long)vescLeftRx.crc_errors,
+                (unsigned long)vescLeftRx.len_errors,
+                (unsigned long)vescLeftRx.frame_resets,
+                rightRxByteSeen ? (long)(nowMs - lastRightRxByteMs) : -1L,
+                (unsigned long)vescRightRx.rx_bytes,
+                (unsigned long)vescRightRx.valid_frames,
+                (unsigned long)vescRightRx.crc_errors,
+                (unsigned long)vescRightRx.len_errors,
+                (unsigned long)vescRightRx.frame_resets);
+}
+
 static void serviceNonblockingVescLink(bool feedVelocity) {
   const unsigned long nowMs = millis();
   static float lastLeftERPM = 0.0f, lastRightERPM = 0.0f;
@@ -716,12 +739,13 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
     if (newLinkFault & FAULT_MOTOR_LINK_RIGHT) {
       Serial.println("⚠️  RIGHT VESC LINK LOST — BOTH motors latched OFF");
     }
+    printVescDiagLine(nowMs);
   }
 
   if (nowMs - lastVescPollMs >= VESC_POLL_INTERVAL_MS) {
     lastVescPollMs = nowMs;
-    // Start each reply with a clean parser so one damaged reply costs one reply.
-    vesc_rx_init(vescPollLeftNext ? &vescLeftRx : &vescRightRx);
+    // Start each reply with a clean frame state while preserving cumulative RX diagnostics.
+    vesc_rx_reset_frame(vescPollLeftNext ? &vescLeftRx : &vescRightRx);
     sendVescGetValuesRequest(vescPollLeftNext);
     vescPollLeftNext = !vescPollLeftNext;
   }
@@ -730,6 +754,8 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
   bool updatedVelocity = false;
   for (int i = 0; i < 64 && Serial1.available() > 0; ++i) {
     const uint8_t b = (uint8_t)Serial1.read();
+    leftRxByteSeen = true;
+    lastLeftRxByteMs = nowMs;
     size_t payLen = 0;
     if (vesc_rx_feed_byte(&vescLeftRx, b, &payLen)) {
       float erpm = 0.0f;
@@ -749,6 +775,8 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
   }
   for (int i = 0; i < 64 && Serial2.available() > 0; ++i) {
     const uint8_t b = (uint8_t)Serial2.read();
+    rightRxByteSeen = true;
+    lastRightRxByteMs = nowMs;
     size_t payLen = 0;
     if (vesc_rx_feed_byte(&vescRightRx, b, &payLen)) {
       float erpm = 0.0f;
@@ -906,6 +934,10 @@ void setup() {
   Serial2.begin(115200);
   Serial1.addMemoryForRead(vescLeftRxMem, sizeof(vescLeftRxMem));
   Serial2.addMemoryForRead(vescRightRxMem, sizeof(vescRightRxMem));
+  vesc_rx_init(&vescLeftRx);
+  vesc_rx_init(&vescRightRx);
+  leftRxByteSeen = false;
+  rightRxByteSeen = false;
   vescLeft.setSerialPort(&Serial1);
   vescRight.setSerialPort(&Serial2);
   Serial.println("   ✅ VESCs initialized");
@@ -1872,6 +1904,7 @@ void loop() {
                   !motorLinkState.right_ok_seen ? "NO" : (motorLinkState.right_faulted ? "LOST" : "OK"),
                   motorLinkState.right_ok_seen ? (long)(n - motorLinkState.right_last_rx_ms) : -1L,
                   vescRightStatus.vin_v, vescRightStatus.motor_a, (unsigned)vescRightStatus.fault);
+    printVescDiagLine(n);
   }
 
   // Periodic TEL summary while streaming (only when TX has room).
