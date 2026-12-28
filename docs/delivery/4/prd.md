@@ -57,6 +57,8 @@ Achieve rock-solid balancing (99%+ reliability) through systematic improvements 
 - GUI responsiveness: coalesce plot/telemetry updates ([4-11](./4-11.md)).
 
 ## Acceptance Criteria
+Operating conditions and proposed pass/fail tests: [Goals, Requirements and Roadmap](../../PROJECT_GOALS_AND_ROADMAP.md).
+
 - ✅ **Phase 1 Cascaded Velocity Control**: Implemented and functional (needs sign/deadband fixes).
 - ⏳ Sensor fusion implemented and tuned.
 - ⏳ Velocity damping eliminates chattering (Kd_vel > 0).
