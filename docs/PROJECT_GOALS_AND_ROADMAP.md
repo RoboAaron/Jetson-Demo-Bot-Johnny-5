@@ -1,0 +1,130 @@
+# Johnny-5: Goals, Requirements and Roadmap
+
+_Last updated: 2026-12-28_
+
+What the robot must do, where it stands, and the order of work. Task status lives in the
+[backlog](delivery/backlog.md); the 8 demos are listed in the [project overview](../robotics_project_overview.md).
+
+Items marked **(proposed)** are engineering recommendations that have not been formally agreed yet.
+Items marked **(estimate)** are calculated, not measured on the robot.
+
+## 1. Goals
+
+1. Balance reliably with no one touching it, and hold its place on sloped floors.
+2. Work in normal indoor and outdoor places, including trade shows: bumps, slopes, thresholds and carpet.
+   It should handle nearly any indoor obstacle **except stairs**. It does not need to be an off-roader.
+3. Be driven and steered by the Jetson for the 8 demos.
+4. Be easy to maintain. A hardware change should mean re-measuring, not weeks of re-tuning.
+5. Move from the wood prototype to a metal and Lexan robot of similar dimensions.
+
+**Speed:** the long-term target is about 8 mph (3.6 m/s). The first target is 0.5 m/s **(proposed)**, which
+matches the current Nav2 limit. Firmware limits today: 1 m/s command, 2 m/s per-wheel overspeed cutoff.
+
+**Test setup on 2026-12-28:** wood prototype with the mast fitted. The depth camera is off to protect it during testing.
+
+## 2. Where it must work
+
+Estimates assume 12-16 kg and scale from about 0.8 deg of lean measured on a floor of about 1 deg.
+
+| Obstacle | Needs (estimate) | Status on 2026-12-28 |
+|---|---|---|
+| Garage or sidewalk slope, 1-2 deg | 0.8-1.6 deg lean | Borderline: lean trim is limited to 1.5 deg |
+| Wheelchair ramp up to 1:12 (4.8 deg) | About 4 deg lean, about 1 A per wheel | Not possible with the 1.5 deg limit |
+| 1/4 in sharp edge | 2-5 A per wheel from a standstill | Needs some speed at the 3 A setting |
+| 1/2 in beveled threshold | 3-7 A and up to 25 deg lean from a standstill if hit like a sharp edge; the bevel helps | Not from a standstill (tilt cutoff is 25 deg) |
+| 1.25 in cable ramp | Depends on the ramp's slope | Not possible yet |
+| Carpet, elevator gaps, turning on a slope | To be tested | Unknown; steering is not implemented |
+
+### Changes needed (proposed)
+
+- Raise the lean limit in steps from 1.5 deg to about 6-8 deg.
+- Allow short current bursts above 3 A after checking motor and controller limits.
+- Detect a stuck wheel, and stop the lean correction building up while it is stuck.
+- Implement steering. The firmware parses `STEER=` but does not use it.
+- Before public use: bumpers or a kickstand, a wireless stop button and a low speed limit.
+  Every safety cutoff currently makes the robot fall.
+
+### Acceptance tests (proposed)
+
+Each passes when done 20 times in a row without a fall. Use a spotter and a loose safety strap.
+
+- Stand 10 minutes on flat floor, on carpet, and facing up, down and across a 1:12 ramp.
+- Start, stop and turn around on that ramp.
+- Cross 1/4 in and 1/2 in thresholds and a cable ramp, straight and at an angle.
+- Recover from a firm push on each surface.
+- Stop within 0.5 m from 0.5 m/s, including downhill.
+
+## 3. Control approach
+
+**Keep:** the Teensy balances and the Jetson plans; the 500 Hz angle loop with gyro damping; current
+control; safety latches; hardware-free tests and CI.
+
+**Change (proposed):** stop hand-tuning gains run by run. Measure the robot, fit a simple model, and calculate
+gains for tilt, tilt rate, position and speed together (LQR). Keep today's controller as a fallback.
+
+**Position hold** was prototyped outside the repository on 2026-12-28 and not adopted. With gains like today's
+it made an uncalibrated simulation rock more. Stronger speed gains and faster updates helped more.
+
+**Not planned for now:** an extra Kalman filter (the BNO085 already fuses its sensors), a D term on the
+velocity loop, and Isaac Sim for balance tuning.
+
+## 4. Order of work
+
+1. Flash and check the 2 m/s overspeed cutoff. Run the uphill and downhill tests. Commit the working state.
+2. Run the IMU bus at 400 kHz and test it for noise (section 5). Then raise the gyro from 100 to 200 Hz.
+3. Build the 500 Hz recorder: record to memory, send only while disarmed. A trial build fits about 25 s.
+4. Take the measurements (section 6), fit the model and calculate the gains.
+5. Add steering and heading hold, using a compass-free IMU mode. Raise wheel-speed polling from 10 to about 50 Hz per wheel.
+6. Pass the acceptance tests on the prototype, starting with flat floor and mild slopes.
+7. Rebuild in metal and Lexan, repeat the recording and step 4, and re-run the tests.
+
+**Known Jetson gaps:** `ekf.yaml` expects `/imu/data`, but no first-party node publishes it. The turn rate in
+`balance_bridge_node.py` spikes when heading crosses +/-180 deg.
+
+## 5. IMU connection
+
+**Finding:** the firmware asks for 400 kHz I2C, but the bus runs at **100 kHz**. `Adafruit_BusIO` calls
+`Wire.begin()` again after `Wire.setClock(400000)`, which resets the speed. A register read on 2026-12-27
+confirmed it. The wire and the sensor board are not what set today's speed.
+
+At 100 kHz the bus is about 80% busy (estimate). At 400 kHz it would be about 20%.
+
+**Decision (proposed):** try I2C at 400 kHz first, by setting the clock again after the IMU starts and after every IMU reset.
+
+- Adafruit's board has 10k pull-ups, which are weak for 400 kHz. Expect to add about 2.2k-3.3k from SDA and SCL to 3.3 V.
+- Keep the cable short, with SDA and SCL each paired with ground, away from the motor wires.
+- Test in this order: disarmed, wheels raised, then on the floor. Go back to 100 kHz if IMU faults appear.
+
+**Move to SPI if** 400 kHz I2C still faults with good wiring, or if more than about 200 Hz is needed. The metal
+rebuild is the natural time to do it.
+
+**Correction to the SPI history:** `SPI_WIRING_GUIDE.md` has the two data wires reversed. Per
+[Adafruit's pinout](https://learn.adafruit.com/adafruit-9-dof-orientation-imu-fusion-breakout-bno085), `SDA` is
+MISO (sensor out) and `DI` (`ADO` on the Teyleten board) is MOSI (sensor in). That would explain the constant
+`0xFF` readings, so the old board may not have been at fault. This has not been retested.
+
+## 6. Measurements needed
+
+Disconnect the batteries but leave them mounted. Measure with the mast on. Until the depth camera is fitted,
+use a dummy weight that matches the camera and its mount, at the same height. A small weight that high changes
+the balance noticeably: about 0.15 kg at 1.6 m could add 15-20% to the balance moment (estimate).
+
+| Measurement | How | Value |
+|---|---|---|
+| Total weight | Weigh yourself holding the robot, then subtract your weight | |
+| Wheel motor weight | Weigh one if easy to remove, otherwise use the listed weight | |
+| Balance moment | Lay the robot down with the axle on a block and the top held level by a luggage scale. Record the reading and the axle-to-scale distance | |
+| Rolling distance | Mark a tire, roll 10 turns, measure | |
+| Track width | Between tire centers | |
+| Motor flux linkage (L / R) | Read it in VESC Tool. Do not re-run motor detection | |
+| Response | 500 Hz recording: settle, then 3-4 gentle pushes each way with a slack cable | |
+
+## 7. Moving to metal and Lexan
+
+- **Carries over:** electronics, firmware, safety features, tests, tuning GUI and Jetson code.
+- **Redo:** section 6 measurements, calculated gains and balance angle.
+- Mount the IMU in the same place and direction, on something stiff.
+- Put insulating standoffs under every board. Aluminum can short a circuit that wood could not.
+- Expect more vibration than with wood, and repeat the recording.
+- Photograph and label the wiring before taking the prototype apart.
+- Weigh new parts first. Strapping weights to the prototype can preview the new balance.

@@ -67,6 +67,7 @@ docs/setup/                     Setup/config guides
 
 ## Planning and Design Docs
 
+- **Goals, requirements and roadmap: [`docs/PROJECT_GOALS_AND_ROADMAP.md`](docs/PROJECT_GOALS_AND_ROADMAP.md)**
 - Backlog (source of truth): `docs/delivery/backlog.md`
 - PBI-4 balance work: `docs/delivery/4/prd.md`
 - Task index for PBI-4: `docs/delivery/4/tasks.md`

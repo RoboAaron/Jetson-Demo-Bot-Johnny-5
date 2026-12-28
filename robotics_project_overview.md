@@ -1,7 +1,10 @@
 # Robotics Project Overview
-_Last updated: 2025-09-03_
+_Last updated: 2026-12-28_
+
+> Operating conditions, acceptance tests and order of work: [Goals, Requirements and Roadmap](docs/PROJECT_GOALS_AND_ROADMAP.md).
 
 ## 1. Project Goals
+- Work in normal indoor and outdoor places, including trade shows (bumps, slopes, thresholds, carpet), but not stairs.
 - Develop a **carry-on sized, two-wheeled self-balancing robot** capable of ~8 mph.
 - Use **NVIDIA Jetson AGX Orin Dev Kit** for onboard perception, planning, and interaction.
 - Demonstrate **8 core demos**:
