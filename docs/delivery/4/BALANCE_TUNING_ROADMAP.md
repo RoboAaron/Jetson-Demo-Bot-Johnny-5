@@ -6,13 +6,57 @@
 
 ---
 
+## Rules for every tuning run (added 2026-12-28)
+
+These come from `robot_log_20261228_161245.txt`. The robot stood still for over 15 minutes, then **stood for
+almost 5 more minutes after the battery was cut**, creeping from 0.64 deg to 0 deg before it tipped. Motor drag
+and the tires' contact patches were probably holding it up, so the still time said little about the controller.
+
+1. **Standing still is not a pass.** Judge a change by how it catches pushes, rolls, stops and handles a slope.
+2. **Measure the buzz.** Record gyro RMS while still. That run was 3.7 deg/s with motors on and 0.04 deg/s with
+   them off, so the shaking was real motion caused by the motors, not sensor noise.
+3. **Use the lowest Kd that still catches a push cleanly.** Kd caused most of the pulsing at rest (about 0.22 A RMS,
+   against 0.06 A for dither and 0.04 A for Kp). Late gyro data can make more Kd shake the robot, not calm it.
+4. **Change one thing per run,** with hands off and a slack cable. Note every touch. Disarm before changing gains.
+5. **A still hold does not pinpoint the balance angle.** Friction can hold the robot across a range of angles.
+   Check that it settles at the same angle after gentle pushes from both sides, at two headings 180 deg apart.
+6. **Do not read shake frequency from the 20 Hz log.** It is too slow. Use the 500 Hz recorder once it exists.
+7. **Do not cut motor output at rest to stop the buzz.** The unpowered robot was slowly falling. Any softening of
+   Kd or dither near standstill must fade in and out smoothly.
+
+### Standard comparison run
+
+Use the same floor spot, heading and battery level for each setting:
+
+1. Settle for 15 s, then hold still for 30 s. Record gyro RMS and `RollOut` RMS.
+2. Give one gentle push each way, 15 s apart. Record peak lean, distance rolled, settling time and rebounds.
+3. Reject any setting that needs a hand, hits `maxCurrent` repeatedly or rocks more than twice.
+4. Of the settings that pass, keep the one with the lowest gyro RMS.
+
+### Next tests, in order
+
+| # | Test | Change only | Decides |
+|---|---|---|---|
+| 1 | IMU bus speed | GUI `100/400 (8)`, disarmed | Whether the wiring runs cleanly at 400 kHz |
+| 2 | Damping | Kd 0.060, 0.045, 0.030 | Lowest Kd that still catches a push |
+| 3 | Dither | GUI `Toggle (7)` | Whether dither starts the buzz or helps the robot start moving |
+| 4 | Slope trim | Heading: uphill, then downhill | Whether the velocity loop learns the full lean |
+
+**Bus speed test:** stream for 2 minutes at 100 kHz with the robot still, then switch to 400 kHz and repeat.
+Compare the `I2C:` lines. `rv` should stay near 200 and `gyro` near 100, `busy` should fall sharply, `step` should
+not grow, and `bad`, `resets` and `timeouts` should stay 0. Gently move the cable while watching. Then repeat with
+the wheels raised and motors running, because motor noise is the real test. I2C has no checksum, so a rise in
+`step` or `empty` counts as a failure even if nothing trips. The bus returns to 100 kHz at every power-up.
+
+---
+
 ## CLI-first tuning procedure (inner angle loop)
 
 Use the tuning GUI or serial commands so every run is captured in logs with `GAINS:` lines.
 
-1. **Setpoint = CG** — Adjust angle setpoint until quiet-hold mean `RollOut` is near zero (within ±0.05 A over ~5 s). P-only with `Ki=0` cannot remove static lean without matching the mechanical balance angle.
+1. **Setpoint = CG** — Adjust angle setpoint until quiet-hold mean `RollOut` is near zero (within ±0.05 A over ~5 s). P-only with `Ki=0` cannot remove static lean without matching the mechanical balance angle. Confirm with rule 5 above, because friction can hide an error.
 2. **Filter alpha** — Increase `angleFilterAlpha` (e.g. 0.15 → 0.25) to reduce `AI` lag vs raw `R` during pushes; watch for motor chatter. If `|AI−R|` stays large during transients, consider 0.30, then back off if noisy.
-3. **D gain** — Raise `Kd` in steps (e.g. 0.03 → 0.06) for damping on disturbances. If recovery still pegs `±maxCurrent`, next lever is gyro-rate D (Phase B), not only higher `Kd` on filtered angle.
+3. **D gain** — Raise `Kd` in steps (e.g. 0.03 → 0.06) for damping on disturbances, and stop at the lowest value that passes the standard comparison run. If recovery still pegs `±maxCurrent`, next lever is gyro-rate D (Phase B), not only higher `Kd` on filtered angle.
 4. **Kp** — After steps 1–3, increase `Kp` in small steps until mild oscillation at rest, then back off ~30%.
 5. **`maxCurrent`** — Keep limited on low-traction surfaces (cardboard). Re-tune on the real floor before raising authority.
 
@@ -26,7 +70,7 @@ Use the tuning GUI or serial commands so every run is captured in logs with `GAI
 
 ## Phase A — Quiet balance + mild disturbance recovery
 
-**Goal**: Hold within ±0.3° of setpoint for 30 s; recover from ±1.5° impulse without sustained saturation.
+**Goal**: Recover from a ±1.5° impulse in both directions without sustained saturation, then hold within ±0.3° of setpoint for 30 s with low gyro RMS. The hold alone does not count, because the unpowered robot can also do it.
 
 **Knobs**: `Kp`, `Kd`, `angleFilterAlpha`, `baseSetpoint`, dither amplitude/frequency, `maxCurrent`.
 
@@ -82,6 +126,7 @@ Use the tuning GUI or serial commands so every run is captured in logs with `GAI
 |-----|--------|
 | `tuning_code/logs/robot_log_20260416_231027.txt` | `Kp=1.5`, `Kd=0.03`, `Filt=0.15`, `Setpt=-0.70`; strong quiet hold but large filter lag on push; long ±`maxCurrent` oscillation. |
 | `tuning_code/logs/robot_log_20260416_232745.txt` | `Kp=1.5`, `Kd=0.06`, `Filt=0.25`, `Setpt=-0.84`; improved authority use and faster settling after disturbance (see task index History). |
+| `tuning_code/logs/robot_log_20261228_161245.txt` | `Kp=1.5`, `Kd=0.06`, `Filt=0.25`, `Setpt=0.78`, velocity loop on. Still for 15+ min with gyro RMS 3.7 deg/s; stood unpowered 16:31:02 to 16:35:57, then tipped. Source of the rules above. |
 
 ---
 
@@ -99,3 +144,4 @@ Use the tuning GUI or serial commands so every run is captured in logs with `GAI
 - 2026-04-16: Initial roadmap from balance tuning session; proposed tasks 4-9–4-11 added to [tasks.md](./tasks.md).
 - 2026-04-16: Firmware `SETTINGS_MAGIC = 0xC45C4DF0` forces source defaults aligned with `robot_log_20260416_232745.txt` (`Kp=1.5`, `Kd=0.06`, `Setpt=-0.84`, `Filt=0.25`, `maxCurrent=2`).
 - 2026-08-11: Added task [4-12](./4-12.md) for device dropdown ranking/font and Fine Adjust placement.
+- 2026-12-28: Added run rules, a standard comparison run and the next tests, based on `robot_log_20261228_161245.txt`. Phase A no longer passes on standing still alone.

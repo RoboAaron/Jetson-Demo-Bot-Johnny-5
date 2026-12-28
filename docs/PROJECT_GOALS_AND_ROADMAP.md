@@ -48,7 +48,7 @@ Estimates assume 12-16 kg and scale from about 0.8 deg of lean measured on a flo
 
 Each passes when done 20 times in a row without a fall. Use a spotter and a loose safety strap.
 
-- Stand 10 minutes on flat floor, on carpet, and facing up, down and across a 1:12 ramp.
+- Stand 10 minutes on flat floor, on carpet, and facing up, down and across a 1:12 ramp, with a gentle push each way every 2 minutes.
 - Start, stop and turn around on that ramp.
 - Cross 1/4 in and 1/2 in thresholds and a cable ramp, straight and at an angle.
 - Recover from a firm push on each surface.
@@ -62,6 +62,10 @@ control; safety latches; hardware-free tests and CI.
 **Change (proposed):** stop hand-tuning gains run by run. Measure the robot, fit a simple model, and calculate
 gains for tilt, tilt rate, position and speed together (LQR). Keep today's controller as a fallback.
 
+**How runs are judged:** by pushes, rolling, stopping and slopes, not by standing still. On 2026-12-28 the robot
+stood for almost 5 minutes with its motors unpowered. See the
+[tuning rules](delivery/4/BALANCE_TUNING_ROADMAP.md#rules-for-every-tuning-run-added-2026-12-28).
+
 **Position hold** was prototyped outside the repository on 2026-12-28 and not adopted. With gains like today's
 it made an uncalibrated simulation rock more. Stronger speed gains and faster updates helped more.
 
@@ -71,7 +75,8 @@ velocity loop, and Isaac Sim for balance tuning.
 ## 4. Order of work
 
 1. Flash and check the 2 m/s overspeed cutoff. Run the uphill and downhill tests. Commit the working state.
-2. Run the IMU bus at 400 kHz and test it for noise (section 5). Then raise the gyro from 100 to 200 Hz.
+2. Run the IMU bus at 400 kHz and test it for noise (section 5). Compare Kd and dither settings to quiet the
+   buzz at rest. Then raise the gyro from 100 to 200 Hz.
 3. Build the 500 Hz recorder: record to memory, send only while disarmed. A trial build fits about 25 s.
 4. Take the measurements (section 6), fit the model and calculate the gains.
 5. Add steering and heading hold, using a compass-free IMU mode. Raise wheel-speed polling from 10 to about 50 Hz per wheel.
@@ -89,9 +94,11 @@ confirmed it. The wire and the sensor board are not what set today's speed.
 
 At 100 kHz the bus is about 80% busy (estimate). At 400 kHz it would be about 20%.
 
-**Decision (proposed):** try I2C at 400 kHz first, by setting the clock again after the IMU starts and after every IMU reset.
+**Decision (2026-12-28):** try I2C at 400 kHz first. The firmware now sets the clock again after every IMU start or
+reset. It boots at 100 kHz, and the GUI's `100/400 (8)` button switches speed while disarmed. Not yet tested on the robot.
+400 kHz is the sensor's I2C limit.
 
-- Adafruit's board has 10k pull-ups, which are weak for 400 kHz. Expect to add about 2.2k-3.3k from SDA and SCL to 3.3 V.
+- Adafruit's board has 10k pull-ups, which are weak for 400 kHz. If errors appear, add about 2.2k-3.3k from SDA and SCL to 3.3 V.
 - Keep the cable short, with SDA and SCL each paired with ground, away from the motor wires.
 - Test in this order: disarmed, wheels raised, then on the floor. Go back to 100 kHz if IMU faults appear.
 
