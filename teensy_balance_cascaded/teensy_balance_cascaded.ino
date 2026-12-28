@@ -65,6 +65,10 @@ unsigned long lastGyroMicros = 0;
 // Gyro X = sensor-frame roll axis (matches quaternion roll). Upside-down mount
 // adds +180° to roll (offset only) and negates pitch/gyro Y; it does not flip gyro X.
 const float GYRO_ROLL_RATE_SIGN = 1.0f;
+// Adafruit BNO085 STEMMA QT mount is rotated 180° in yaw relative to the earlier GY-BNO085;
+// negating both roll/pitch and gyro X/Y restores the original robot body frame so Kp, gyro Kd,
+// motor direction signs, and wheel velocity signs stay consistent.
+const float IMU_MOUNT_YAW180_SIGN = -1.0f;
 
 // VESC communication tracking (for diagnostics)
 unsigned long vescFailCount = 0;
@@ -1371,6 +1375,8 @@ void loop() {
           roll += 180.0f;
           if (roll > 180.0f) roll -= 360.0f;
           if (roll < -180.0f) roll += 360.0f;
+          roll *= IMU_MOUNT_YAW180_SIGN;
+          pitch *= IMU_MOUNT_YAW180_SIGN;
 
           // Latch tip-over on EVERY queued RV sample while armed so a later
           // upright sample in the same drain pass cannot mask an excursion.
@@ -1414,8 +1420,8 @@ void loop() {
 
           // Gyro Y axis = pitch rate. Sign: positive = tilting forward.
           // IMU is mounted upside down, so negate to match pitch orientation correction.
-          gyroPitchRate = -gy;
-          gyroRollRate = gx;
+          gyroPitchRate = -gy * IMU_MOUNT_YAW180_SIGN;
+          gyroRollRate = gx * IMU_MOUNT_YAW180_SIGN;
 
           unsigned long nowGyroMicros = micros();
           if (lastGyroMicros > 0) {
