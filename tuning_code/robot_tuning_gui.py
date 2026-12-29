@@ -19,6 +19,7 @@ from matplotlib.animation import FuncAnimation
 from datetime import datetime
 import os
 
+from fast_recording import RecordingReceiver
 from teensy_comms import enumerate_serial_devices
 
 # Constants
@@ -35,6 +36,7 @@ class SerialReader:
         self.thread = None
         self.lock = threading.Lock()
         self.log_dir = log_dir or "logs"  # Default to "logs" in current directory
+        self.recording = RecordingReceiver(self.log_dir)
         self.debug = debug
         self.debug_log_file = None
         self._init_debug_log()
@@ -420,6 +422,9 @@ class SerialReader:
             '#ARM': 'Arm Motor Output (#ARM)', '#ARM\n': 'Arm Motor Output (#ARM)',
             '#DISARM': 'Disarm Motor Output (#DISARM)', '#DISARM\n': 'Disarm Motor Output (#DISARM)',
             '#CLEAR': 'Clear Fault Latches (#CLEAR)', '#CLEAR\n': 'Clear Fault Latches (#CLEAR)',
+            '#REC_HOLD\n': 'Keep Last 20 s of 500 Hz Recording',
+            '#REC_GET\n': 'Download 500 Hz Recording',
+            '#REC_CLEAR\n': 'Discard 500 Hz Recording',
             '#KILL': 'Remote Kill Latch (#KILL)', '#KILL\n': 'Remote Kill Latch (#KILL)',
             't': 'Toggle Fine Adjust', 'T': 'Toggle Fine Adjust',
             'x': 'Show All Tuning Values', 'X': 'Show All Tuning Values',
@@ -525,6 +530,8 @@ class SerialReader:
                     line = line.strip()
                     if not line:
                         continue
+                    if self.recording.feed(line):
+                        continue  # bulk 500 Hz data goes to its own CSV
                     if self.log_file and self.log_enabled:
                         try:
                             timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
@@ -1556,6 +1563,18 @@ class RobotTuningGUI:
                                                  wraplength=360, justify=tk.LEFT, anchor=tk.W)
         self.wheel_match_stats_label.pack(fill=tk.X, padx=3)
 
+        # 500 Hz recorder: records every armed run and saves itself after the motors stop
+        rec_frame = ttk.Frame(motor_frame)
+        rec_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(rec_frame, text="500 Hz Rec:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        tk.Button(rec_frame, text="Keep last 20 s", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('#REC_HOLD\n')).pack(side=tk.LEFT, padx=2)
+        tk.Button(rec_frame, text="Save", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('#REC_GET\n')).pack(side=tk.LEFT, padx=2)
+        self.rec_status_label = ttk.Label(motor_frame, text="", font=self.medium_font,
+                                          wraplength=360, justify=tk.LEFT, anchor=tk.W)
+        self.rec_status_label.pack(fill=tk.X, padx=3)
+
         # Motor output explicit containment controls (Stage 2) — status + full-width button row
         motor_out_frame = ttk.Frame(motor_frame)
         motor_out_frame.pack(fill=tk.X, pady=(4, 2))
@@ -2019,6 +2038,11 @@ GUI Features:
                 self.wheel_match_stats_label.config(
                     text=(f"Learned {wheels.get('trim', 0):+.3f} A, applying {wheels.get('diff', 0):+.3f} A, "
                           f"updates L {wheels.get('hzL', 0):.0f}/s R {wheels.get('hzR', 0):.0f}/s"))
+
+        if hasattr(self, 'rec_status_label'):
+            if self.serial_reader.recording.take_ready():
+                self.serial_reader.send_command('#REC_GET\n')
+            self.rec_status_label.config(text=self.serial_reader.recording.status)
 
         # Update motor output status from authoritative Arm:0/1 / ENABLED / DISABLED (UNKNOWN until reported)
         if hasattr(self, 'motor_output_status_label'):

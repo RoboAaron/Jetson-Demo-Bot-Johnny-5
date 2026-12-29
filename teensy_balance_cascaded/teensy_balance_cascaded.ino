@@ -31,6 +31,7 @@
 #include <PID_v1.h>
 #include <EEPROM.h>
 #include "balance_state_logic.h"
+#include "fast_recorder.h"
 
 // Never auto-pulse RST on timeout; capture passive state after motor stop.
 #define IMU_DIAG_PULSE_RST_ON_TIMEOUT 0
@@ -630,6 +631,120 @@ void runAngleControlISR() {
   newImuData = false;
 }
 
+// === 500 Hz recorder (see fast_recorder.h) ===
+DMAMEM static RecSample recBuffer[REC_CAPACITY];
+static FastRecorder recorder = {};
+static volatile bool recDownloading = false;
+static uint32_t recSendIndex = 0;
+static char recInfo[400] = {0};  // settings, captured when the recording ends
+static volatile uint8_t recRvSeq = 0, recGyroSeq = 0;
+static uint8_t recLeftSeq = 0, recRightSeq = 0;
+
+static void recordFastSample() {
+  if (!rec_tick(&recorder, motorOutputEnabled, recDownloading)) return;
+  RecSample s;
+  s.t_us = micros();
+  s.roll = rec_scale(roll, 200.0f);
+  s.angle_in = rec_scale(angleInput, 200.0f);
+  s.setpoint = rec_scale(angleSetpoint, 200.0f);
+  s.gyro = rec_scale(gyroRollRate * GYRO_ROLL_RATE_SIGN * (float)(180.0 / PI), 10.0f);
+  s.yaw = rec_scale(yaw, 100.0f);
+  s.cmd_left = rec_scale(lastTxLeftA, 1000.0f);
+  s.cmd_right = rec_scale(lastTxRightA, 1000.0f);
+  s.meas_left = rec_scale(vescLeftStatus.motor_a, 1000.0f);
+  s.meas_right = rec_scale(vescRightStatus.motor_a, 1000.0f);
+  s.vel_left = rec_scale(leftVelocity, 1000.0f);
+  s.vel_right = rec_scale(rightVelocity, 1000.0f);
+  s.rv_seq = recRvSeq;
+  s.gyro_seq = recGyroSeq;
+  s.left_seq = recLeftSeq;
+  s.right_seq = recRightSeq;
+  s.flags = (motorOutputEnabled ? REC_FLAG_ARMED : 0u) | (useVelocityLoop ? REC_FLAG_VEL_LOOP : 0u) |
+            (yawControlEnabled ? REC_FLAG_YAW : 0u) | (wheelMatchEnabled ? REC_FLAG_MATCH : 0u) |
+            (ditherEnabled ? REC_FLAG_DITHER : 0u);
+  s.reserved = 0;
+  rec_push(&recorder, recBuffer, &s);
+}
+
+// 500 Hz timer entry point. Control runs first, so recording can never delay it.
+void angleTimerISR() {
+  runAngleControlISR();
+  recordFastSample();
+}
+
+static void captureRecInfo() {
+  snprintf(recInfo, sizeof(recInfo),
+           "ver=%d,hz=%d,Kp=%.2f,Ki=%.2f,Kd=%.3f,setpt=%.2f,maxI=%.1f,filt=%.2f,velLoop=%d,velKp=%.2f,velKi=%.2f,"
+           "yaw=%d,yawKp=%.2f,dither=%d,match=%d,trim=%.3f,imuKhz=%lu,fault=0x%lX",
+           REC_FORMAT_VERSION, REC_RATE_HZ, Kp, Ki, Kd, baseSetpoint, maxCurrent, angleFilterAlpha,
+           useVelocityLoop ? 1 : 0, Kp_vel, Ki_vel, yawControlEnabled ? 1 : 0, Kp_yaw,
+           ditherEnabled ? 1 : 0, wheelMatchEnabled ? 1 : 0, wheelMatch.trim_a,
+           (unsigned long)(imuBusClockHz / 1000), (unsigned long)faultLatchState.active_faults);
+}
+
+static void handleRecorderCommand(LineCommandType type) {
+  if (type == LINE_CMD_REC_HOLD) {
+    if (recorder.state != REC_RUNNING && recorder.state != REC_STOPPED) {
+      Serial.println("REC: nothing new to hold");
+      return;
+    }
+    if (recorder.state == REC_RUNNING) captureRecInfo();
+    recorder.state = REC_HELD;
+    Serial.printf("REC: HELD n=%lu\n", (unsigned long)recorder.count);
+  } else if (type == LINE_CMD_REC_CLEAR) {
+    noInterrupts();
+    recDownloading = false;
+    recorder.head = recorder.count = recorder.tail = 0;
+    recorder.state = REC_EMPTY;
+    interrupts();
+    Serial.println("REC: CLEARED");
+  } else if (motorOutputEnabled) {
+    Serial.println("REC: download REJECTED while armed");
+  } else if (recorder.state == REC_RUNNING) {
+    Serial.println("REC: still recording, try again in a second");
+  } else if (recorder.count == 0) {
+    Serial.println("REC: EMPTY");
+  } else {
+    recSendIndex = 0;
+    recDownloading = true;
+    Serial.printf("REC_BEGIN:n=%lu,%s\n", (unsigned long)recorder.count, recInfo);
+  }
+}
+
+// One line per pass and only when USB has spare room, so loop() never blocks.
+// Pauses while armed; a run started during a download is not recorded.
+static void serviceRecorder() {
+  static uint8_t lastState = REC_EMPTY;
+  const uint8_t state = recorder.state;
+  if (state != lastState) {
+    if (state == REC_STOPPED && lastState == REC_RUNNING) {
+      captureRecInfo();
+      Serial.printf("REC: READY n=%lu\n", (unsigned long)recorder.count);
+    }
+    lastState = state;
+  }
+  if (!recDownloading || motorOutputEnabled || Serial.availableForWrite() < 4096) return;
+
+  if (recSendIndex >= recorder.count) {
+    Serial.printf("REC_END:n=%lu\n", (unsigned long)recorder.count);
+    recorder.state = REC_STOPPED;
+    recDownloading = false;
+    return;
+  }
+  RecSample chunk[REC_SAMPLES_PER_LINE];
+  uint32_t n = 0;
+  while (n < REC_SAMPLES_PER_LINE && recSendIndex + n < recorder.count) {
+    chunk[n] = *rec_get(&recorder, recBuffer, recSendIndex + n);
+    n++;
+  }
+  char hex[REC_SAMPLES_PER_LINE * sizeof(RecSample) * 2 + 1];
+  const uint8_t* bytes = (const uint8_t*)chunk;
+  rec_to_hex(bytes, n * sizeof(RecSample), hex);
+  Serial.printf("REC_D:%lu,%04X,%s\n", (unsigned long)recSendIndex,
+                (unsigned)vesc_crc16(bytes, n * sizeof(RecSample)), hex);
+  recSendIndex += n;
+}
+
 bool enableIMUReports() {
   bool ok = true;
   if (!bno08x.enableReport(SH2_ROTATION_VECTOR, IMU_REPORT_INTERVAL_US)) {
@@ -850,6 +965,7 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
         recordVescStatus(true, vescLeftRx.payload, payLen);
         vescLeftPoll.awaiting_reply = false;
         vescLeftReplies++;
+        recLeftSeq++;
         vescSuccessCount++;
         if (feedVelocity) {
           const float leftMechRPM = erpm / POLE_PAIRS;
@@ -874,6 +990,7 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
         recordVescStatus(false, vescRightRx.payload, payLen);
         vescRightPoll.awaiting_reply = false;
         vescRightReplies++;
+        recRightSeq++;
         vescSuccessCount++;
         if (feedVelocity) {
           const float rightMechRPM = erpm / POLE_PAIRS;
@@ -1155,7 +1272,7 @@ void setup() {
     Serial.read();
   }
 
-  anglePIDTimer.begin(runAngleControlISR, 2000);  // 500 Hz hardware timer ISR
+  anglePIDTimer.begin(angleTimerISR, 2000);  // 500 Hz hardware timer ISR
   Serial.println("   ✅ Angle PID ISR timer: 500 Hz (2000 us)");
   Serial.println();
 
@@ -1380,6 +1497,12 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
       velocitySetpoint = constrain(parsed.vel_mps, -VELOCITY_MAX, VELOCITY_MAX);
       break;
 
+    case LINE_CMD_REC_HOLD:
+    case LINE_CMD_REC_GET:
+    case LINE_CMD_REC_CLEAR:
+      handleRecorderCommand(parsed.type);
+      break;
+
     case LINE_CMD_INVALID:
       Serial.println("⚠️  Ignored invalid/overflow # command frame");
       break;
@@ -1521,6 +1644,7 @@ void loop() {
           pitch *= IMU_MOUNT_YAW180_SIGN;
 
           imuBusStats.rv++;
+          recRvSeq = recRvSeq + 1;
           if (imuBusHaveLastRoll) {
             const float stepDeg = fabsf(roll - imuBusLastRoll);
             if (stepDeg > imuBusStats.maxStepDeg) imuBusStats.maxStepDeg = stepDeg;
@@ -1574,6 +1698,7 @@ void loop() {
           gyroPitchRate = -gy * IMU_MOUNT_YAW180_SIGN;
           gyroRollRate = gx * IMU_MOUNT_YAW180_SIGN;
           imuBusStats.gyro++;
+          recGyroSeq = recGyroSeq + 1;
 
           unsigned long nowGyroMicros = micros();
           if (lastGyroMicros > 0) {
@@ -2114,6 +2239,8 @@ void loop() {
     }
     maxLoopUs = 0;
   }
+
+  serviceRecorder();
 
   unsigned long thisLoopUs = micros() - loopStartUs;
   if (thisLoopUs > maxLoopUs) maxLoopUs = thisLoopUs;

@@ -20,7 +20,7 @@ and the tires' contact patches were probably holding it up, so the still time sa
 4. **Change one thing per run,** with hands off and a slack cable. Note every touch. Disarm before changing gains.
 5. **A still hold does not pinpoint the balance angle.** Friction can hold the robot across a range of angles.
    Check that it settles at the same angle after gentle pushes from both sides, at two headings 180 deg apart.
-6. **Do not read shake frequency from the 20 Hz log.** It is too slow. Use the 500 Hz recorder once it exists.
+6. **Do not read shake frequency from the 20 Hz log.** It is too slow. Use the 500 Hz recording.
 7. **Do not cut motor output at rest to stop the buzz.** The unpowered robot was slowly falling. Any softening of
    Kd or dither near standstill must fade in and out smoothly.
 
@@ -32,6 +32,17 @@ Use the same floor spot, heading and battery level for each setting:
 2. Give one gentle push each way, 15 s apart. Record peak lean, distance rolled, settling time and rebounds.
 3. Reject any setting that needs a hand, hits `maxCurrent` repeatedly or rocks more than twice.
 4. Of the settings that pass, keep the one with the lowest gyro RMS.
+
+### Recording and reporting a run
+
+- **500 Hz recording:** automatic whenever the motors are armed. It keeps the newest 20 s, stops 1 s after a disarm or
+  trip, and the GUI then saves it as `tuning_code/logs/fast_*.csv`. For a longer run, press `Keep last 20 s` right after
+  the moment you care about, then disarm and press `Save`. A new run overwrites a recording that was not kept or saved.
+- **What it can show:** tilt updates 200 times a second, the gyro 100, and each wheel about 50. The file counts new
+  readings, so repeated values are not mistaken for data. With a 100 Hz gyro, shaking faster than 50 Hz cannot be seen.
+- **Run report:** `python3 tuning_code/run_report.py` summarizes the newest log. Add `--last 3`, or parts of file names
+  such as `172944 173023`, to compare runs. It also reads `fast_*.csv` files. Shake is measured over the longest still
+  stretch. In `161245` it ranged from 0.5 to 3.9 deg/s between stretches on the same gains, so compare several runs.
 
 ### Next tests, in order
 

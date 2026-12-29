@@ -19,6 +19,7 @@
 #define LOW 0
 #define HIGH 1
 #define LED_BUILTIN 13
+#define DMAMEM
 
 #ifndef constrain
 #define constrain(amt, low, high) \

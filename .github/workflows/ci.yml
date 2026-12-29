@@ -40,6 +40,7 @@ jobs:
           pio ci \
             --board teensy41 \
             --lib teensy_balance_cascaded/balance_state_logic.h \
+            --lib teensy_balance_cascaded/fast_recorder.h \
             --project-option="lib_deps=adafruit/Adafruit BNO08x, br3ttb/PID, https://github.com/SolidGeek/VescUart.git#0f4fa9e1fc6996d51a8dbdcc9fabd488179bde4b" \
             teensy_balance_cascaded/teensy_balance_cascaded.ino
           
@@ -203,7 +204,7 @@ jobs:
 
       - name: Run Python tests
         run: |
-          pytest tests/test_teensy_comms.py -v
+          pytest tests/ -v
 
   firmware-tests:
     name: Firmware Unit Tests

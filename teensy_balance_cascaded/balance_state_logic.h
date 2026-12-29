@@ -615,6 +615,9 @@ typedef enum {
     LINE_CMD_DISARM,    // #DISARM
     LINE_CMD_CLEAR,     // #CLEAR
     LINE_CMD_IMU_RESET, // #IMU_RESET (disarmed-only hardware RST pulse + re-init)
+    LINE_CMD_REC_HOLD,  // #REC_HOLD: freeze the newest 20 s of the 500 Hz recorder
+    LINE_CMD_REC_GET,   // #REC_GET: download it (sent only while disarmed)
+    LINE_CMD_REC_CLEAR, // #REC_CLEAR: discard it
     LINE_CMD_INVALID    // malformed, non-finite, out-of-range, or overflow
 } LineCommandType;
 
@@ -686,6 +689,18 @@ static inline ParsedLineCommand parse_line_command(const char* line) {
     }
     if (strcmp(line, "#IMU_RESET") == 0) {
         result.type = LINE_CMD_IMU_RESET;
+        return result;
+    }
+    if (strcmp(line, "#REC_HOLD") == 0) {
+        result.type = LINE_CMD_REC_HOLD;
+        return result;
+    }
+    if (strcmp(line, "#REC_GET") == 0) {
+        result.type = LINE_CMD_REC_GET;
+        return result;
+    }
+    if (strcmp(line, "#REC_CLEAR") == 0) {
+        result.type = LINE_CMD_REC_CLEAR;
         return result;
     }
 

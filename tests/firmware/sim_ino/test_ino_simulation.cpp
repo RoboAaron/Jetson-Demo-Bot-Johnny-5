@@ -1113,6 +1113,148 @@ static bool test_wheel_match_firmware_polarity_keys_and_save() {
     return true;
 }
 
+static int count_lines(const char* prefix) {
+    int n = 0;
+    for (const auto& l : sim::tx_lines) if (l.rfind(prefix, 0) == 0) n++;
+    return n;
+}
+
+static void download_recording() {
+    sim::tx_room = 6144;
+    sim::clear_tx();
+    sim::inject_rx("#REC_GET\n");
+    for (int i = 0; i < 2600 && !tx_contains("REC_END"); ++i) loop();
+}
+
+static bool test_recorder_follows_arming_and_downloads() {
+    boot_and_settle();
+    CHECK(anglePIDTimer.fn == angleTimerISR);
+    handleRecorderCommand(LINE_CMD_REC_CLEAR);
+    for (int i = 0; i < 20; ++i) step_world(2, 0.0f);
+    CHECK(recorder.state == REC_EMPTY && recorder.count == 0);
+
+    sim::inject_rx("#ARM\n");
+    step_world(2, 0.0f);
+    CHECK(motorOutputEnabled);
+    for (int i = 0; i < 400; ++i) step_world(2, 1.0f);
+    CHECK(recorder.state == REC_RUNNING);
+    const uint32_t armedCount = recorder.count;
+    CHECK(armedCount >= 400 && armedCount <= 401);
+
+    // No download while armed
+    sim::clear_tx();
+    sim::inject_rx("#REC_GET\n");
+    step_world(2, 1.0f);
+    CHECK(tx_contains("REJECTED while armed") && !recDownloading && motorOutputEnabled);
+
+    // Records 1 s past the disarm, then says it is ready
+    sim::inject_rx("#DISARM\n");
+    for (int i = 0; i < 520; ++i) step_world(2, 1.0f);
+    CHECK(recorder.state == REC_STOPPED);
+    CHECK(tx_contains("REC: READY n="));
+    CHECK(recorder.count == armedCount + 2 + REC_TAIL_SAMPLES);
+
+    const RecSample* mid = rec_get(&recorder, recBuffer, 300);
+    CHECK(mid->flags & REC_FLAG_ARMED);
+    CHECK(mid->roll == lroundf(roll * 200.0f) && abs(mid->roll) == 200);
+    CHECK(abs(mid->gyro - (int)lroundf(gyroRollRate * 1800.0f / PI)) <= 1);
+    CHECK(mid->cmd_left != 0);
+    CHECK(rec_get(&recorder, recBuffer, 301)->t_us - mid->t_us == 2000);
+    CHECK(!(rec_get(&recorder, recBuffer, recorder.count - 1)->flags & REC_FLAG_ARMED));
+
+    // Waits for USB room, then sends every sample
+    const int lines = (int)((recorder.count + REC_SAMPLES_PER_LINE - 1) / REC_SAMPLES_PER_LINE);
+    sim::tx_room = 2048;
+    sim::clear_tx();
+    sim::inject_rx("#REC_GET\n");
+    for (int i = 0; i < 50; ++i) loop();
+    CHECK(count_lines("REC_BEGIN:") == 1 && count_lines("REC_D:") == 0);
+    sim::tx_room = 6144;
+    for (int i = 0; i < lines + 5; ++i) loop();
+    CHECK(count_lines("REC_D:") == lines && count_lines("REC_END:") == 1);
+    CHECK(!recDownloading);
+
+    // Optional: leave the transcript for the Python decoder test
+    if (const char* path = std::getenv("REC_TRANSCRIPT")) {
+        FILE* f = std::fopen(path, "w");
+        CHECK(f != nullptr);
+        for (const auto& l : sim::tx_lines) std::fprintf(f, "%s\n", l.c_str());
+        std::fclose(f);
+    }
+    sim::tx_room = 2048;
+    return true;
+}
+
+static bool test_recorder_wraps_and_hold_survives_rearm() {
+    boot_and_settle();
+    handleRecorderCommand(LINE_CMD_REC_CLEAR);
+    sim::inject_rx("#ARM\n");
+    step_world(2, 0.0f);
+    for (uint32_t i = 0; i < REC_CAPACITY + 700; ++i) step_world(2, 0.0f);
+    CHECK(motorOutputEnabled && recorder.count == REC_CAPACITY);
+    for (uint32_t i = 1; i < REC_CAPACITY; ++i) {
+        CHECK(rec_get(&recorder, recBuffer, i)->t_us - rec_get(&recorder, recBuffer, i - 1)->t_us == 2000);
+    }
+
+    sim::inject_rx("#REC_HOLD\n");
+    step_world(2, 0.0f);
+    CHECK(recorder.state == REC_HELD && motorOutputEnabled);
+    const uint32_t firstUs = rec_get(&recorder, recBuffer, 0)->t_us;
+    sim::inject_rx("#DISARM\n");
+    for (int i = 0; i < 600; ++i) step_world(2, 0.0f);
+    sim::inject_rx("#ARM\n");
+    for (int i = 0; i < 50; ++i) step_world(2, 0.0f);
+    CHECK(motorOutputEnabled && recorder.state == REC_HELD);
+    CHECK(rec_get(&recorder, recBuffer, 0)->t_us == firstUs);
+    sim::inject_rx("#DISARM\n");
+    step_world(2, 0.0f);
+
+    // Once downloaded, the next run may overwrite it
+    download_recording();
+    CHECK(tx_contains("REC_END:n=10000") && recorder.state == REC_STOPPED);
+    sim::tx_room = 2048;
+    sim::inject_rx("#ARM\n");
+    for (int i = 0; i < 10; ++i) step_world(2, 0.0f);
+    CHECK(recorder.state == REC_RUNNING && recorder.count < 20);
+    sim::inject_rx("#DISARM\n");
+    step_world(2, 0.0f);
+    return true;
+}
+
+static bool test_recorder_captures_tipover_and_pauses_download_when_armed() {
+    boot_and_settle();
+    handleRecorderCommand(LINE_CMD_REC_CLEAR);
+    sim::inject_rx("#ARM\n");
+    for (int i = 0; i < 100; ++i) step_world(2, 0.0f);
+    for (int i = 0; i < 520; ++i) step_world(2, 40.0f);
+    CHECK(!motorOutputEnabled && recorder.state == REC_STOPPED);
+    CHECK(abs(abs(rec_get(&recorder, recBuffer, recorder.count - 1)->roll) - 8000) <= 1);
+    CHECK(!strstr(recInfo, "fault=0x0") && strstr(recInfo, "fault=0x"));
+
+    sim::tx_room = 6144;
+    sim::inject_rx("#REC_GET\n");
+    for (int i = 0; i < 10; ++i) step_world(2, 0.0f);
+    for (int i = 0; i < 200; ++i) step_world(10, 0.0f);
+    CHECK(!recDownloading);
+
+    sim::inject_rx("#CLEAR\n");
+    for (int i = 0; i < 60; ++i) step_world(10, 0.0f);
+    sim::inject_rx("#REC_GET\n");
+    step_world(2, 0.0f);
+    CHECK(recDownloading);
+    sim::inject_rx("#ARM\n");
+    step_world(2, 0.0f);
+    CHECK(motorOutputEnabled);
+    const uint32_t idx = recSendIndex;
+    for (int i = 0; i < 20; ++i) step_world(2, 0.0f);
+    CHECK(recSendIndex == idx && recDownloading);  // nothing sent, nothing overwritten
+    sim::inject_rx("#DISARM\n");
+    for (int i = 0; i < 400 && recDownloading; ++i) step_world(2, 0.0f);
+    CHECK(!recDownloading);
+    sim::tx_room = 2048;
+    return true;
+}
+
 int main() {
     std::printf("=== PC .ino Simulation Tests ===\n\n");
     RUN_TEST(test_boot_clean_no_false_fault);
@@ -1144,6 +1286,9 @@ int main() {
     RUN_TEST(test_opposite_wheels_use_true_average);
     RUN_TEST(test_wheel_match_learns_drag_difference);
     RUN_TEST(test_wheel_match_firmware_polarity_keys_and_save);
+    RUN_TEST(test_recorder_follows_arming_and_downloads);
+    RUN_TEST(test_recorder_wraps_and_hold_survives_rearm);
+    RUN_TEST(test_recorder_captures_tipover_and_pauses_download_when_armed);
 
     std::printf("\nResults: Total=%d Passed=%d Failed=%d\n",
                 g_run, g_run - g_failed, g_failed);
