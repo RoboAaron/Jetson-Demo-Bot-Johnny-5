@@ -1255,6 +1255,60 @@ static bool test_recorder_captures_tipover_and_pauses_download_when_armed() {
     return true;
 }
 
+static bool test_recorder_survives_closed_gui_and_reports_unrecorded_runs() {
+    boot_and_settle();
+    handleRecorderCommand(LINE_CMD_REC_CLEAR);
+    sim::inject_rx("#ARM\n");
+    for (int i = 0; i < 200; ++i) step_world(2, 0.0f);
+    Kp = 1.5;
+    sim::inject_rx("#DISARM\n");
+    step_world(2, 0.0f);
+    Kp = 9.0;  // changed during the 1 s tail: the recording keeps the gains it ran with
+    for (int i = 0; i < 520; ++i) step_world(2, 0.0f);
+    CHECK(recorder.state == REC_STOPPED && strstr(recInfo, "Kp=1.50"));
+    Kp = 1.5;
+
+    // GUI closes mid-download: nothing drains, so give up and keep the data
+    sim::tx_room = 6144;
+    sim::inject_rx("#REC_GET\n");
+    for (int i = 0; i < 20; ++i) step_world(2, 0.0f);
+    CHECK(recDownloading && recSendIndex > 0);
+    sim::tx_room = 0;
+    for (int i = 0; i < 290; ++i) step_world(10, 0.0f);
+    CHECK(recDownloading);
+    for (int i = 0; i < 20; ++i) step_world(10, 0.0f);
+    CHECK(!recDownloading && recorder.count > 0);
+    sim::inject_rx("#ARM\n");
+    for (int i = 0; i < 10; ++i) step_world(2, 0.0f);
+    CHECK(motorOutputEnabled && recorder.state == REC_RUNNING && recorder.count < 20);
+
+    // HOLD while armed announces itself once the motors stop
+    sim::tx_room = 6144;
+    sim::inject_rx("#REC_HOLD\n");
+    step_world(2, 0.0f);
+    sim::clear_tx();
+    for (int i = 0; i < 50; ++i) step_world(2, 0.0f);
+    CHECK(!tx_contains("REC: READY"));
+    sim::inject_rx("#DISARM\n");
+    for (int i = 0; i < 5; ++i) step_world(2, 0.0f);
+    CHECK(count_lines("REC: READY") == 1 && recorder.state == REC_HELD);
+
+    // Arming over a kept recording says so, and a full USB buffer only delays READY
+    sim::inject_rx("#ARM\n");
+    for (int i = 0; i < 5; ++i) step_world(2, 0.0f);
+    CHECK(count_lines("REC: this run is NOT recorded") == 1);
+    sim::clear_tx();
+    sim::tx_room = 0;
+    sim::inject_rx("#DISARM\n");
+    for (int i = 0; i < 5; ++i) step_world(2, 0.0f);
+    CHECK(count_lines("REC: READY") == 0);
+    sim::tx_room = 6144;
+    step_world(2, 0.0f);
+    CHECK(count_lines("REC: READY") == 1);
+    sim::tx_room = 2048;
+    return true;
+}
+
 int main() {
     std::printf("=== PC .ino Simulation Tests ===\n\n");
     RUN_TEST(test_boot_clean_no_false_fault);
@@ -1289,6 +1343,7 @@ int main() {
     RUN_TEST(test_recorder_follows_arming_and_downloads);
     RUN_TEST(test_recorder_wraps_and_hold_survives_rearm);
     RUN_TEST(test_recorder_captures_tipover_and_pauses_download_when_armed);
+    RUN_TEST(test_recorder_survives_closed_gui_and_reports_unrecorded_runs);
 
     std::printf("\nResults: Total=%d Passed=%d Failed=%d\n",
                 g_run, g_run - g_failed, g_failed);

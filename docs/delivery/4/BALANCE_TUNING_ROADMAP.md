@@ -37,7 +37,8 @@ Use the same floor spot, heading and battery level for each setting:
 
 - **500 Hz recording:** automatic whenever the motors are armed. It keeps the newest 20 s, stops 1 s after a disarm or
   trip, and the GUI then saves it as `tuning_code/logs/fast_*.csv`. For a longer run, press `Keep last 20 s` right after
-  the moment you care about, then disarm and press `Save`. A new run overwrites a recording that was not kept or saved.
+  the moment you care about. It saves by itself when you disarm. Wait for `saved` before arming again: a run started
+  during a save is not recorded, and the GUI says so. `Save` downloads the last recording again.
 - **What it can show:** tilt updates 200 times a second, the gyro 100, and each wheel about 50. The file counts new
   readings, so repeated values are not mistaken for data. With a 100 Hz gyro, shaking faster than 50 Hz cannot be seen.
 - **Run report:** `python3 tuning_code/run_report.py` summarizes the newest log. Add `--last 3`, or parts of file names

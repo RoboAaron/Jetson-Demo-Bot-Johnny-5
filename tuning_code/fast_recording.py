@@ -69,6 +69,8 @@ class RecordingReceiver:
             self._end()
         elif line.startswith('REC: '):
             text = line[5:]
+            if text.startswith('HELD'):
+                text = 'kept the last 20 s; it saves after you disarm'
             self._set_status(text)
             if text.startswith('READY'):
                 self.ready = True

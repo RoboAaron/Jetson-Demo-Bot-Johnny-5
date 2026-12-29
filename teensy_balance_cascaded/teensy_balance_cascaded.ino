@@ -636,7 +636,9 @@ DMAMEM static RecSample recBuffer[REC_CAPACITY];
 static FastRecorder recorder = {};
 static volatile bool recDownloading = false;
 static uint32_t recSendIndex = 0;
-static char recInfo[400] = {0};  // settings, captured when the recording ends
+static unsigned long recLastSendMs = 0;
+const unsigned long REC_SEND_TIMEOUT_MS = 3000;  // host stopped reading: give up, keep the data
+static char recInfo[400] = {0};  // settings, captured the moment the motors stop or HOLD is pressed
 static volatile uint8_t recRvSeq = 0, recGyroSeq = 0;
 static uint8_t recLeftSeq = 0, recRightSeq = 0;
 
@@ -706,6 +708,7 @@ static void handleRecorderCommand(LineCommandType type) {
     Serial.println("REC: EMPTY");
   } else {
     recSendIndex = 0;
+    recLastSendMs = millis();
     recDownloading = true;
     Serial.printf("REC_BEGIN:n=%lu,%s\n", (unsigned long)recorder.count, recInfo);
   }
@@ -714,16 +717,33 @@ static void handleRecorderCommand(LineCommandType type) {
 // One line per pass and only when USB has spare room, so loop() never blocks.
 // Pauses while armed; a run started during a download is not recorded.
 static void serviceRecorder() {
-  static uint8_t lastState = REC_EMPTY;
+  static bool wasArmed = false;
+  static bool announce = false;  // a finished recording has not been reported yet
   const uint8_t state = recorder.state;
-  if (state != lastState) {
-    if (state == REC_STOPPED && lastState == REC_RUNNING) {
-      captureRecInfo();
-      Serial.printf("REC: READY n=%lu\n", (unsigned long)recorder.count);
+  if (motorOutputEnabled != wasArmed) {
+    wasArmed = motorOutputEnabled;
+    announce = !wasArmed && (state == REC_RUNNING || state == REC_HELD);
+    // Before the user can clear the fault or change a gain
+    if (!wasArmed && state == REC_RUNNING) captureRecInfo();
+    if (wasArmed && (recDownloading || state == REC_HELD) && Serial.availableForWrite() >= 2048) {
+      Serial.println("REC: this run is NOT recorded, the last one is still being kept");
     }
-    lastState = state;
   }
-  if (!recDownloading || motorOutputEnabled || Serial.availableForWrite() < 4096) return;
+  if (motorOutputEnabled) {
+    recLastSendMs = millis();
+    return;
+  }
+  if (announce && (state == REC_STOPPED || state == REC_HELD) && Serial.availableForWrite() >= 2048) {
+    announce = false;
+    if (!recDownloading) Serial.printf("REC: READY n=%lu\n", (unsigned long)recorder.count);
+  }
+  if (!recDownloading) return;
+  if (Serial.availableForWrite() < 4096) {
+    // A closed GUI must not block later recordings
+    if (millis() - recLastSendMs > REC_SEND_TIMEOUT_MS) recDownloading = false;
+    return;
+  }
+  recLastSendMs = millis();
 
   if (recSendIndex >= recorder.count) {
     Serial.printf("REC_END:n=%lu\n", (unsigned long)recorder.count);

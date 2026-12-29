@@ -372,9 +372,11 @@ def report_fast(path):
     if None in [r['gyro_dps'] for r in armed]:
         print('  Shake     skipped: invalid gyro samples')
         return
-    # Longest stretch with both wheels stopped, up to 5 s
+    # Longest stretch with both wheels stopped, up to 5 s. A recording that starts at
+    # arming also includes the current ramp, so skip that second.
+    settled = armed if len(rows) >= 10000 else [r for r in armed if r['t_s'] >= ARM_SETTLE_S]
     best, cur = [], []
-    for r in armed + [None]:
+    for r in settled + [None]:
         if r and max(abs(r['vel_left_mps'] or 0), abs(r['vel_right_mps'] or 0)) < STILL_MPS:
             cur.append(r)
             continue
