@@ -39,8 +39,9 @@ Estimates assume 12-16 kg and scale from about 0.8 deg of lean measured on a flo
 
 - Raise the lean limit in steps from 1.5 deg to about 6-8 deg.
 - Allow short current bursts above 3 A after checking motor and controller limits.
-- Detect a stuck wheel, and stop the lean correction building up while it is stuck.
-- Implement steering. The firmware parses `STEER=` but does not use it.
+- Detect a stuck wheel, and stop the lean correction building up while it is stuck ([plan](CONTROL_PLANS.md#1-stuck-wheels)).
+  Do this before raising the lean limit.
+- Implement steering ([plan](CONTROL_PLANS.md#3-jetson-control)). The firmware parses `STEER=` but does not use it.
 - Before public use: bumpers or a kickstand, a wireless stop button and a low speed limit.
   Every safety cutoff currently makes the robot fall.
 
@@ -79,12 +80,12 @@ velocity loop, and Isaac Sim for balance tuning.
    buzz at rest. Then raise the gyro from 100 to 200 Hz.
 3. 500 Hz recorder: built, not yet run on the robot. It keeps the newest 20 s in memory and sends only while disarmed.
 4. Take the measurements (section 6), fit the model and calculate the gains.
-5. Add steering and heading hold, using a compass-free IMU mode. Wheel-speed polling is now 50 Hz per wheel in firmware (not yet tested on the robot).
+5. Add steering and heading hold, using a compass-free IMU mode ([plan](CONTROL_PLANS.md#2-heading-without-the-compass)). Wheel-speed polling is now 50 Hz per wheel in firmware (not yet tested on the robot).
 6. Pass the acceptance tests on the prototype, starting with flat floor and mild slopes.
 7. Rebuild in metal and Lexan, repeat the recording and step 4, and re-run the tests.
 
-**Known Jetson gaps:** `ekf.yaml` expects `/imu/data`, but no first-party node publishes it. The turn rate in
-`balance_bridge_node.py` spikes when heading crosses +/-180 deg.
+**Known Jetson gaps:** listed with the staged plan in [CONTROL_PLANS.md](CONTROL_PLANS.md#3-jetson-control). They can be
+fixed without the robot.
 
 ## 5. IMU connection
 
