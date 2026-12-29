@@ -812,12 +812,17 @@ static bool test_imu_bus_speed_switch_and_reset_keeps_it() {
     imuBusClockHz = I2C_CLOCK_STANDARD_HZ;
     boot_and_settle();
     CHECK(Wire.clock_hz == 100000);
+    CHECK(bno08x.gyro_interval_us == 10000);  // 200 Hz gyro does not fit at 100 kHz
 
     sim::clear_tx();
+    const int rvEnablesBefore = bno08x.rv_enables;
     sim::inject_rx("8");
     step_world(10, 0.0f);
     CHECK(Wire.clock_hz == 400000);
     CHECK(tx_contains("IMU Bus: 400 kHz"));
+    for (int i = 0; i < 10; ++i) step_world(10, 0.0f);
+    CHECK(bno08x.gyro_interval_us == 5000);
+    CHECK(bno08x.rv_enables == rvEnablesBefore);  // tilt report left running
 
     // The mock's begin_I2C() resets the bus like the real library does.
     Wire.clock_hz = 100000;
@@ -825,6 +830,7 @@ static bool test_imu_bus_speed_switch_and_reset_keeps_it() {
     step_world(10, 0.0f);
     CHECK(Wire.clock_hz == 400000);
     for (int i = 0; i < 70; ++i) step_world(10, 0.0f);
+    CHECK(bno08x.gyro_interval_us == 5000);
 
     // Armed: speed change rejected, robot stays armed
     sim::inject_rx("#CLEAR\n");
@@ -857,6 +863,8 @@ static bool test_imu_bus_speed_switch_and_reset_keeps_it() {
     step_world(10, 0.0f);
     CHECK(Wire.clock_hz == 100000);
     CHECK(imuBusEmptyTotal == 0);
+    for (int i = 0; i < 10; ++i) step_world(10, 0.0f);
+    CHECK(bno08x.gyro_interval_us == 10000);
     streamData = false;
     return true;
 }
@@ -884,6 +892,98 @@ static bool test_dither_toggle() {
     CHECK(ditherEnabled);
     sim::inject_rx("#DISARM\n");
     step_world(10, 0.0f);
+    return true;
+}
+
+// Peak-to-peak output for a sine input, after settling.
+static float notch_gain(float hz) {
+    NotchFilter f;
+    notch_init(&f, WOBBLE_FILTER_HZ, WOBBLE_FILTER_Q, 500.0f);
+    float peak = 0.0f;
+    for (int i = 0; i < 5000; ++i) {
+        const float y = notch_step(&f, sinf(2.0f * PI * hz * i / 500.0f));
+        if (i > 3000) peak = std::max(peak, std::fabs(y));
+    }
+    return peak;
+}
+
+static bool test_wobble_filter() {
+    CHECK(notch_gain(22.0f) < 0.02f);
+    CHECK(notch_gain(20.0f) < 0.25f && notch_gain(24.0f) < 0.25f);
+    CHECK(notch_gain(1.0f) > 0.98f);   // recovering from a push
+    CHECK(notch_gain(3.0f) > 0.95f);
+    NotchFilter f;
+    notch_init(&f, 22.0f, 1.0f, 500.0f);
+    notch_step(&f, NAN);
+    float y = 0.0f;
+    for (int i = 0; i < 1000; ++i) y = notch_step(&f, 5.0f);
+    CHECK(std::fabs(y - 5.0f) < 0.01f);  // steady motion passes unchanged, NaN forgotten
+
+    boot_and_settle();
+    wobbleFilterEnabled = false;
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    sim::clear_tx();
+    sim::inject_rx("n");
+    step_world(10, 0.0f);
+    CHECK(wobbleFilterEnabled && motorOutputEnabled);  // allowed while armed
+    CHECK(tx_contains("Wobble Filter: ON"));
+
+    // Shaking at 22 Hz: Kd reacts with the filter off and stays quiet with it on.
+    float peak[2] = {0.0f, 0.0f};
+    for (int on = 0; on < 2; ++on) {
+        wobbleFilterEnabled = on;
+        for (int i = 0; i < 500; ++i) {
+            gyroRollRate = 10.0f * PI / 180.0f * sinf(2.0f * PI * 22.0f * i / 500.0f);
+            runAngleControlISR();
+            if (i > 250) peak[on] = std::max(peak[on], (float)std::fabs(pidMotorCurrent - pidAngleOutput));
+        }
+    }
+    CHECK(std::fabs(peak[0] - 10.0f * (float)Kd) < 0.02f);
+    CHECK(peak[1] < 0.05f * peak[0]);
+    gyroRollRate = 0.0f;
+    wobbleFilterEnabled = true;
+    sim::inject_rx("#DISARM\n");
+    step_world(10, 0.0f);
+    return true;
+}
+
+static bool test_gain_sets_load_only_while_disarmed() {
+    boot_and_settle();
+    const double old[5] = {Kp, Ki, Kd, Kp_vel, Ki_vel};
+    const float setpointBefore = baseSetpoint, currentBefore = maxCurrent;
+    useVelocityLoop = false;
+    wobbleFilterEnabled = false;
+    sim::clear_tx();
+    sim::inject_rx("1");
+    step_world(10, 0.0f);
+    CHECK(Kp == 1.5 && Ki == 0.0 && Kd == 0.120 && Kp_vel == 3.0 && Ki_vel == 0.60);
+    CHECK(useVelocityLoop && wobbleFilterEnabled && !motorOutputEnabled);
+    CHECK(balancePID.kp == 1.5 && velocityPID.kp == 3.0 && velocityPID.ki == 0.60);
+    CHECK(baseSetpoint == setpointBefore && maxCurrent == currentBefore);
+    CHECK(tx_contains("Gain Set A:"));
+
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    sim::clear_tx();
+    sim::inject_rx("2");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled && Kp == 1.5 && Kd == 0.120);
+    CHECK(tx_contains("Gain Set B REJECTED while armed"));
+
+    sim::inject_rx("#DISARM\n");
+    step_world(10, 0.0f);
+    sim::inject_rx("2");
+    step_world(10, 0.0f);
+    CHECK(Kp == 2.0 && Kd == 0.150 && Kp_vel == 4.0 && Ki_vel == 1.0);
+    CHECK(balancePID.kp == 2.0 && velocityPID.kp == 4.0);
+
+    Kp = old[0]; Ki = old[1]; Kd = old[2]; Kp_vel = old[3]; Ki_vel = old[4];
+    applyBalanceTunings();
+    velocityPID.SetTunings(Kp_vel, Ki_vel, 0.0);
+    useVelocityLoop = false;
     return true;
 }
 
@@ -1313,6 +1413,7 @@ static bool test_recorder_survives_closed_gui_and_reports_unrecorded_runs() {
 
 // A step that lands a few microseconds early must not subtract the gyro damping twice.
 static bool test_damping_applied_once_when_step_lands_early() {
+    wobbleFilterEnabled = false;  // isolates the raw damping amount
     boot_and_settle();
     sim::inject_rx("#ARM\n");
     step_world(10, 0.0f);
@@ -1338,6 +1439,7 @@ static bool test_damping_applied_once_when_step_lands_early() {
     Kp = kp0; Ki = ki0; Kd = kd0; maxCurrent = max0;
     applyBalanceTunings();
     balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
+    wobbleFilterEnabled = true;
     return true;
 }
 
@@ -1519,6 +1621,8 @@ int main() {
     RUN_TEST(test_yaw_toggle_rejected_while_armed_and_steps);
     RUN_TEST(test_imu_bus_speed_switch_and_reset_keeps_it);
     RUN_TEST(test_dither_toggle);
+    RUN_TEST(test_wobble_filter);
+    RUN_TEST(test_gain_sets_load_only_while_disarmed);
     RUN_TEST(test_wheel_overspeed_latches_per_wheel);
     RUN_TEST(test_vesc_poll_rate_and_slow_reply);
     RUN_TEST(test_opposite_wheels_use_true_average);

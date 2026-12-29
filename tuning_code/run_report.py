@@ -25,7 +25,7 @@ ARM_SETTLE_S = 1.0        # skip the 0.75 s current ramp after arming
 ROLL_MPS = 0.05           # faster than this counts as rolling
 RAISED_MPS = 1.5          # speeds the robot should not reach on the floor yet
 MERGE_GAP_S = 0.5         # brief slowdowns do not split a roll in two
-SETTING_KEYS = ('Kp', 'Ki', 'Kd', 'Setpt', 'MaxI', 'Filt', 'VelLoop', 'Dither',
+SETTING_KEYS = ('Kp', 'Ki', 'Kd', 'Setpt', 'MaxI', 'Filt', 'VelLoop', 'Notch', 'Dither',
                 'velKp', 'velKi', 'yawKp', 'match', 'khz', 'Yaw')
 
 

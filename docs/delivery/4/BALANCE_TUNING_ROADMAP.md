@@ -39,8 +39,8 @@ Use the same floor spot, heading and battery level for each setting:
   trip, and the GUI then saves it as `tuning_code/logs/fast_*.csv`. For a longer run, press `Keep last 20 s` right after
   the moment you care about. It saves by itself when you disarm. Wait for `saved` before arming again: a run started
   during a save is not recorded, and the GUI says so. `Save` downloads the last recording again.
-- **What it can show:** tilt updates 200 times a second, the gyro 100, and each wheel about 50. The file counts new
-  readings, so repeated values are not mistaken for data. With a 100 Hz gyro, shaking faster than 50 Hz cannot be seen.
+- **What it can show:** tilt and gyro update 200 times a second, and each wheel about 50. The file counts new
+  readings, so repeated values are not mistaken for data. With a 200 Hz gyro, shaking faster than 100 Hz cannot be seen. Recordings made before 2026-12-29 14:30 used a 100 Hz gyro (50 Hz limit).
 - **Run report:** `python3 tuning_code/run_report.py` summarizes the newest log. Add `--last 3`, or parts of file names
   such as `172944 173023`, to compare runs. It also reads `fast_*.csv` files. Shake is measured over the longest still
   stretch. In `161245` it ranged from 0.5 to 3.9 deg/s between stretches on the same gains, so compare several runs.
@@ -66,14 +66,48 @@ previous firmware.
 | # | Test | Change only | Decides |
 |---|---|---|---|
 | 1 | IMU bus speed | Done 2026-12-28 | 400 kHz ran with 0 errors on the floor and is now the startup speed |
-| 2 | Velocity loop (turn on, then `k`) | 50 Hz wheel feedback, wheel match off | Whether it stops a roll on its own. Raise Vel Kp only if it does not |
-| 3 | Wheel match | GUI `Toggle (9)`, yaw off | Whether it learns the drag difference and stops the turning |
-| 4 | Heading hold | Yaw Kp 0.05, then up | Whether it holds a heading. Disarm if the spin speeds up |
-| 5 | Damping | Kd 0.060, 0.045, 0.030 | Lowest Kd that still catches a push |
-| 6 | Dither | GUI `Toggle (7)` | Whether dither starts the buzz or helps the robot start moving |
-| 7 | Slope trim | Heading: uphill, then downhill | Whether the velocity loop learns the full lean |
+| 2 | Velocity loop | Done 2026-12-29 | It limits the roll, but the robot rocked at 0.9 Hz and had to be caught. Do **not** raise Vel Kp |
+| 3 | Gyro at 200 Hz | Done 2026-12-29 | Clean. The shake stayed at 22-23 Hz, and Kd 0.074 made it worse |
+| 4 | Wobble filter | Done 2026-12-29 | Standing at Kd 0.060: 0.5 deg/s on, 2.1 deg/s off, same run (`fast_20261229_145439.csv`). Now on at every power-up |
+| 5 | Gain sets | `Set A (1)`, then `Set B (2)` | Whether it stops by itself within about 1 m of a light push, 3 times in a row, without buzzing |
+| 6 | Wheel match | GUI `Toggle (9)`, yaw off | Whether it learns the drag difference and stops the turning |
+| 7 | Heading hold | Yaw Kp 0.05, then up | Whether it holds a heading. Disarm if the spin speeds up |
+| 8 | Dither | GUI `Toggle (7)` | Whether dither starts the buzz or helps the robot start moving |
+| 9 | Slope trim | Heading: uphill, then downhill | Whether the velocity loop learns the full lean |
 
-**Why the order changed:** in `robot_log_20261228_172850` to `173023` the left wheel ran about 1.4 times faster than
+**Why Kd goes up, not down:** in `fast_20261229_142610.csv` the robot rocked about 0.9 times a second between -1.1 and
+3.6 degrees until it was caught, and shook at 22 Hz while rolling. In a rough model fitted to that rocking (700 cases),
+Kd 0.090 settled 41% with no falls, while Kd 0.045, Kp 2.0 and Vel Kp 3 all fell in 42-56%. The model does not
+include the 22 Hz shake, so treat it as a direction, not a target.
+
+**Wobble filter:** the shake looks like the robot's own vibration (frame, mast or tires), which Kd feeds. After the
+motors cut out in `fast_20261229_143616.csv` it kept ringing at about 20 Hz for 0.3 s. The filter removes about 14-36 Hz
+from the Kd signal only, and is on at every power-up. In the rough model it barely changed the slow rocking, and with
+it on, Kd 0.090 settled 38% and Kd 0.120 settled 99%. **Re-measure the frequency after adding the camera or LIDAR or
+changing the mast,** because more weight up high usually lowers it.
+
+**Gain sets:** the gains depend on each other, so changing one at a time was misleading. They were searched together on
+simulated robots that rock like the real one, with the setpoint wrong by 0.3 degrees and the filter on (300 cases):
+
+| Set | Kp | Kd | Vel Kp | Vel Ki | Fell | Typical distance rolled |
+|---|---|---|---|---|---|---|
+| Before | 1.5 | 0.060 | 2.0 | 0.30 | 14% | 1.4 m |
+| A | 1.5 | 0.120 | 3.0 | 0.60 | 0% | 1.1 m |
+| B | 2.0 | 0.150 | 4.0 | 1.00 | 0% | 0.6 m |
+
+The model is rough and leaves out the 22 Hz shake, so try A first. The buttons work only while disarmed, turn on the
+velocity loop and wobble filter, leave the setpoint alone and are not saved. `Load Settings` brings the saved gains back.
+
+**Setpoint:** 0.8 degrees worked on 2026-12-28, but on 2026-12-29 the robot balanced by hand, motors off, at about 1.1.
+Cause unknown: mast position, floor spot, heading and sensor zero are all possible, and motor friction can hold it across
+several tenths of a degree. Vel Ki is the degrees of lean learned per metre rolled, so at 0.30 a 0.3 degree error costs
+about 1 m of rolling. The gain sets learn it in less distance.
+
+**When to stop tuning by hand:** two more sessions at most. Session 1 is Set A, then Set B if A is calm. Session 2 repeats
+the better set facing uphill, then downhill. If neither passes, take the measurements in the
+[goals and roadmap](../../PROJECT_GOALS_AND_ROADMAP.md) (section 6) and recalculate.
+
+**Why the turning tests were added:** in `robot_log_20261228_172850` to `173023` the left wheel ran about 1.4 times faster than
 the right in both directions on the same command, and the robot rolled away even with the velocity loop on.
 
 **Wheel match:** the robot learns how much more current the draggier wheel needs, then moves up to 0.5 A from one
@@ -84,7 +118,7 @@ press `Forget (5)` and let it learn again. A learned value stuck at 0.4 A means 
 Watch the once-a-second `WHEELS:` line.
 
 **Bus speed test:** stream for 2 minutes at 100 kHz with the robot still, then switch to 400 kHz and repeat.
-Compare the `I2C:` lines. `rv` should stay near 200 and `gyro` near 100, `busy` should fall sharply, `step` should
+Compare the `I2C:` lines. `rv` should stay near 200 and `gyro` near 100 (200 at 400 kHz), `busy` should fall sharply, `step` should
 not grow, and `bad`, `resets` and `timeouts` should stay 0. Gently move the cable while watching. Then repeat with
 the wheels raised and motors running, because motor noise is the real test. I2C has no checksum, so a rise in
 `step` or `empty` counts as a failure even if nothing trips. The bus starts at 400 kHz at every power-up.

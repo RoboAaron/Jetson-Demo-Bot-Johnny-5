@@ -101,6 +101,7 @@ class SerialReader:
             'use_vel_loop': False,   # Velocity loop ON/OFF (cascaded mode)
             'motor_output_enabled': None,  # UNKNOWN until authoritative firmware status arrives
             'fine_adjust': False,  # When True, firmware uses smaller step sizes for live param keys
+            'wobble_filter': None,  # None until firmware reports it
             'dither_amp': None,    # Amps; 0 = off, None until firmware reports it
             'imu_bus': None,       # Latest "I2C:" health line as a dict
             'wheels': None         # Latest "WHEELS:" line as a dict
@@ -410,6 +411,9 @@ class SerialReader:
             'f': 'Toggle Yaw Control', 'F': 'Toggle Yaw Control',
             # Other controls
             '7': 'Toggle Dither',
+            'n': 'Toggle Wobble Filter',
+            '1': 'Load Gain Set A',
+            '2': 'Load Gain Set B',
             '8': 'Switch IMU Bus Speed (100/400 kHz)',
             '9': 'Toggle Wheel Match',
             '5': 'Forget Wheel Match',
@@ -1015,7 +1019,7 @@ class SerialReader:
         """Parse GAINS: line into displayed angle/motor/velocity-loop state.
 
         Example:
-          GAINS:Kp=1.50,Ki=0.00,Kd=0.060,Setpt=-0.84,MaxI=2.0,Filt=0.25,VelLoop=0,Dither=0.08@40Hz
+          GAINS:Kp=1.50,Ki=0.00,Kd=0.060,Setpt=-0.84,MaxI=2.0,Filt=0.25,VelLoop=0,Notch=0,Dither=0.08@40Hz
         """
         key_map = {
             'Kp': 'Kp',
@@ -1026,9 +1030,10 @@ class SerialReader:
             'Filt': 'angle_filter_alpha',
             'VelLoop': 'use_vel_loop',
             'Dither': 'dither_amp',
+            'Notch': 'wobble_filter',
         }
         gains_updates = self._parse_key_value_line(
-            line.split('@', 1)[0], 'GAINS:', key_map, bool_keys=('use_vel_loop',)
+            line.split('@', 1)[0], 'GAINS:', key_map, bool_keys=('use_vel_loop', 'wobble_filter')
         )
         if gains_updates:
             with self.lock:
@@ -1530,6 +1535,23 @@ class RobotTuningGUI:
         tk.Button(dither_frame, text="Toggle (7)", font=self.button_font, padx=6, pady=2,
                  command=lambda: self.serial_reader.send_command('7')).pack(side=tk.LEFT, padx=2)
 
+        # Calculated gain sets (disarmed only; not saved, so 'Load Settings' undoes them)
+        gain_set_frame = ttk.Frame(motor_frame)
+        gain_set_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(gain_set_frame, text="Gain Set:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        for text, key in (("Set A (1)", '1'), ("Set B (2)", '2')):
+            tk.Button(gain_set_frame, text=text, font=self.button_font, padx=6, pady=2,
+                     command=lambda k=key: self.load_gain_set(k)).pack(side=tk.LEFT, padx=2)
+
+        # Wobble filter: keeps Kd from feeding the 22 Hz shake (on at power-up)
+        wobble_frame = ttk.Frame(motor_frame)
+        wobble_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(wobble_frame, text="Wobble Filter:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.wobble_status_label = ttk.Label(wobble_frame, text="--", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.wobble_status_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(wobble_frame, text="Toggle (n)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('n')).pack(side=tk.LEFT, padx=2)
+
         imu_bus_frame = ttk.Frame(motor_frame)
         imu_bus_frame.pack(fill=tk.X, pady=2)
         ttk.Label(imu_bus_frame, text="IMU Bus:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
@@ -1815,6 +1837,11 @@ class RobotTuningGUI:
         else:
             messagebox.showinfo("Not Connected", "Please connect to robot first")
     
+    def load_gain_set(self, key):
+        """Load a gain set, then refresh every displayed gain from the robot."""
+        self.serial_reader.send_command(key)
+        self.serial_reader.send_command('@')
+
     def sync_params(self):
         """Request parameter sync from firmware to update GUI with actual values"""
         if self.serial_reader.connected:
@@ -2038,6 +2065,11 @@ GUI Features:
             if dither_amp is not None:
                 self.dither_status_label.config(text="ON" if dither_amp > 0 else "OFF",
                                                 foreground="green" if dither_amp > 0 else "gray")
+        if hasattr(self, 'wobble_status_label'):
+            wobble = tuning.get('wobble_filter')
+            if wobble is not None:
+                self.wobble_status_label.config(text="ON" if wobble else "OFF",
+                                                foreground="green" if wobble else "gray")
         if hasattr(self, 'imu_bus_status_label'):
             bus = tuning.get('imu_bus')
             if bus:

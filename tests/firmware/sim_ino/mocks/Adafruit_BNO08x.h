@@ -64,7 +64,11 @@ struct Adafruit_BNO08x {
         return false;
     }
 
-    bool enableReport(uint8_t sensorId, uint32_t = 0) {
+    uint32_t gyro_interval_us = 0;
+    int rv_enables = 0;
+    bool enableReport(uint8_t sensorId, uint32_t interval_us = 0) {
+        if (sensorId == SH2_GYROSCOPE_CALIBRATED) gyro_interval_us = interval_us;
+        if (sensorId == SH2_ROTATION_VECTOR) rv_enables++;
         if (sensorId == SH2_ROTATION_VECTOR) return enable_rv_ok;
         if (sensorId == SH2_GYROSCOPE_CALIBRATED) return enable_gyro_ok;
         return true;

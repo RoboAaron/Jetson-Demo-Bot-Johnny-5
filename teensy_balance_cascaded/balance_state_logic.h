@@ -556,6 +556,16 @@ static inline void imu_recovery_request(ImuRecoveryState* state,
     state->exhausted = false;
 }
 
+/* Re-enable only the gyro report (its rate changed). A recovery already under
+ * way enables the gyro too, so leave it alone. */
+static inline void imu_recovery_request_gyro(ImuRecoveryState* state, unsigned long now_ms) {
+    if (state->step != IMU_RECOVERY_IDLE) {
+        return;
+    }
+    imu_recovery_request(state, true, now_ms);
+    state->step = IMU_RECOVERY_ENABLE_GYRO;
+}
+
 static inline bool imu_recovery_can_step(ImuRecoveryState* state,
                                          unsigned long now_ms,
                                          bool hint_low) {
@@ -1380,6 +1390,30 @@ static inline bool try_clear_fault_latches(
     remote_kill_clear(remote_kill);
     fault_latch_clear(fault_latch);
     return true;
+}
+
+/* Notch filter: removes a band around one frequency and passes everything else.
+ * Standard second-order notch, unity gain at DC. */
+typedef struct {
+    float b0, b1, a2;   /* b2 == b0 and a1 == b1 for a notch */
+    float z1, z2;
+} NotchFilter;
+
+static inline void notch_init(NotchFilter* f, float hz, float q, float sample_hz) {
+    const float w = 2.0f * 3.14159265f * hz / sample_hz;
+    const float alpha = sinf(w) / (2.0f * q);
+    f->b0 = 1.0f / (1.0f + alpha);
+    f->b1 = -2.0f * cosf(w) * f->b0;
+    f->a2 = (1.0f - alpha) * f->b0;
+    f->z1 = f->z2 = 0.0f;
+}
+
+static inline float notch_step(NotchFilter* f, float x) {
+    if (isnan(x) || isinf(x)) x = 0.0f;   /* one bad sample must not poison the state */
+    const float y = f->b0 * x + f->z1;
+    f->z1 = f->b1 * x - f->b1 * y + f->z2;
+    f->z2 = f->b0 * x - f->a2 * y;
+    return y;
 }
 
 #endif // BALANCE_STATE_LOGIC_H

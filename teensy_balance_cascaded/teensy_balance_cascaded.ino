@@ -353,7 +353,13 @@ const uint8_t BNO085_PRIMARY_ADDRESS = 0x4B;
 const uint8_t BNO085_ALTERNATE_ADDRESS = 0x4A;
 const uint32_t IMU_UPDATE_RATE_HZ = 200;  // 200Hz rotation vector
 const uint32_t IMU_REPORT_INTERVAL_US = 5000;  // 5000 µs = 200Hz
-const uint32_t GYRO_REPORT_INTERVAL_US = 10000; // 10000 µs = 100Hz (angle-loop D + velocity estimator)
+const uint32_t GYRO_REPORT_INTERVAL_US = 5000;       // 5000 µs = 200Hz: fresher data for the angle-loop D term
+const uint32_t GYRO_REPORT_INTERVAL_SLOW_US = 10000; // 100Hz while the bus runs at 100 kHz
+// A read takes ~2.8 ms at 100 kHz, so 200Hz RV + 200Hz gyro would need more time than
+// there is and the tilt data would fall behind. At 400 kHz a read takes ~0.8 ms.
+static inline uint32_t gyroReportIntervalUs() {
+  return (imuBusClockHz == I2C_CLOCK_FAST_HZ) ? GYRO_REPORT_INTERVAL_US : GYRO_REPORT_INTERVAL_SLOW_US;
+}
 // Cap SH2 drain so a FIFO backlog cannot stall loop() for seconds (4-11 Phase B:
 // skip=0/room=6144 but Ms deltas ~0.5–13 s and loopUs max ~13 s → main-loop block).
 const int IMU_MAX_EVENTS_PER_LOOP = 12;
@@ -431,6 +437,14 @@ static const float DITHER_AMPLITUDE = 0.08f;   // Peak dither current (Amps)
 static const float DITHER_FREQ_HZ   = 40.0f;   // Dither frequency (Hz); no gearbox, so resonance is not a concern
 
 static volatile bool ditherEnabled = true;  // key '7'; not saved, always ON at boot
+
+// Wobble filter: stops Kd from feeding the 21-23 Hz shake of the frame, mast and tires
+// (the robot rings at ~20 Hz after the motors cut out). Damping only; tilt is untouched.
+// Re-measure WOBBLE_FILTER_HZ from a 500 Hz recording after any change to the mast or its load.
+static const float WOBBLE_FILTER_HZ = 22.0f;
+static const float WOBBLE_FILTER_Q = 1.0f;     // wide: about 14-36 Hz
+static volatile bool wobbleFilterEnabled = true;  // key 'n'; not saved, always ON at boot
+static NotchFilter wobbleFilter = {};
 
 float applyDither(float cmdA) {
   if (!ditherEnabled) return cmdA;
@@ -554,6 +568,9 @@ static inline void rearmYawPID() {
 }
 
 void runAngleControlISR() {
+  // Runs even when off or disarmed, so switching it on never starts from stale state.
+  const float rollRateRaw = gyroRollRate * GYRO_ROLL_RATE_SIGN * (180.0f / PI);
+  const float rollRateNotched = notch_step(&wobbleFilter, rollRateRaw);
   if (!imuWorking || safetyCutoffActive || !motorOutputEnabled) {
     if (!pidFrozen) {
       balancePID.SetMode(MANUAL);
@@ -585,7 +602,7 @@ void runAngleControlISR() {
     pidAngleSetpoint = angleSetpoint;
     balancePID.Compute();
     {
-      float rollRateDegS = gyroRollRate * GYRO_ROLL_RATE_SIGN * (180.0f / PI);
+      const float rollRateDegS = wobbleFilterEnabled ? rollRateNotched : rollRateRaw;
       // Compute() skips a step that lands under 2 ms after the last one and leaves its output alone.
       // Damping starts from that output each time, so a skipped step cannot apply it twice.
       pidMotorCurrent = pidAngleOutput - Kd * (double)rollRateDegS;
@@ -672,7 +689,7 @@ static void recordFastSample() {
   s.right_seq = recRightSeq;
   s.flags = (motorOutputEnabled ? REC_FLAG_ARMED : 0u) | (useVelocityLoop ? REC_FLAG_VEL_LOOP : 0u) |
             (yawControlEnabled ? REC_FLAG_YAW : 0u) | (wheelMatchEnabled ? REC_FLAG_MATCH : 0u) |
-            (ditherEnabled ? REC_FLAG_DITHER : 0u);
+            (ditherEnabled ? REC_FLAG_DITHER : 0u) | (wobbleFilterEnabled ? REC_FLAG_NOTCH : 0u);
   s.reserved = 0;
   rec_push(&recorder, recBuffer, &s);
 }
@@ -686,10 +703,10 @@ void angleTimerISR() {
 static void captureRecInfo() {
   snprintf(recInfo, sizeof(recInfo),
            "ver=%d,hz=%d,Kp=%.2f,Ki=%.2f,Kd=%.3f,setpt=%.2f,maxI=%.1f,filt=%.2f,velLoop=%d,velKp=%.2f,velKi=%.2f,"
-           "yaw=%d,yawKp=%.2f,dither=%d,match=%d,trim=%.3f,imuKhz=%lu,fault=0x%lX",
+           "yaw=%d,yawKp=%.2f,dither=%d,notch=%d,match=%d,trim=%.3f,imuKhz=%lu,fault=0x%lX",
            REC_FORMAT_VERSION, REC_RATE_HZ, Kp, Ki, Kd, baseSetpoint, maxCurrent, angleFilterAlpha,
            useVelocityLoop ? 1 : 0, Kp_vel, Ki_vel, yawControlEnabled ? 1 : 0, Kp_yaw,
-           ditherEnabled ? 1 : 0, wheelMatchEnabled ? 1 : 0, wheelMatch.trim_a,
+           ditherEnabled ? 1 : 0, wobbleFilterEnabled ? 1 : 0, wheelMatchEnabled ? 1 : 0, wheelMatch.trim_a,
            (unsigned long)(imuBusClockHz / 1000), (unsigned long)faultLatchState.active_faults);
 }
 
@@ -782,10 +799,10 @@ bool enableIMUReports() {
   } else {
     Serial.printf("   ✅ Rotation vector enabled at %d Hz\n", IMU_UPDATE_RATE_HZ);
   }
-  if (!bno08x.enableReport(SH2_GYROSCOPE_CALIBRATED, GYRO_REPORT_INTERVAL_US)) {
+  if (!bno08x.enableReport(SH2_GYROSCOPE_CALIBRATED, gyroReportIntervalUs())) {
     Serial.println("   ❌ Could not enable gyroscope calibrated report");
   } else {
-    Serial.printf("   ✅ Gyroscope calibrated report enabled at %d Hz\n", 1000000 / GYRO_REPORT_INTERVAL_US);
+    Serial.printf("   ✅ Gyroscope calibrated report enabled at %lu Hz\n", (unsigned long)(1000000UL / gyroReportIntervalUs()));
   }
   return ok;
 }
@@ -823,7 +840,7 @@ static void serviceImuReportRecover() {
   }
 
   if (imuRecoveryState.step == IMU_RECOVERY_ENABLE_GYRO) {
-    bool ok = bno08x.enableReport(SH2_GYROSCOPE_CALIBRATED, GYRO_REPORT_INTERVAL_US);
+    bool ok = bno08x.enableReport(SH2_GYROSCOPE_CALIBRATED, gyroReportIntervalUs());
     printImuRecoverStatus("gyro", ok);
     imu_recovery_record_result(&imuRecoveryState, ok, now);
   }
@@ -1319,6 +1336,7 @@ void setup() {
     Serial.read();
   }
 
+  notch_init(&wobbleFilter, WOBBLE_FILTER_HZ, WOBBLE_FILTER_Q, (float)REC_RATE_HZ);
   anglePIDTimer.begin(angleTimerISR, 2000);  // 500 Hz hardware timer ISR
   Serial.println("   ✅ Angle PID ISR timer: 500 Hz (2000 us)");
   Serial.println();
@@ -1678,20 +1696,24 @@ void loop() {
           else
             pitch = asin(sinp);
 
-          roll = atan2(2.0f * (qw * qx + qy * qz), 1.0f - 2.0f * (qx * qx + qy * qy));
-          yaw = atan2(2.0f * (qw * qz + qx * qy), 1.0f - 2.0f * (qy * qy + qz * qz));
+          // The 500 Hz interrupt reads roll and yaw at any moment, so work in locals and
+          // publish each finished value with a single write.
+          float newRoll = atan2(2.0f * (qw * qx + qy * qz), 1.0f - 2.0f * (qx * qx + qy * qy));
+          float newYaw = atan2(2.0f * (qw * qz + qx * qy), 1.0f - 2.0f * (qy * qy + qz * qz));
 
           pitch *= 180.0f / PI;
-          roll *= 180.0f / PI;
-          yaw *= 180.0f / PI;
+          newRoll *= 180.0f / PI;
+          newYaw *= 180.0f / PI;
 
           // IMU orientation correction (mounted upside down) - matches working baseline
           pitch = -pitch;
-          roll += 180.0f;
-          if (roll > 180.0f) roll -= 360.0f;
-          if (roll < -180.0f) roll += 360.0f;
-          roll *= IMU_MOUNT_YAW180_SIGN;
+          newRoll += 180.0f;
+          if (newRoll > 180.0f) newRoll -= 360.0f;
+          if (newRoll < -180.0f) newRoll += 360.0f;
+          newRoll *= IMU_MOUNT_YAW180_SIGN;
           pitch *= IMU_MOUNT_YAW180_SIGN;
+          roll = newRoll;
+          yaw = newYaw;
 
           imuBusStats.rv++;
           recRvSeq = recRvSeq + 1;
@@ -2198,9 +2220,9 @@ void loop() {
         static unsigned long lastGainsPrint = 0;
         if (millis() - lastGainsPrint >= 1000 && Serial.availableForWrite() >= 100) {
           lastGainsPrint = millis();
-          Serial.printf("GAINS:Kp=%.2f,Ki=%.2f,Kd=%.3f,Dsrc=gyro,Setpt:%.2f,MaxI=%.1f,Filt=%.2f,VelLoop=%d,Dither=%.2f@%.0fHz\n",
+          Serial.printf("GAINS:Kp=%.2f,Ki=%.2f,Kd=%.3f,Dsrc=gyro,Setpt:%.2f,MaxI=%.1f,Filt=%.2f,VelLoop=%d,Notch=%d,Dither=%.2f@%.0fHz\n",
                         Kp, Ki, Kd, baseSetpoint, maxCurrent, angleFilterAlpha,
-                        useVelocityLoop ? 1 : 0, ditherEnabled ? DITHER_AMPLITUDE : 0.0f, DITHER_FREQ_HZ);
+                        useVelocityLoop ? 1 : 0, wobbleFilterEnabled ? 1 : 0, ditherEnabled ? DITHER_AMPLITUDE : 0.0f, DITHER_FREQ_HZ);
         }
       } else {
         telemetrySkipCount++;
@@ -2307,6 +2329,26 @@ void loop() {
     lastHeartbeat = millis();
     digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
   }
+}
+
+// Loads a complete set of balance gains in one step. Setpoint, current limit and yaw stay as they are.
+static void loadGainSet(const char* name, double kp, double kd, double kpVel, double kiVel) {
+  if (motorOutputEnabled) {
+    Serial.printf("⚠️  Gain Set %s REJECTED while armed — disarm first\n", name);
+    return;
+  }
+  Kp = kp;
+  Ki = 0.0;
+  Kd = kd;
+  Kp_vel = kpVel;
+  Ki_vel = kiVel;
+  Kd_vel = 0.0;
+  applyBalanceTunings();
+  velocityPID.SetTunings(Kp_vel, Ki_vel, Kd_vel);
+  wobbleFilterEnabled = true;  // these gains rely on it
+  setVelocityLoop(true);
+  Serial.printf("Gain Set %s: Kp=%.2f Ki=%.2f Kd=%.3f VelKp=%.2f VelKi=%.2f, velocity loop ON, wobble filter ON (not saved)\n",
+                name, Kp, Ki, Kd, Kp_vel, Ki_vel);
 }
 
 void handleCommand(char cmd) {
@@ -2655,6 +2697,22 @@ void handleCommand(char cmd) {
       Serial.printf("Dither: %s\n", ditherEnabled ? "ON" : "OFF");
       break;
 
+    // Gain sets calculated together offline (see BALANCE_TUNING_ROADMAP.md). Loaded, not saved:
+    // 'g' or a power cycle brings back the saved gains.
+    case '1':
+      loadGainSet("A", 1.5, 0.120, 3.0, 0.60);
+      break;
+    case '2':
+      loadGainSet("B", 2.0, 0.150, 4.0, 1.00);
+      break;
+
+    // Allowed while armed, like dither, so on and off can be compared in one run.
+    case 'n':
+      wobbleFilterEnabled = !wobbleFilterEnabled;
+      Serial.printf("Wobble Filter: %s (%.0f Hz, damping only)\n",
+                    wobbleFilterEnabled ? "ON" : "OFF", WOBBLE_FILTER_HZ);
+      break;
+
     // Wheel match changes how the wheels are driven, so disarmed only.
     case '9':
       if (motorOutputEnabled) {
@@ -2684,6 +2742,7 @@ void handleCommand(char cmd) {
       }
       imuBusClockHz = (imuBusClockHz == I2C_CLOCK_FAST_HZ) ? I2C_CLOCK_STANDARD_HZ : I2C_CLOCK_FAST_HZ;
       applyImuBusClock();
+      imu_recovery_request_gyro(&imuRecoveryState, millis());  // gyro rate follows the bus speed
       imuBusEmptyTotal = imuBusBadTotal = imuBusResetTotal = imuBusTimeoutTotal = 0;
       Serial.printf("IMU Bus: %lu kHz (registers ~%lu kHz)\n",
                     (unsigned long)(imuBusClockHz / 1000), readImuBusKhz());
@@ -2779,6 +2838,7 @@ void printTuningValues() {
   Serial.printf("  Yaw Setpoint: %.2f°  Yaw Control: %s\n", yawSetpoint, yawControlEnabled ? "ENABLED" : "DISABLED");
   Serial.println("MOTOR CONTROL:");
   Serial.printf("  Max Current: %.2fA\n", maxCurrent);
+  Serial.printf("  Wobble Filter: %s (%.0f Hz)\n", wobbleFilterEnabled ? "ON" : "OFF", WOBBLE_FILTER_HZ);
   Serial.printf("  Dither: %s (±%.2fA @ %.0f Hz)\n", ditherEnabled ? "ON" : "OFF", DITHER_AMPLITUDE, DITHER_FREQ_HZ);
   Serial.printf("  Motor Direction Signs: Left=%.1f, Right=%.1f\n", LEFT_MOTOR_DIRECTION_SIGN, RIGHT_MOTOR_DIRECTION_SIGN);
   Serial.printf("  Velocity Signs: Left=%.1f, Right=%.1f\n", LEFT_VELOCITY_SIGN, RIGHT_VELOCITY_SIGN);

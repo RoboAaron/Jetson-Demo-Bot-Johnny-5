@@ -76,10 +76,11 @@ velocity loop, and Isaac Sim for balance tuning.
 ## 4. Order of work
 
 1. Flash and check the 2 m/s overspeed cutoff. Run the uphill and downhill tests. Commit the working state.
-2. Run the IMU bus at 400 kHz and test it for noise (section 5). Compare Kd and dither settings to quiet the
-   buzz at rest. Then raise the gyro from 100 to 200 Hz.
+2. Run the IMU bus at 400 kHz and test it for noise (section 5). The gyro now runs at
+   200 Hz and ran clean on the robot. Next, try the two calculated gain sets ([tuning steps](delivery/4/BALANCE_TUNING_ROADMAP.md)).
 3. 500 Hz recorder: built, not yet run on the robot. It keeps the newest 20 s in memory and sends only while disarmed.
-4. Take the measurements (section 6), fit the model and calculate the gains.
+4. Take the measurements (section 6), fit the model and calculate the gains. The model must include motor friction
+   and sensor delays, and the controller needs an integral term (LQI) to hold on a slope ([review](reviews/gemini_review_20261229.md)).
 5. Add steering and heading hold, using a compass-free IMU mode ([plan](CONTROL_PLANS.md#2-heading-without-the-compass)). Wheel-speed polling is now 50 Hz per wheel in firmware (not yet tested on the robot).
 6. Pass the acceptance tests on the prototype, starting with flat floor and mild slopes.
 7. Rebuild in metal and Lexan, repeat the recording and step 4, and re-run the tests.
