@@ -229,6 +229,17 @@ The GUI automatically saves all raw serial data to timestamped log files:
 ...
 ```
 
+## Run report (run_report.py)
+
+Start here for logs from Dec 27, 2026 onward. It reports each armed run: settings, shaking, rolling, turning, sensor
+errors and safety trips, then compares runs. It also reads the 500 Hz `fast_*.csv` recordings.
+
+```bash
+python3 tuning_code/run_report.py              # newest robot log
+python3 tuning_code/run_report.py --last 3     # newest three, compared
+python3 tuning_code/run_report.py 173023       # part of a file name
+```
+
 ## Log evaluation (log_evaluator.py)
 
 Use the log evaluator to summarize tuning runs and get **clean** metrics for PID decisions. Logs often mix:
