@@ -809,7 +809,7 @@ static bool test_velocity_trim_clamped_and_slewed() {
 static bool test_imu_bus_speed_switch_and_reset_keeps_it() {
     imuBusClockHz = I2C_CLOCK_STANDARD_HZ;
     boot_and_settle();
-    CHECK(Wire.clock_hz == 100000);  // default is unchanged
+    CHECK(Wire.clock_hz == 100000);
 
     sim::clear_tx();
     sim::inject_rx("8");
@@ -996,6 +996,123 @@ static bool test_wheel_overspeed_latches_per_wheel() {
     return true;
 }
 
+// Each wheel is asked 50 times a second, a silent wheel is retried slowly, and a
+// reply slower than the poll interval still gets through.
+static bool test_vesc_poll_rate_and_slow_reply() {
+    VescPollState p = {0, false};
+    int sent = 0;
+    for (unsigned long t = 1; t <= 1000; ++t) if (vesc_poll_due(&p, t)) { sent++; p.awaiting_reply = false; }
+    CHECK(sent == 50);
+    p = {0, false}; sent = 0;
+    for (unsigned long t = 1; t <= 1000; ++t) if (vesc_poll_due(&p, t)) sent++;
+    CHECK(sent >= 15 && sent <= 17);
+    p = {0, false}; int replies = 0; unsigned long due = 0;
+    for (unsigned long t = 1; t <= 1000; ++t) {
+        if (due && t == due) { replies++; p.awaiting_reply = false; due = 0; }
+        if (vesc_poll_due(&p, t)) { CHECK(due == 0); due = t + 35; }
+    }
+    CHECK(replies >= 25);
+    return true;
+}
+
+static bool test_opposite_wheels_use_true_average() {
+    boot_and_settle();
+    for (int i = 0; i < 40; ++i) { if (i % 2 == 0) inject_wheel_speeds(0.55f, -0.35f); step_world(10, 0.0f); }
+    CHECK(std::fabs(avgVelocity - 0.10f) < 0.01f);
+    CHECK(std::fabs(filteredVelocity - 0.10f) < 0.02f);
+    CHECK(!tx_contains("SIGN MISMATCH"));
+    return true;
+}
+
+// Closed loop against a simple turning model: the right wheel drags more.
+static bool test_wheel_match_learns_drag_difference() {
+    const float gains[] = {1.0f, 2.0f, 5.0f};
+    for (float g : gains) for (float dragA : {0.3f, -0.3f}) for (float dir : {1.0f, -1.0f}) {
+        WheelMatchState s = {};
+        float d = 0.0f, hist[8] = {};
+        float start = 0.0f, late = 0.0f;
+        for (int i = 0; i < 3000; ++i) {  // 30 s at 10 ms
+            hist[i % 8] = d;              // 70 ms feedback delay
+            const float seen = hist[(i + 1) % 8];
+            wheel_match_update(&s, 0.25f * dir + seen / 2, 0.25f * dir - seen / 2, 0.01f, true);
+            d += 0.01f * (g * (dragA * dir - 2.0f * s.diff_a) - 2.0f * d);
+            CHECK(std::fabs(d) < 0.45f && std::fabs(s.diff_a) <= WHEEL_MATCH_OUT_MAX);
+            if (i < 200) start = std::max(start, std::fabs(d));
+            if (i > 2500) late = std::max(late, std::fabs(d));
+        }
+        CHECK(late < 0.15f * start);
+        CHECK(std::fabs(s.trim_a - dragA / 2) < 0.03f);  // same value both directions
+    }
+    // No learning when blocked, turning in place, too slow or too fast; bad input is harmless
+    WheelMatchState s = {};
+    for (int i = 0; i < 500; ++i) wheel_match_update(&s, 0.30f, 0.20f, 0.01f, false);
+    for (int i = 0; i < 500; ++i) wheel_match_update(&s, 0.30f, -0.20f, 0.01f, true);
+    for (int i = 0; i < 500; ++i) wheel_match_update(&s, 0.04f, 0.02f, 0.01f, true);
+    for (int i = 0; i < 500; ++i) wheel_match_update(&s, 1.20f, 0.90f, 0.01f, true);
+    CHECK(s.trim_a == 0.0f);
+    for (int i = 0; i < 9000; ++i) wheel_match_update(&s, 0.60f, 0.10f, 0.01f, true);
+    CHECK(s.trim_a <= WHEEL_MATCH_TRIM_MAX && s.diff_a <= WHEEL_MATCH_OUT_MAX);
+    return true;
+}
+
+static bool test_wheel_match_firmware_polarity_keys_and_save() {
+    boot_and_settle();
+    yawControlEnabled = false;
+    CHECK(!wheelMatchEnabled);  // off until chosen
+    sim::inject_rx("9");
+    step_world(10, 0.0f);
+    CHECK(wheelMatchEnabled);
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    for (int i = 0; i < 300; ++i) { if (i % 2 == 0) inject_wheel_speeds(0.30f, 0.20f); step_world(10, 0.0f); }
+    // Left is faster forward: positive current drives forward, so left gets less, right gets more
+    CHECK(wheelMatch.trim_a > 0.05f && wheelMatch.diff_a > 0.05f);
+    runAngleControlISR();
+    CHECK(std::fabs((rightMotorCurrent - leftMotorCurrent) - 2.0f * wheelMatch.diff_a) < 1e-4f);
+    const float learned = wheelMatch.trim_a;
+
+    // Yaw control owns steering, so learning pauses while it is on
+    yawControlEnabled = true;
+    for (int i = 0; i < 100; ++i) { if (i % 2 == 0) inject_wheel_speeds(0.30f, 0.20f); step_world(10, 0.0f); }
+    CHECK(wheelMatch.trim_a == learned);
+    yawControlEnabled = false;
+
+    // Keys are refused while armed
+    sim::clear_tx();
+    sim::inject_rx("9"); step_world(10, 0.0f);
+    sim::inject_rx("5"); step_world(10, 0.0f);
+    CHECK(wheelMatchEnabled && wheelMatch.trim_a > 0.0f);
+    CHECK(tx_contains("('9') REJECTED") && tx_contains("('5') REJECTED"));
+
+    // Disarm removes the correction but keeps what was learned; save, forget, load
+    sim::inject_rx("#DISARM\n"); step_world(10, 0.0f); step_world(10, 0.0f);
+    CHECK(wheelMatch.diff_a == 0.0f);
+    const float kept = wheelMatch.trim_a;
+    CHECK(kept > 0.0f);
+    const float kpBefore = Kp;
+    sim::inject_rx("k"); step_world(10, 0.0f);
+    sim::inject_rx("5"); step_world(10, 0.0f);
+    CHECK(wheelMatch.trim_a == 0.0f);
+    sim::inject_rx("9"); step_world(10, 0.0f);
+    CHECK(!wheelMatchEnabled);
+    sim::inject_rx("g"); step_world(10, 0.0f);
+    CHECK(wheelMatchEnabled && wheelMatch.trim_a == kept && Kp == kpBefore);
+
+    // Gains saved by the previous firmware still load, with wheel match off
+    EEPROM.put(WHEEL_MATCH_EEPROM_ADDR, (uint32_t)0xFFFFFFFFu);
+    CHECK(loadSettings());
+    loadWheelMatch();
+    CHECK(!wheelMatchEnabled && wheelMatch.trim_a == 0.0f);
+    EEPROM.put(0, (uint32_t)0);
+
+    sim::clear_tx();
+    sim::inject_rx("!"); step_world(10, 0.0f);
+    for (int i = 0; i < 210; ++i) { if (i % 2 == 0) inject_wheel_speeds(0.0f, 0.0f); step_world(10, 0.0f); }
+    CHECK(tx_contains("WHEELS:hzL="));
+    return true;
+}
+
 int main() {
     std::printf("=== PC .ino Simulation Tests ===\n\n");
     RUN_TEST(test_boot_clean_no_false_fault);
@@ -1023,6 +1140,10 @@ int main() {
     RUN_TEST(test_imu_bus_speed_switch_and_reset_keeps_it);
     RUN_TEST(test_dither_toggle);
     RUN_TEST(test_wheel_overspeed_latches_per_wheel);
+    RUN_TEST(test_vesc_poll_rate_and_slow_reply);
+    RUN_TEST(test_opposite_wheels_use_true_average);
+    RUN_TEST(test_wheel_match_learns_drag_difference);
+    RUN_TEST(test_wheel_match_firmware_polarity_keys_and_save);
 
     std::printf("\nResults: Total=%d Passed=%d Failed=%d\n",
                 g_run, g_run - g_failed, g_failed);

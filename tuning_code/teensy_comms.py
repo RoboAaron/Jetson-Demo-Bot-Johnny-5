@@ -554,6 +554,7 @@ class TeensyComms:
             'n': 'Toggle Yaw Control',  'N': 'Toggle Yaw Control',
             'd': 'Toggle Diagnostic',
             '7': 'Toggle Dither',       '8': 'Switch IMU Bus Speed (100/400 kHz)',
+            '9': 'Toggle Wheel Match',  '5': 'Forget Wheel Match',
             't': 'Toggle Fine Adjust',  'T': 'Toggle Fine Adjust',
             'x': 'Show Tuning Values',  'X': 'Show Tuning Values',
             ' ': 'Toggle Data Stream',

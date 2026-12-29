@@ -93,7 +93,7 @@ PID velocityPID(&velocityInput, &angleSetpointFromVel, &velocitySetpoint, Kp_vel
 // Velocity filtering and control
 // === CHANGED === Stronger filtering and wider deadband so standstill stays in deadband (VESC ERPM noise).
 float filteredVelocity = 0.0;           // EMA + moving-average filtered velocity (m/s)
-const float VELOCITY_FILTER_ALPHA = 0.55;  // Fast low-lag filter for isolated VESC ERPM
+const float VELOCITY_FILTER_TAU_S = 0.04f; // Smoothing time constant; independent of the VESC reply rate
 const float VELOCITY_DEADBAND = 0.02;      // Standstill VESC signal is genuine zero
 const float VELOCITY_OUTPUT_MAX = 1.5;    // Maximum velocity PID output (±degrees)
 const float VELOCITY_SLEW_RATE = 0.15;    // Maximum change per update (degrees)
@@ -217,8 +217,11 @@ VescStatus vescRightStatus = {0.0f, 0.0f, 0u};
 // A GET_VALUES reply is ~79 bytes; the Teensy 4.1 default UART RX buffer is 64.
 static uint8_t vescLeftRxMem[256];
 static uint8_t vescRightRxMem[256];
-unsigned long lastVescPollMs = 0;
-bool vescPollLeftNext = true;
+static VescPollState vescLeftPoll = {}, vescRightPoll = {};
+static unsigned int vescLeftReplies = 0, vescRightReplies = 0;  // since the last WHEELS: line
+// Learns and cancels the left/right drag difference. Key '9' toggles, '5' forgets, 'k' saves.
+static WheelMatchState wheelMatch = {};
+static bool wheelMatchEnabled = false;
 uint8_t activeImuAddress = 0x4A;
 HostSessionGuard hostSessionGuard;
 unsigned long prevLoopStartMs = 0;
@@ -273,6 +276,15 @@ struct SavedSettings {
   bool yawControlEnabled;
   float angleFilterAlpha;
 };
+struct SavedWheelMatch {
+  uint32_t magic;
+  float trimA;
+  uint32_t enabled;
+};
+const int WHEEL_MATCH_EEPROM_ADDR = 256;
+const uint32_t WHEEL_MATCH_MAGIC = 0x57484C31;  // "WHL1"
+static void loadWheelMatch();
+static_assert(sizeof(SavedSettings) <= 256, "SavedSettings overlaps the wheel match slot");
 // Bump invalidates EEPROM so flash loads source defaults (not a prior MaxI=2.0 save).
 // SETTINGS_MAGIC now defined in balance_state_logic.h: 0xC45C4DF1 (Kp=1.5,Kd=0.06,base=-0.84,Filt=0.25,maxI=0.5 safe ramp)
 
@@ -307,15 +319,14 @@ const float LEFT_MOTOR_DIRECTION_SIGN = 1.0;   // -1.0 if left motor is inverted
 const float RIGHT_MOTOR_DIRECTION_SIGN = -1.0; // -1.0: right motor inverted (wheels were opposite; fix for balance)
 const float LEFT_VELOCITY_SIGN = 1.0;          // Must match LEFT_MOTOR_DIRECTION_SIGN
 const float RIGHT_VELOCITY_SIGN = 1.0;        // Phase 0 (robot_log_20261228_132651.txt): both VESCs report +ERPM in +Roll, -ERPM in -Roll
-const float VELOCITY_SIGN_DISAGREE_THRESHOLD = 0.05;  // m/s threshold to detect sign mismatch
 
 // I2C Configuration
-// Boots at 100 kHz (the speed every floor test so far actually ran at). Key '8'
-// switches to 400 kHz while disarmed; a power cycle always returns to 100 kHz.
+// Boots at 400 kHz (clean on the floor in robot_log_20261228_172850 to 173023).
+// Key '8' switches to 100 kHz while disarmed; a power cycle returns to 400 kHz.
 // 400 kHz is the BNO085's I2C maximum, so nothing faster is offered.
 const uint32_t I2C_CLOCK_STANDARD_HZ = 100000;
 const uint32_t I2C_CLOCK_FAST_HZ = 400000;
-static uint32_t imuBusClockHz = I2C_CLOCK_STANDARD_HZ;
+static uint32_t imuBusClockHz = I2C_CLOCK_FAST_HZ;
 
 // IMU bus health, reported once per second on the "I2C:" line.
 struct ImuBusStats {
@@ -598,8 +609,10 @@ void runAngleControlISR() {
   // Apply motor direction signs to balance output FIRST, then add true
   // differential yaw steering (-yawCorr on Left, +yawCorr on Right so vR > vL
   // increases yaw, matching robot_log_20261228_135617.txt).
-  float leftCmd = (-outputCurrent * LEFT_MOTOR_DIRECTION_SIGN) - yawCorr;
-  float rightCmd = (outputCurrent * RIGHT_MOTOR_DIRECTION_SIGN) + yawCorr;
+  // Wheel match uses the same polarity: slow the left wheel, help the right.
+  const float turnCmd = yawCorr + (wheelMatchEnabled ? wheelMatch.diff_a : 0.0f);
+  float leftCmd = (-outputCurrent * LEFT_MOTOR_DIRECTION_SIGN) - turnCmd;
+  float rightCmd = (outputCurrent * RIGHT_MOTOR_DIRECTION_SIGN) + turnCmd;
 
   bool velocityLoopActive = useVelocityLoop && !FORCE_SINGLE_LOOP_MODE;
   bool parityModeActive = SINGLE_LOOP_PARITY_WHEN_VEL_OFF && !velocityLoopActive && !yawControlEnabled;
@@ -813,12 +826,14 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
     printVescDiagLine(nowMs);
   }
 
-  if (nowMs - lastVescPollMs >= VESC_POLL_INTERVAL_MS) {
-    lastVescPollMs = nowMs;
-    // Start each reply with a clean frame state while preserving cumulative RX diagnostics.
-    vesc_rx_reset_frame(vescPollLeftNext ? &vescLeftRx : &vescRightRx);
-    sendVescGetValuesRequest(vescPollLeftNext);
-    vescPollLeftNext = !vescPollLeftNext;
+  // Start each reply with a clean frame state while preserving cumulative RX diagnostics.
+  if (vesc_poll_due(&vescLeftPoll, nowMs)) {
+    vesc_rx_reset_frame(&vescLeftRx);
+    sendVescGetValuesRequest(true);
+  }
+  if (vesc_poll_due(&vescRightPoll, nowMs)) {
+    vesc_rx_reset_frame(&vescRightRx);
+    sendVescGetValuesRequest(false);
   }
 
   // Drain up to 64 bytes per side per loop pass (nonblocking).
@@ -833,6 +848,8 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
       if (vesc_parse_get_values_erpm(vescLeftRx.payload, payLen, &erpm)) {
         motor_link_record_rx(&motorLinkState, true, nowMs);
         recordVescStatus(true, vescLeftRx.payload, payLen);
+        vescLeftPoll.awaiting_reply = false;
+        vescLeftReplies++;
         vescSuccessCount++;
         if (feedVelocity) {
           const float leftMechRPM = erpm / POLE_PAIRS;
@@ -855,6 +872,8 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
       if (vesc_parse_get_values_erpm(vescRightRx.payload, payLen, &erpm)) {
         motor_link_record_rx(&motorLinkState, false, nowMs);
         recordVescStatus(false, vescRightRx.payload, payLen);
+        vescRightPoll.awaiting_reply = false;
+        vescRightReplies++;
         vescSuccessCount++;
         if (feedVelocity) {
           const float rightMechRPM = erpm / POLE_PAIRS;
@@ -869,27 +888,28 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
   }
 
   if (feedVelocity && updatedVelocity) {
+    // Opposite wheel speeds mean the robot is turning. The average is still its
+    // true forward speed, so never replace it with 0.
     avgVelocity = (leftVelocity + rightVelocity) / 2.0;
-    if ((leftVelocity * rightVelocity) < 0.0 &&
-        fabs(leftVelocity) > VELOCITY_SIGN_DISAGREE_THRESHOLD &&
-        fabs(rightVelocity) > VELOCITY_SIGN_DISAGREE_THRESHOLD) {
-      avgVelocity = 0.0;
-      static unsigned long lastSignMismatchWarning = 0;
-      if (nowMs - lastSignMismatchWarning > 1000) {
-        Serial.printf("⚠️  VEL SIGN MISMATCH: L=%.4f m/s, R=%.4f m/s -> Avg forced to 0.0\n",
-                      leftVelocity, rightVelocity);
-        lastSignMismatchWarning = nowMs;
-      }
+
+    static unsigned long lastVelocityUpdateMs = 0;
+    const float dtS = constrain((float)(nowMs - lastVelocityUpdateMs) / 1000.0f, 0.001f, 0.1f);
+    lastVelocityUpdateMs = nowMs;
+    if (wheelMatchEnabled && motorOutputEnabled) {
+      // Learn only when nothing is steering and the balance output is not saturated.
+      const bool allowLearn = !yawControlEnabled && fabs(motorCurrent) < 0.9f * maxCurrent;
+      wheel_match_update(&wheelMatch, leftVelocity, rightVelocity, dtS, allowLearn);
     }
     velocityDebugCounter++;
-    if (!streamData && velocityDebugCounter >= 10) {
+    if (!streamData && velocityDebugCounter >= 50) {
       velocityDebugCounter = 0;
       Serial.printf("🔍 VEL_COMP: L_rawRPM=%.1f L_mechRPM=%.2f L_mps=%.4f | R_rawRPM=%.1f R_mechRPM=%.2f R_mps=%.4f | Avg=%.4f m/s\n",
                     lastLeftERPM, lastLeftMechRPM, leftVelocity,
                     lastRightERPM, lastRightMechRPM, rightVelocity, avgVelocity);
     }
     // EMA then moving-average for reliable deadband at standstill (VESC noise).
-    float emaOut = VELOCITY_FILTER_ALPHA * avgVelocity + (1.0f - VELOCITY_FILTER_ALPHA) * filteredVelocity;
+    const float alpha = 1.0f - expf(-dtS / VELOCITY_FILTER_TAU_S);
+    float emaOut = alpha * avgVelocity + (1.0f - alpha) * filteredVelocity;
     velocityEmaBuffer[velocityEmaIndex] = emaOut;
     velocityEmaIndex = (velocityEmaIndex + 1) % VELOCITY_MA_SIZE;
     if (velocityEmaIndex == 0) velocityMaFilled = true;
@@ -1061,6 +1081,7 @@ void setup() {
     Serial.println("💾 No saved settings found (using defaults)");
     Serial.println("⚠️  EEPROM INVALID — running from SOURCE DEFAULTS. Press 'k' to save once tuned.");
   }
+  loadWheelMatch();
   if (FORCE_SINGLE_LOOP_MODE) {
     useVelocityLoop = false;
   }
@@ -1126,8 +1147,8 @@ void setup() {
   motorLinkState.require_link_to_arm = REQUIRE_VESC_LINK_TO_ARM;
   vesc_rx_init(&vescLeftRx);
   vesc_rx_init(&vescRightRx);
-  lastVescPollMs = millis();
-  vescPollLeftNext = true;
+  vescLeftPoll = {millis(), false};
+  vescRightPoll = {millis(), false};
   host_guard_init(&hostSessionGuard, millis());
   // Discard any queued startup bytes before entering loop()
   while (Serial.available()) {
@@ -1177,7 +1198,9 @@ void setup() {
   Serial.println("x - Show current tuning values");
   Serial.println("@ - Sync parameters to GUI (machine-readable format)");
   Serial.println("7 - Toggle dither ON/OFF (ON at boot)");
-  Serial.println("8 - Switch IMU bus 100/400 kHz (disarmed only; 100 at boot)");
+  Serial.println("8 - Switch IMU bus 100/400 kHz (disarmed only; 400 at boot)");
+  Serial.println("9 - Toggle wheel match (disarmed only; 'k' saves it)");
+  Serial.println("5 - Forget the learned wheel match (disarmed only)");
   Serial.println("k - Save tuning values to EEPROM");
   Serial.println("g - Load tuning values from EEPROM");
   Serial.println("t - Toggle fine adjust (smaller step sizes)");
@@ -1738,6 +1761,10 @@ void loop() {
   // === CHANGED === Use real nonblocking VESC encoder velocity (instead of pitch-rate imuVelocity).
   float velocityFeedback = motor_link_is_fresh(&motorLinkState, millis(), MOTOR_LINK_TIMEOUT_MS)
     ? constrain(filteredVelocity, -2.0f, 2.0f) : 0.0f;
+  if (!wheelMatchEnabled || !motorOutputEnabled ||
+      !motor_link_is_fresh(&motorLinkState, millis(), MOTOR_LINK_TIMEOUT_MS)) {
+    wheel_match_rest(&wheelMatch);  // no correction, but keep what was learned
+  }
   bool inDeadband = (fabs(velocitySetpoint) < 0.01f) && (fabs(velocityFeedback) < VELOCITY_DEADBAND);
   // The velocity loop may only build lean trim while armed. Rolling the robot by
   // hand while disarmed must not leave trim behind for the next #ARM.
@@ -2062,6 +2089,19 @@ void loop() {
     imuBusStats = {};
   }
 
+  // Wheel feedback, wheel match and outer-loop gains at 1 Hz while streaming.
+  static unsigned long lastWheelsLinePrint = 0;
+  const unsigned long wheelsWindowMs = millis() - lastWheelsLinePrint;
+  if (streamData && wheelsWindowMs >= 1000 && Serial.availableForWrite() >= 160) {
+    lastWheelsLinePrint = millis();
+    const float perSec = 1000.0f / (float)wheelsWindowMs;
+    Serial.printf("WHEELS:hzL=%.0f,hzR=%.0f,match=%d,trim=%.3f,diff=%.3f,velKp=%.2f,velKi=%.2f,yawKp=%.2f\n",
+                  vescLeftReplies * perSec, vescRightReplies * perSec,
+                  wheelMatchEnabled ? 1 : 0, wheelMatch.trim_a, wheelMatch.diff_a,
+                  Kp_vel, Ki_vel, Kp_yaw);
+    vescLeftReplies = vescRightReplies = 0;
+  }
+
   // Periodic TEL summary while streaming (only when TX has room).
   if (streamData && (millis() - lastTelemetryDiagMs >= 5000)) {
     lastTelemetryDiagMs = millis();
@@ -2376,6 +2416,7 @@ void handleCommand(char cmd) {
         break;
       }
       if (loadSettings()) {
+        loadWheelMatch();
         applyBalanceTunings();
         balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
         velocityPID.SetTunings(Kp_vel, Ki_vel, Kd_vel);
@@ -2462,6 +2503,27 @@ void handleCommand(char cmd) {
     case '7':
       ditherEnabled = !ditherEnabled;
       Serial.printf("Dither: %s\n", ditherEnabled ? "ON" : "OFF");
+      break;
+
+    // Wheel match changes how the wheels are driven, so disarmed only.
+    case '9':
+      if (motorOutputEnabled) {
+        Serial.println("⚠️  Wheel match ('9') REJECTED while armed — disarm first");
+        break;
+      }
+      wheelMatchEnabled = !wheelMatchEnabled;
+      wheel_match_rest(&wheelMatch);
+      Serial.printf("Wheel Match: %s (learned %.3f A)\n", wheelMatchEnabled ? "ON" : "OFF", wheelMatch.trim_a);
+      break;
+
+    // Start learning again, for example after a rebuild.
+    case '5':
+      if (motorOutputEnabled) {
+        Serial.println("⚠️  Wheel match forget ('5') REJECTED while armed — disarm first");
+        break;
+      }
+      wheelMatch = {};
+      Serial.println("Wheel Match: learned value cleared (press 'k' to save)");
       break;
 
     // IMU bus speed: 100 <-> 400 kHz. Disarmed only, since a bad link drops the IMU.
@@ -2555,8 +2617,8 @@ void printTuningValues() {
   Serial.printf("  Velocity Setpoint: %.3f m/s  IMU Velocity: %.3f m/s  VESC Filt: %.3f m/s  VESC Raw: %.3f m/s\n",
                 velocitySetpoint, imuVelocity, filteredVelocity, avgVelocity);
   Serial.printf("  Velocity PID Output: %.3f° (angle offset, clamped to ±%.1f°, slew limited)\n", angleSetpointFromVel, VELOCITY_OUTPUT_MAX);
-  Serial.printf("  Velocity Deadband: ±%.3f m/s (IMU signal)  Filter alpha: %.2f  VEL_SCALE: %.2f\n",
-                VELOCITY_DEADBAND, VELOCITY_FILTER_ALPHA, velScale);
+  Serial.printf("  Velocity Deadband: ±%.3f m/s (wheel speed)  Filter time constant: %.3f s  VEL_SCALE: %.2f\n",
+                VELOCITY_DEADBAND, VELOCITY_FILTER_TAU_S, velScale);
   Serial.println("ANGLE PID CONTROL (Inner Loop - Balance):");
   Serial.printf("  Angle Kp: %.2f  Angle Ki: %.2f  Angle Kd: %.3f (gyro-rate D, A per deg/s)\n", Kp, Ki, Kd);
   Serial.printf("  Angle Filter Alpha: %.2f (~%.0f Hz cutoff)\n", angleFilterAlpha, -logf(1.0f - angleFilterAlpha) / (2.0f * PI * (PID_SAMPLE_TIME_MS / 1000.0f)));
@@ -2760,6 +2822,23 @@ void saveSettings() {
   settings.yawControlEnabled = yawControlEnabled;
   settings.angleFilterAlpha = angleFilterAlpha;
   EEPROM.put(0, settings);
+
+  // Separate slot, so adding it did not invalidate the saved gains above.
+  SavedWheelMatch match;
+  match.magic = WHEEL_MATCH_MAGIC;
+  match.trimA = wheelMatch.trim_a;
+  match.enabled = wheelMatchEnabled ? 1u : 0u;
+  EEPROM.put(WHEEL_MATCH_EEPROM_ADDR, match);
+}
+
+static void loadWheelMatch() {
+  SavedWheelMatch match;
+  EEPROM.get(WHEEL_MATCH_EEPROM_ADDR, match);
+  wheelMatch = {};
+  wheelMatchEnabled = false;
+  if (match.magic != WHEEL_MATCH_MAGIC) return;
+  wheelMatch.trim_a = wheel_match_clamp(match.trimA, WHEEL_MATCH_TRIM_MAX);
+  wheelMatchEnabled = (match.enabled == 1u);
 }
 
 void clearLogBuffer() {

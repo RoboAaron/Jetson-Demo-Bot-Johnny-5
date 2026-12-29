@@ -79,7 +79,7 @@ velocity loop, and Isaac Sim for balance tuning.
    buzz at rest. Then raise the gyro from 100 to 200 Hz.
 3. Build the 500 Hz recorder: record to memory, send only while disarmed. A trial build fits about 25 s.
 4. Take the measurements (section 6), fit the model and calculate the gains.
-5. Add steering and heading hold, using a compass-free IMU mode. Raise wheel-speed polling from 10 to about 50 Hz per wheel.
+5. Add steering and heading hold, using a compass-free IMU mode. Wheel-speed polling is now 50 Hz per wheel in firmware (not yet tested on the robot).
 6. Pass the acceptance tests on the prototype, starting with flat floor and mild slopes.
 7. Rebuild in metal and Lexan, repeat the recording and step 4, and re-run the tests.
 
@@ -95,7 +95,7 @@ confirmed it. The wire and the sensor board are not what set today's speed.
 At 100 kHz the bus is about 80% busy (estimate). At 400 kHz it would be about 20%.
 
 **Decision (2026-12-28):** try I2C at 400 kHz first. The firmware now sets the clock again after every IMU start or
-reset. It boots at 100 kHz, and the GUI's `100/400 (8)` button switches speed while disarmed. Not yet tested on the robot.
+reset. It ran on the floor with 0 errors, so it now boots at 400 kHz. The GUI's `100/400 (8)` button switches speed while disarmed.
 400 kHz is the sensor's I2C limit.
 
 - Adafruit's board has 10k pull-ups, which are weak for 400 kHz. If errors appear, add about 2.2k-3.3k from SDA and SCL to 3.3 V.

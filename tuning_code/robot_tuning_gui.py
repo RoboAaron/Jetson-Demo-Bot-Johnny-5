@@ -102,7 +102,8 @@ class SerialReader:
             'motor_output_enabled': None,  # UNKNOWN until authoritative firmware status arrives
             'fine_adjust': False,  # When True, firmware uses smaller step sizes for live param keys
             'dither_amp': None,    # Amps; 0 = off, None until firmware reports it
-            'imu_bus': None        # Latest "I2C:" health line as a dict
+            'imu_bus': None,       # Latest "I2C:" health line as a dict
+            'wheels': None         # Latest "WHEELS:" line as a dict
         }
         
         # Control direction state
@@ -412,6 +413,8 @@ class SerialReader:
             # Other controls
             '7': 'Toggle Dither',
             '8': 'Switch IMU Bus Speed (100/400 kHz)',
+            '9': 'Toggle Wheel Match',
+            '5': 'Forget Wheel Match',
             'd': 'Toggle Diagnostic Mode',
             'o': 'Disarm Motor Output (o - disarm only)', 'O': 'Disarm Motor Output (o - disarm only)',
             '#ARM': 'Arm Motor Output (#ARM)', '#ARM\n': 'Arm Motor Output (#ARM)',
@@ -578,6 +581,9 @@ class SerialReader:
         # Per-second IMU bus health (firmware I2C: line)
         if line.startswith('I2C:'):
             self._parse_i2c_data(line)
+            return
+        if line.startswith('WHEELS:'):
+            self._parse_wheels_data(line)
             return
         
         # Do regex parsing OUTSIDE the lock to minimize lock time
@@ -1033,6 +1039,14 @@ class SerialReader:
         if stats:
             with self.lock:
                 self.tuning_values['imu_bus'] = stats
+
+    def _parse_wheels_data(self, line):
+        """Parse WHEELS:hzL=50,hzR=50,match=1,trim=0.120,... into tuning_values['wheels']."""
+        keys = ('hzL', 'hzR', 'match', 'trim', 'diff', 'velKp', 'velKi', 'yawKp')
+        stats = self._parse_key_value_line(line, 'WHEELS:', {k: k for k in keys})
+        if stats:
+            with self.lock:
+                self.tuning_values['wheels'] = stats
 
     def _parse_sync_data(self, line):
         """Parse SYNC line from firmware and update all tuning values
@@ -1528,6 +1542,20 @@ class RobotTuningGUI:
                                              wraplength=360, justify=tk.LEFT, anchor=tk.W)
         self.imu_bus_stats_label.pack(fill=tk.X, padx=3)
 
+        # Wheel match: learns the left/right drag difference ('k' saves it)
+        wheel_match_frame = ttk.Frame(motor_frame)
+        wheel_match_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(wheel_match_frame, text="Wheel Match:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.wheel_match_status_label = ttk.Label(wheel_match_frame, text="--", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.wheel_match_status_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(wheel_match_frame, text="Toggle (9)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('9')).pack(side=tk.LEFT, padx=2)
+        tk.Button(wheel_match_frame, text="Forget (5)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('5')).pack(side=tk.LEFT, padx=2)
+        self.wheel_match_stats_label = ttk.Label(motor_frame, text="", font=self.medium_font,
+                                                 wraplength=360, justify=tk.LEFT, anchor=tk.W)
+        self.wheel_match_stats_label.pack(fill=tk.X, padx=3)
+
         # Motor output explicit containment controls (Stage 2) — status + full-width button row
         motor_out_frame = ttk.Frame(motor_frame)
         motor_out_frame.pack(fill=tk.X, pady=(4, 2))
@@ -1981,6 +2009,16 @@ GUI Features:
                           f"busy {bus.get('busy', 0):.0f}%, empty {bus.get('empty', 0):.0f}, "
                           f"faults {faults:.0f}"),
                     foreground="red" if faults else "black")
+
+        if hasattr(self, 'wheel_match_status_label'):
+            wheels = tuning.get('wheels')
+            if wheels:
+                match_on = bool(wheels.get('match', 0))
+                self.wheel_match_status_label.config(text="ON" if match_on else "OFF",
+                                                     foreground="green" if match_on else "gray")
+                self.wheel_match_stats_label.config(
+                    text=(f"Learned {wheels.get('trim', 0):+.3f} A, applying {wheels.get('diff', 0):+.3f} A, "
+                          f"updates L {wheels.get('hzL', 0):.0f}/s R {wheels.get('hzR', 0):.0f}/s"))
 
         # Update motor output status from authoritative Arm:0/1 / ENABLED / DISABLED (UNKNOWN until reported)
         if hasattr(self, 'motor_output_status_label'):

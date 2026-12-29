@@ -807,9 +807,9 @@ static inline bool cmd_timeout_should_zero_setpoints(const CommandTimeoutState* 
 }
 
 /* ── Wheel overspeed cutoff ──────────────────────────────────────────
- * Checked per wheel, because the averaged velocity is forced to 0 when the
- * wheels disagree in sign. Two consecutive replies are required so one odd
- * ERPM reading cannot drop the robot (each wheel is polled every 100 ms). */
+ * Checked per wheel, because opposite wheel speeds cancel in the average. Two
+ * consecutive replies are required so one odd ERPM reading cannot drop the
+ * robot (each wheel is polled every VESC_POLL_INTERVAL_MS). */
 #define WHEEL_OVERSPEED_LIMIT_MPS 2.0f
 #define WHEEL_OVERSPEED_CONFIRM_SAMPLES 2u
 
@@ -823,7 +823,75 @@ static inline bool wheel_overspeed_update(uint8_t* count, float speed_mps, bool 
 }
 
 #define MOTOR_LINK_TIMEOUT_MS 350UL
-#define VESC_POLL_INTERVAL_MS 50UL
+#define VESC_POLL_INTERVAL_MS 20UL   /* per wheel: 50 Hz */
+#define VESC_REPLY_WAIT_MS 60UL      /* re-ask only after a reply, or after this long */
+
+/* Paces one VESC. Waiting for the reply means a slow controller lowers the rate
+ * instead of having every partial frame thrown away by the next request. */
+typedef struct {
+    unsigned long last_request_ms;
+    bool awaiting_reply;
+} VescPollState;
+
+static inline bool vesc_poll_due(VescPollState* s, unsigned long now_ms) {
+    const unsigned long wait = s->awaiting_reply ? VESC_REPLY_WAIT_MS : VESC_POLL_INTERVAL_MS;
+    if (now_ms - s->last_request_ms < wait) return false;
+    s->last_request_ms = now_ms;
+    s->awaiting_reply = true;
+    return true;
+}
+
+/* ── Wheel match ─────────────────────────────────────────────────────
+ * One wheel can drag more than the other, so equal current turns the robot.
+ * diff_a is subtracted from the left command and added to the right (forward
+ * positive), so the total balancing current is unchanged.
+ *   trim_a : learned drag difference, applied in the direction of travel.
+ *            Positive means the right wheel needs more current.
+ *   KP     : damps any wheel speed difference while trim_a is being learned.
+ * Learning runs only while rolling straight on purpose (see allow_learn). */
+#define WHEEL_MATCH_KP 0.5f          /* A per m/s of (left - right) */
+#define WHEEL_MATCH_LEARN 0.3f       /* A per metre of left/right travel difference */
+#define WHEEL_MATCH_TRIM_MAX 0.4f    /* A */
+#define WHEEL_MATCH_OUT_MAX 0.5f     /* A */
+#define WHEEL_MATCH_MIN_MPS 0.05f    /* both wheels must exceed this to learn */
+#define WHEEL_MATCH_MAX_MPS 0.8f     /* faster than this is not normal rolling */
+#define WHEEL_MATCH_FADE_MPS 0.10f   /* trim fades in up to this speed */
+#define WHEEL_MATCH_FILTER_S 0.05f
+
+typedef struct {
+    float trim_a;
+    float diff_mps;   /* filtered left - right */
+    float diff_a;     /* output */
+} WheelMatchState;
+
+static inline float wheel_match_clamp(float v, float limit) {
+    if (!(v == v)) return 0.0f;  /* NaN */
+    return v > limit ? limit : (v < -limit ? -limit : v);
+}
+
+static inline void wheel_match_rest(WheelMatchState* s) {
+    s->diff_mps = 0.0f;
+    s->diff_a = 0.0f;
+}
+
+static inline void wheel_match_update(WheelMatchState* s, float left_mps, float right_mps,
+                                      float dt_s, bool allow_learn) {
+    if (!(dt_s > 0.0f)) return;
+    if (dt_s > 0.1f) dt_s = 0.1f;
+    s->diff_mps += (dt_s / (WHEEL_MATCH_FILTER_S + dt_s)) * ((left_mps - right_mps) - s->diff_mps);
+
+    const bool forward = left_mps > WHEEL_MATCH_MIN_MPS && right_mps > WHEEL_MATCH_MIN_MPS;
+    const bool backward = left_mps < -WHEEL_MATCH_MIN_MPS && right_mps < -WHEEL_MATCH_MIN_MPS;
+    const bool normal_speed = fabsf(left_mps) < WHEEL_MATCH_MAX_MPS && fabsf(right_mps) < WHEEL_MATCH_MAX_MPS;
+    if (allow_learn && normal_speed && (forward || backward)) {
+        s->trim_a += WHEEL_MATCH_LEARN * dt_s * (forward ? s->diff_mps : -s->diff_mps);
+    }
+    s->trim_a = wheel_match_clamp(s->trim_a, WHEEL_MATCH_TRIM_MAX);
+
+    const float dir = wheel_match_clamp(0.5f * (left_mps + right_mps) / WHEEL_MATCH_FADE_MPS, 1.0f);
+    s->diff_a = wheel_match_clamp(s->trim_a * dir + WHEEL_MATCH_KP * s->diff_mps, WHEEL_MATCH_OUT_MAX);
+}
+
 #define VESC_RX_MAX_PAYLOAD 128u
 #define VESC_COMM_GET_VALUES 4u
 

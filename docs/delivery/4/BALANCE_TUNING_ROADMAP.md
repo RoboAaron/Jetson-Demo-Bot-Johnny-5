@@ -37,16 +37,29 @@ Use the same floor spot, heading and battery level for each setting:
 
 | # | Test | Change only | Decides |
 |---|---|---|---|
-| 1 | IMU bus speed | GUI `100/400 (8)`, disarmed | Whether the wiring runs cleanly at 400 kHz |
-| 2 | Damping | Kd 0.060, 0.045, 0.030 | Lowest Kd that still catches a push |
-| 3 | Dither | GUI `Toggle (7)` | Whether dither starts the buzz or helps the robot start moving |
-| 4 | Slope trim | Heading: uphill, then downhill | Whether the velocity loop learns the full lean |
+| 1 | IMU bus speed | Done 2026-12-28 | 400 kHz ran with 0 errors on the floor and is now the startup speed |
+| 2 | Velocity loop | 50 Hz wheel feedback, wheel match off | Whether it stops a roll on its own. Raise Vel Kp only if it does not |
+| 3 | Wheel match | GUI `Toggle (9)`, yaw off | Whether it learns the drag difference and stops the turning |
+| 4 | Heading hold | Yaw Kp 0.05, then up | Whether it holds a heading. Disarm if the spin speeds up |
+| 5 | Damping | Kd 0.060, 0.045, 0.030 | Lowest Kd that still catches a push |
+| 6 | Dither | GUI `Toggle (7)` | Whether dither starts the buzz or helps the robot start moving |
+| 7 | Slope trim | Heading: uphill, then downhill | Whether the velocity loop learns the full lean |
+
+**Why the order changed:** in `robot_log_20261228_172850` to `173023` the left wheel ran about 1.4 times faster than
+the right in both directions on the same command, and the robot rolled away even with the velocity loop on.
+
+**Wheel match:** the robot learns how much more current the draggier wheel needs, then moves up to 0.5 A from one
+wheel to the other. The total balancing current is unchanged. It learns only while armed, rolling with both wheels in
+the same direction at 0.05-0.8 m/s, and with yaw off. Holding or steering the robot by hand teaches it the wrong value.
+It is off until chosen. To keep a value, disarm and press `k`, which also saves the current gains. After a rebuild,
+press `Forget (5)` and let it learn again. A learned value stuck at 0.4 A means the drag needs a mechanical fix.
+Watch the once-a-second `WHEELS:` line.
 
 **Bus speed test:** stream for 2 minutes at 100 kHz with the robot still, then switch to 400 kHz and repeat.
 Compare the `I2C:` lines. `rv` should stay near 200 and `gyro` near 100, `busy` should fall sharply, `step` should
 not grow, and `bad`, `resets` and `timeouts` should stay 0. Gently move the cable while watching. Then repeat with
 the wheels raised and motors running, because motor noise is the real test. I2C has no checksum, so a rise in
-`step` or `empty` counts as a failure even if nothing trips. The bus returns to 100 kHz at every power-up.
+`step` or `empty` counts as a failure even if nothing trips. The bus starts at 400 kHz at every power-up.
 
 ---
 
@@ -144,4 +157,5 @@ Use the tuning GUI or serial commands so every run is captured in logs with `GAI
 - 2026-04-16: Initial roadmap from balance tuning session; proposed tasks 4-9–4-11 added to [tasks.md](./tasks.md).
 - 2026-04-16: Firmware `SETTINGS_MAGIC = 0xC45C4DF0` forces source defaults aligned with `robot_log_20260416_232745.txt` (`Kp=1.5`, `Kd=0.06`, `Setpt=-0.84`, `Filt=0.25`, `maxCurrent=2`).
 - 2026-08-11: Added task [4-12](./4-12.md) for device dropdown ranking/font and Fine Adjust placement.
+- 2026-12-28: Reordered the next tests after the floor push runs; added wheel match and 50 Hz wheel feedback.
 - 2026-12-28: Added run rules, a standard comparison run and the next tests, based on `robot_log_20261228_161245.txt`. Phase A no longer passes on standing still alone.
