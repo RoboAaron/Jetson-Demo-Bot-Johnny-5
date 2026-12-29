@@ -221,6 +221,11 @@ static unsigned int vescLeftReplies = 0, vescRightReplies = 0;  // since the las
 // Learns and cancels the left/right drag difference. Key '9' toggles, '5' forgets, 'k' saves.
 static WheelMatchState wheelMatch = {};
 static bool wheelMatchEnabled = false;
+// Position hold: returns to where it was armed. Key '4' toggles; not saved, OFF at boot.
+static bool positionHoldEnabled = false;
+static PositionHold positionHold = {};
+static WheelOdometer leftOdometer = {}, rightOdometer = {};
+static inline float robotPositionM() { return 0.5f * (leftOdometer.distance_m + rightOdometer.distance_m); }
 uint8_t activeImuAddress = 0x4A;
 HostSessionGuard hostSessionGuard;
 unsigned long prevLoopStartMs = 0;
@@ -555,6 +560,7 @@ static inline void applyBalanceTunings() {
 static inline void rearmVelocityPID() {
   angleSetpointFromVel = 0.0;
   lastAngleSetpointFromVel = 0.0f;
+  pos_hold_reset(&positionHold, robotPositionM());
   velocityInput = velocitySetpoint;
   // PID_v1 only re-initializes its integrator on a MANUAL -> AUTOMATIC transition.
   velocityPID.SetMode(MANUAL);
@@ -689,7 +695,8 @@ static void recordFastSample() {
   s.right_seq = recRightSeq;
   s.flags = (motorOutputEnabled ? REC_FLAG_ARMED : 0u) | (useVelocityLoop ? REC_FLAG_VEL_LOOP : 0u) |
             (yawControlEnabled ? REC_FLAG_YAW : 0u) | (wheelMatchEnabled ? REC_FLAG_MATCH : 0u) |
-            (ditherEnabled ? REC_FLAG_DITHER : 0u) | (wobbleFilterEnabled ? REC_FLAG_NOTCH : 0u);
+            (ditherEnabled ? REC_FLAG_DITHER : 0u) | (wobbleFilterEnabled ? REC_FLAG_NOTCH : 0u) |
+            (positionHoldEnabled ? REC_FLAG_POS_HOLD : 0u);
   s.reserved = 0;
   rec_push(&recorder, recBuffer, &s);
 }
@@ -703,10 +710,10 @@ void angleTimerISR() {
 static void captureRecInfo() {
   snprintf(recInfo, sizeof(recInfo),
            "ver=%d,hz=%d,Kp=%.2f,Ki=%.2f,Kd=%.3f,setpt=%.2f,maxI=%.1f,filt=%.2f,velLoop=%d,velKp=%.2f,velKi=%.2f,"
-           "yaw=%d,yawKp=%.2f,dither=%d,notch=%d,match=%d,trim=%.3f,imuKhz=%lu,fault=0x%lX",
+           "yaw=%d,yawKp=%.2f,dither=%d,notch=%d,posHold=%d,match=%d,trim=%.3f,imuKhz=%lu,fault=0x%lX",
            REC_FORMAT_VERSION, REC_RATE_HZ, Kp, Ki, Kd, baseSetpoint, maxCurrent, angleFilterAlpha,
            useVelocityLoop ? 1 : 0, Kp_vel, Ki_vel, yawControlEnabled ? 1 : 0, Kp_yaw,
-           ditherEnabled ? 1 : 0, wobbleFilterEnabled ? 1 : 0, wheelMatchEnabled ? 1 : 0, wheelMatch.trim_a,
+           ditherEnabled ? 1 : 0, wobbleFilterEnabled ? 1 : 0, positionHoldEnabled ? 1 : 0, wheelMatchEnabled ? 1 : 0, wheelMatch.trim_a,
            (unsigned long)(imuBusClockHz / 1000), (unsigned long)faultLatchState.active_faults);
 }
 
@@ -956,6 +963,19 @@ static void printVescDiagLine(unsigned long nowMs) {
                 rightVelocity);
 }
 
+static void updateWheelOdometer(bool isLeft, const uint8_t* payload, size_t payLen, float speedMps) {
+  static const float METRES_PER_COUNT = (WHEEL_DIAMETER * PI) / (6.0f * POLE_PAIRS);
+  int32_t count = 0;
+  if (!vesc_parse_get_values_tachometer(payload, payLen, &count)) return;
+  const float sign = isLeft ? LEFT_VELOCITY_SIGN : RIGHT_VELOCITY_SIGN;
+  const bool ok = wheel_odometer_update(isLeft ? &leftOdometer : &rightOdometer, count,
+                                        METRES_PER_COUNT * sign, speedMps);
+  if (!ok && positionHoldEnabled) {
+    positionHoldEnabled = false;
+    Serial.printf("⚠️  POSITION HOLD OFF: %s wheel count disagrees with its speed\n", isLeft ? "LEFT" : "RIGHT");
+  }
+}
+
 static void checkWheelOverspeed(bool isLeft, float speedMps) {
   static uint8_t leftCount = 0, rightCount = 0;
   uint8_t* count = isLeft ? &leftCount : &rightCount;
@@ -1019,6 +1039,7 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
           lastLeftERPM = erpm;
           lastLeftMechRPM = leftMechRPM;
           checkWheelOverspeed(true, leftVelocity);
+          updateWheelOdometer(true, vescLeftRx.payload, payLen, leftVelocity);
           updatedVelocity = true;
         }
       }
@@ -1044,6 +1065,7 @@ static void serviceNonblockingVescLink(bool feedVelocity) {
           lastRightERPM = erpm;
           lastRightMechRPM = rightMechRPM;
           checkWheelOverspeed(false, rightVelocity);
+          updateWheelOdometer(false, vescRightRx.payload, payLen, rightVelocity);
           updatedVelocity = true;
         }
       }
@@ -1978,7 +2000,13 @@ void loop() {
       // HOLDS its trim. (Zeroing it here discarded the lean needed on a slope and
       // caused creep -> catch -> zero trim -> creep.)
       velocityInput = inDeadband ? velocitySetpoint : (double)velocityFeedback;
-      velocityPID.Compute();
+      if (positionHoldEnabled) {
+        angleSetpointFromVel = pos_hold_step(&positionHold, robotPositionM(), (float)velocitySetpoint,
+                                             (float)velocityInput, (float)Kp_vel,
+                                             VELOCITY_PID_SAMPLE_TIME_MS / 1000.0f, VELOCITY_OUTPUT_MAX);
+      } else {
+        velocityPID.Compute();
+      }
       angleSetpointFromVel = constrain(angleSetpointFromVel, -VELOCITY_OUTPUT_MAX, VELOCITY_OUTPUT_MAX);
       float desiredChange = angleSetpointFromVel - lastAngleSetpointFromVel;
       if (fabs(desiredChange) > VELOCITY_SLEW_RATE) {
@@ -2292,13 +2320,14 @@ void loop() {
   // Wheel feedback, wheel match and outer-loop gains at 1 Hz while streaming.
   static unsigned long lastWheelsLinePrint = 0;
   const unsigned long wheelsWindowMs = millis() - lastWheelsLinePrint;
-  if (streamData && wheelsWindowMs >= 1000 && Serial.availableForWrite() >= 160) {
+  if (streamData && wheelsWindowMs >= 1000 && Serial.availableForWrite() >= 200) {
     lastWheelsLinePrint = millis();
     const float perSec = 1000.0f / (float)wheelsWindowMs;
-    Serial.printf("WHEELS:hzL=%.0f,hzR=%.0f,match=%d,trim=%.3f,diff=%.3f,velKp=%.2f,velKi=%.2f,yawKp=%.2f\n",
+    Serial.printf("WHEELS:hzL=%.0f,hzR=%.0f,match=%d,trim=%.3f,diff=%.3f,velKp=%.2f,velKi=%.2f,yawKp=%.2f,hold=%d,pos=%.3f,posErr=%.3f,posTrim=%.2f\n",
                   vescLeftReplies * perSec, vescRightReplies * perSec,
                   wheelMatchEnabled ? 1 : 0, wheelMatch.trim_a, wheelMatch.diff_a,
-                  Kp_vel, Ki_vel, Kp_yaw);
+                  Kp_vel, Ki_vel, Kp_yaw, positionHoldEnabled ? 1 : 0, robotPositionM(),
+                  positionHoldEnabled ? positionHold.error_m : 0.0f, positionHoldEnabled ? positionHold.trim_deg : 0.0f);
     vescLeftReplies = vescRightReplies = 0;
   }
 
@@ -2346,6 +2375,7 @@ static void loadGainSet(const char* name, double kp, double kd, double kpVel, do
   applyBalanceTunings();
   velocityPID.SetTunings(Kp_vel, Ki_vel, Kd_vel);
   wobbleFilterEnabled = true;  // these gains rely on it
+  positionHoldEnabled = false;
   setVelocityLoop(true);
   Serial.printf("Gain Set %s: Kp=%.2f Ki=%.2f Kd=%.3f VelKp=%.2f VelKi=%.2f, velocity loop ON, wobble filter ON (not saved)\n",
                 name, Kp, Ki, Kd, Kp_vel, Ki_vel);
@@ -2608,6 +2638,7 @@ void handleCommand(char cmd) {
       }
       if (loadSettings()) {
         loadWheelMatch();
+        positionHoldEnabled = false;  // not part of the saved settings
         setVelocityLoop(loadVelocityLoopEnabled());
         applyBalanceTunings();
         balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
@@ -2702,8 +2733,33 @@ void handleCommand(char cmd) {
     case '1':
       loadGainSet("A", 1.5, 0.120, 3.0, 0.60);
       break;
-    case '2':
-      loadGainSet("B", 2.0, 0.150, 4.0, 1.00);
+    // Set B ('2': Kp 2.0, Kd 0.150) was removed: it burst into 50 Hz shaking at the 3 A limit
+    // in fast_20261229_154134.csv and fast_20261229_154151.csv.
+    // Set C is A's balance gains plus position hold and heading hold.
+    case '3':
+      if (motorOutputEnabled) {
+        Serial.println("⚠️  Gain Set C REJECTED while armed — disarm first");
+        break;
+      }
+      loadGainSet("C", 1.5, 0.120, 4.0, 0.60);
+      Kp_yaw = 0.05;
+      Ki_yaw = 0.0;
+      Kd_yaw = 0.0;
+      yawPID.SetTunings(Kp_yaw, Ki_yaw, Kd_yaw);
+      yawControlEnabled = true;
+      rearmYawPID();
+      positionHoldEnabled = true;
+      Serial.println("Gain Set C: position hold ON, heading hold ON (Yaw Kp=0.05)");
+      break;
+
+    case '4':
+      if (motorOutputEnabled) {
+        Serial.println("⚠️  Position hold ('4') REJECTED while armed — disarm first");
+        break;
+      }
+      positionHoldEnabled = !positionHoldEnabled;
+      Serial.printf("Position Hold: %s%s\n", positionHoldEnabled ? "ON" : "OFF",
+                    positionHoldEnabled && !useVelocityLoop ? " (needs the velocity loop ON)" : "");
       break;
 
     // Allowed while armed, like dither, so on and off can be compared in one run.

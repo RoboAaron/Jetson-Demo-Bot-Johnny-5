@@ -917,6 +917,81 @@ static inline void wheel_match_update(WheelMatchState* s, float left_mps, float 
     s->diff_a = wheel_match_clamp(s->trim_a * dir + WHEEL_MATCH_KP * s->diff_mps, WHEEL_MATCH_OUT_MAX);
 }
 
+/* Position hold: remembers where the robot was armed and leans it back there.
+ * lean = kv * (speed error) - KP * (distance from the spot) + trim, and trim slowly learns the
+ * lean the floor needs. A travel command moves the spot, so driving and holding are one law. */
+#define POS_HOLD_KP 1.0f            /* deg of lean per metre from the spot */
+#define POS_HOLD_KI 0.1f            /* deg per second per metre: learns slope and setpoint error */
+#define POS_HOLD_TOLERANCE_M 0.012f /* two wheel-sensor steps: do not hunt inside this */
+#define POS_HOLD_LEASH_M 1.5f       /* carried or shoved further than this: the spot follows */
+
+typedef struct {
+    float target_m;
+    float trim_deg;
+    float error_m;   /* for telemetry */
+} PositionHold;
+
+static inline float pos_hold_clamp(float v, float limit) {
+    if (!(v == v)) return 0.0f;  /* NaN */
+    return v > limit ? limit : (v < -limit ? -limit : v);
+}
+
+static inline void pos_hold_reset(PositionHold* h, float position_m) {
+    h->target_m = position_m;
+    h->trim_deg = 0.0f;
+    h->error_m = 0.0f;
+}
+
+static inline float pos_hold_step(PositionHold* h, float position_m, float speed_cmd_mps, float speed_mps,
+                                  float kv, float dt_s, float limit_deg) {
+    h->target_m += speed_cmd_mps * dt_s;
+    float e = position_m - h->target_m;
+    if (!(e == e)) { pos_hold_reset(h, 0.0f); return 0.0f; }
+    if (fabsf(e) > POS_HOLD_LEASH_M) {
+        e = pos_hold_clamp(e, POS_HOLD_LEASH_M);
+        h->target_m = position_m - e;
+    }
+    h->error_m = e;
+    const float outside = fabsf(e) <= POS_HOLD_TOLERANCE_M ? 0.0f
+                        : (e > 0.0f ? e - POS_HOLD_TOLERANCE_M : e + POS_HOLD_TOLERANCE_M);
+    const float raw = kv * (speed_cmd_mps - speed_mps) - POS_HOLD_KP * outside + h->trim_deg;
+    /* Do not wind up while already leaning as far as allowed in the same direction. */
+    const bool saturated = fabsf(raw) > limit_deg && raw * outside < 0.0f;
+    if (!saturated) {
+        h->trim_deg = pos_hold_clamp(h->trim_deg - POS_HOLD_KI * outside * dt_s, limit_deg);
+    }
+    return pos_hold_clamp(raw, limit_deg);
+}
+
+/* One wheel's distance from the controller's step counter (6 steps per electrical turn). */
+#define WHEEL_COUNT_JUMP_MAX 100    /* more than this between replies is a restart, not motion */
+#define WHEEL_COUNT_CHECK_MPS 0.15f
+#define WHEEL_COUNT_DISAGREE_MAX 3u
+
+typedef struct {
+    int32_t last_count;
+    bool seen;
+    float distance_m;
+    uint8_t disagree;
+} WheelOdometer;
+
+/* Returns false once the counter has moved opposite to the measured speed several times running.
+ * Holding position on a backwards counter would drive the robot away from its spot. */
+static inline bool wheel_odometer_update(WheelOdometer* o, int32_t count, float metres_per_count, float speed_mps) {
+    const int32_t d = (int32_t)((uint32_t)count - (uint32_t)o->last_count);
+    const bool usable = o->seen && d <= WHEEL_COUNT_JUMP_MAX && d >= -WHEEL_COUNT_JUMP_MAX;
+    o->last_count = count;
+    o->seen = true;
+    if (!usable || d == 0) return o->disagree < WHEEL_COUNT_DISAGREE_MAX;
+    const float step_m = (float)d * metres_per_count;
+    o->distance_m += step_m;
+    if (fabsf(speed_mps) > WHEEL_COUNT_CHECK_MPS) {
+        if (step_m * speed_mps > 0.0f) o->disagree = 0u;
+        else if (o->disagree < WHEEL_COUNT_DISAGREE_MAX) o->disagree++;
+    }
+    return o->disagree < WHEEL_COUNT_DISAGREE_MAX;
+}
+
 #define VESC_RX_MAX_PAYLOAD 128u
 #define VESC_COMM_GET_VALUES 4u
 
@@ -1059,6 +1134,16 @@ static inline bool vesc_parse_get_values_erpm(const uint8_t* payload, size_t len
                    ((uint32_t)payload[25] << 8)  |
                    ((uint32_t)payload[26]);
     *out_erpm = (float)((int32_t)raw);
+    return true;
+}
+
+/* Same COMM_GET_VALUES reply: signed step counter [45..48]. */
+static inline bool vesc_parse_get_values_tachometer(const uint8_t* payload, size_t len, int32_t* out_count) {
+    if (!payload || !out_count || len < 56u || payload[0] != VESC_COMM_GET_VALUES) {
+        return false;
+    }
+    *out_count = (int32_t)(((uint32_t)payload[45] << 24) | ((uint32_t)payload[46] << 16) |
+                           ((uint32_t)payload[47] << 8) | (uint32_t)payload[48]);
     return true;
 }
 

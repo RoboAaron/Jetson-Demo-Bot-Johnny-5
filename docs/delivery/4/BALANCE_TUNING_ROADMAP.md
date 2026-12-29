@@ -15,7 +15,7 @@ and the tires' contact patches were probably holding it up, so the still time sa
 1. **Standing still is not a pass.** Judge a change by how it catches pushes, rolls, stops and handles a slope.
 2. **Measure the buzz.** Record gyro RMS while still. That run was 3.7 deg/s with motors on and 0.04 deg/s with
    them off, so the shaking was real motion caused by the motors, not sensor noise.
-3. **Use the lowest Kd that still catches a push cleanly.** Kd caused most of the pulsing at rest (about 0.22 A RMS,
+3. **Use the lowest Kd that still catches a push cleanly** (0.120 as of 2026-12-29, with the notch on; 0.060 was too low). Before the notch, Kd caused most of the pulsing at rest (about 0.22 A RMS,
    against 0.06 A for dither and 0.04 A for Kp). Late gyro data can make more Kd shake the robot, not calm it.
 4. **Change one thing per run,** with hands off and a slack cable. Note every touch. Disarm before changing gains.
 5. **A still hold does not pinpoint the balance angle.** Friction can hold the robot across a range of angles.
@@ -45,7 +45,7 @@ Use the same floor spot, heading and battery level for each setting:
   such as `172944 173023`, to compare runs. It also reads `fast_*.csv` files. Shake is measured over the longest still
   stretch. In `161245` it ranged from 0.5 to 3.9 deg/s between stretches on the same gains, so compare several runs.
 
-### Firmware changes made 2026-12-28, not yet run on the robot
+### Firmware changes made 2026-12-28 (on the robot since 2026-12-29)
 
 - **Damping is applied once per control step.** A step landing a few microseconds early used to subtract the Kd part
   twice. The logs show little or no sign of it, so it does not explain the shaking or rolling.
@@ -69,11 +69,12 @@ previous firmware.
 | 2 | Velocity loop | Done 2026-12-29 | It limits the roll, but the robot rocked at 0.9 Hz and had to be caught. Do **not** raise Vel Kp |
 | 3 | Gyro at 200 Hz | Done 2026-12-29 | Clean. The shake stayed at 22-23 Hz, and Kd 0.074 made it worse |
 | 4 | Wobble filter | Done 2026-12-29 | Standing at Kd 0.060: 0.5 deg/s on, 2.1 deg/s off, same run (`fast_20261229_145439.csv`). Now on at every power-up |
-| 5 | Gain sets | `Set A (1)`, then `Set B (2)` | Whether it stops by itself within about 1 m of a light push, 3 times in a row, without buzzing |
-| 6 | Wheel match | GUI `Toggle (9)`, yaw off | Whether it learns the drag difference and stops the turning |
-| 7 | Heading hold | Yaw Kp 0.05, then up | Whether it holds a heading. Disarm if the spin speeds up |
+| 5 | Gain sets | Done 2026-12-29 | Set A was calm. Set B burst into 50 Hz shaking at the 3 A limit, so it was removed |
+| 6 | Heading hold | Done 2026-12-29 | Yaw Kp 0.05 with Set A kept the heading within about 14 degrees in 3 floor runs (`fast_20261229_154806`, `154830`, `154905`) |
+| 7 | Position hold | Done 2026-12-29 | Set C came to rest 3, 29 and 5 cm from its spot after three pushes in one 69 s run (`robot_log_20261229_155749`, `fast_20261229_160015`) |
+| - | Wheel match | Skipped | The faster side changes between runs, so one learned correction is wrong. Heading hold covers it |
 | 8 | Dither | GUI `Toggle (7)` | Whether dither starts the buzz or helps the robot start moving |
-| 9 | Slope trim | Heading: uphill, then downhill | Whether the velocity loop learns the full lean |
+| 9 | Slope trim (**next**) | Set C facing uphill, then downhill | Whether it returns to within about 0.3 m with the setpoint left at 0.80 |
 
 **Why Kd goes up, not down:** in `fast_20261229_142610.csv` the robot rocked about 0.9 times a second between -1.1 and
 3.6 degrees until it was caught, and shook at 22 Hz while rolling. In a rough model fitted to that rocking (700 cases),
@@ -98,13 +99,33 @@ simulated robots that rock like the real one, with the setpoint wrong by 0.3 deg
 The model is rough and leaves out the 22 Hz shake, so try A first. The buttons work only while disarmed, turn on the
 velocity loop and wobble filter, leave the setpoint alone and are not saved. `Load Settings` brings the saved gains back.
 
-**Setpoint:** 0.8 degrees worked on 2026-12-28, but on 2026-12-29 the robot balanced by hand, motors off, at about 1.1.
+**Position hold (Set C):** heading hold fixed the turning, but the robot still rolled 0.6-0.75 m after a push and wandered,
+because nothing told it to return. Set C keeps Set A's balance gains and leans the robot back toward the spot where it was
+armed, using the motor controllers' wheel step counters (5.76 mm per step, no drift). It also slowly learns the lean a slope
+needs. A travel command moves the spot, so the same law will be used for driving. In the rough model (hold-out cases, 20 s
+after a push):
+
+| Setpoint or slope error | Set A: distance from its spot | Set C |
+|---|---|---|
+| 0.4 deg | 1.2 m | 0.2 m |
+| 0.8 deg | 1.5 m | 0.1 m |
+
+These use a corrected model. Until the afternoon of 2026-12-29 it ran the tilt filter at 500 Hz instead of once per 200 Hz
+reading, so its tilt data was about 10 ms too fresh. The gain set table above still has that error.
+
+**On the floor** it rolled 0.6-0.9 m from its spot, then came back in 10-13 s. It can stop up to about 0.35 m short, because
+wheel friction holds it until the learned lean builds up ([details](../../STATUS_AND_GAME_PLAN.md#position-hold-floor-test-1559-69-s-set-c)). Position hold is off at
+power-up, can only be switched while disarmed, and turns itself off if a wheel's step counter runs opposite to its speed.
+Constants are `POS_HOLD_*` in `balance_state_logic.h`.
+
+**Setpoint, resolved 2026-12-29:** by hand it balanced at about 0.75 and 0.9 degrees facing opposite ways on one spot, so 0.8
+is right and nothing had shifted. Earlier notes: 0.8 degrees worked on 2026-12-28, but on 2026-12-29 the robot balanced by hand, motors off, at about 1.1.
 Cause unknown: mast position, floor spot, heading and sensor zero are all possible, and motor friction can hold it across
 several tenths of a degree. Vel Ki is the degrees of lean learned per metre rolled, so at 0.30 a 0.3 degree error costs
-about 1 m of rolling. The gain sets learn it in less distance.
+about 1 m of rolling. Position hold corrects it without the setpoint being changed.
 
-**When to stop tuning by hand:** two more sessions at most. Session 1 is Set A, then Set B if A is calm. Session 2 repeats
-the better set facing uphill, then downhill. If neither passes, take the measurements in the
+**Hand-tuning is finished:** Set C passed, so its gains are locked. Next is the same test facing uphill, then downhill.
+If that fails, take the measurements in the
 [goals and roadmap](../../PROJECT_GOALS_AND_ROADMAP.md) (section 6) and recalculate.
 
 **Why the turning tests were added:** in `robot_log_20261228_172850` to `173023` the left wheel ran about 1.4 times faster than

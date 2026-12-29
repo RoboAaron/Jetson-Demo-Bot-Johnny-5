@@ -413,7 +413,8 @@ class SerialReader:
             '7': 'Toggle Dither',
             'n': 'Toggle Wobble Filter',
             '1': 'Load Gain Set A',
-            '2': 'Load Gain Set B',
+            '3': 'Load Gain Set C',
+            '4': 'Toggle Position Hold',
             '8': 'Switch IMU Bus Speed (100/400 kHz)',
             '9': 'Toggle Wheel Match',
             '5': 'Forget Wheel Match',
@@ -1050,7 +1051,7 @@ class SerialReader:
 
     def _parse_wheels_data(self, line):
         """Parse WHEELS:hzL=50,hzR=50,match=1,trim=0.120,... into tuning_values['wheels']."""
-        keys = ('hzL', 'hzR', 'match', 'trim', 'diff', 'velKp', 'velKi', 'yawKp')
+        keys = ('hzL', 'hzR', 'match', 'trim', 'diff', 'velKp', 'velKi', 'yawKp', 'hold', 'pos', 'posErr', 'posTrim')
         stats = self._parse_key_value_line(line, 'WHEELS:', {k: k for k in keys})
         if stats:
             with self.lock:
@@ -1539,9 +1540,18 @@ class RobotTuningGUI:
         gain_set_frame = ttk.Frame(motor_frame)
         gain_set_frame.pack(fill=tk.X, pady=2)
         ttk.Label(gain_set_frame, text="Gain Set:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
-        for text, key in (("Set A (1)", '1'), ("Set B (2)", '2')):
+        for text, key in (("Set A (1)", '1'), ("Set C (3)", '3')):
             tk.Button(gain_set_frame, text=text, font=self.button_font, padx=6, pady=2,
                      command=lambda k=key: self.load_gain_set(k)).pack(side=tk.LEFT, padx=2)
+
+        # Position hold: returns to where it was armed (disarmed only, off at power-up)
+        hold_frame = ttk.Frame(motor_frame)
+        hold_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(hold_frame, text="Position Hold:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.position_hold_label = ttk.Label(hold_frame, text="--", font=self.medium_font, width=20, anchor=tk.CENTER)
+        self.position_hold_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(hold_frame, text="Toggle (4)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('4')).pack(side=tk.LEFT, padx=2)
 
         # Wobble filter: keeps Kd from feeding the 22 Hz shake (on at power-up)
         wobble_frame = ttk.Frame(motor_frame)
@@ -2084,6 +2094,11 @@ GUI Features:
         if hasattr(self, 'wheel_match_status_label'):
             wheels = tuning.get('wheels')
             if wheels:
+                if 'hold' in wheels:
+                    hold_on = bool(wheels['hold'])
+                    self.position_hold_label.config(
+                        text=f"ON, off by {wheels.get('posErr', 0):+.2f} m" if hold_on else "OFF",
+                        foreground="green" if hold_on else "gray")
                 match_on = bool(wheels.get('match', 0))
                 self.wheel_match_status_label.config(text="ON" if match_on else "OFF",
                                                      foreground="green" if match_on else "gray")

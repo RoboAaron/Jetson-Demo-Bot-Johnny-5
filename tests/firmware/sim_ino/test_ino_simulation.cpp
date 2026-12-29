@@ -387,7 +387,8 @@ static bool test_r_line_arm_state_and_mode_keys_blocked_armed() {
     return true;
 }
 
-static void inject_vesc_get_values(MockSerial& port, int32_t erpm, uint8_t fault = 0, size_t drop_first = 0) {
+static void inject_vesc_get_values(MockSerial& port, int32_t erpm, uint8_t fault = 0, size_t drop_first = 0,
+                                   int32_t tacho = 0) {
     uint8_t payload[56];
     std::memset(payload, 0, sizeof(payload));
     payload[0] = VESC_COMM_GET_VALUES;
@@ -396,6 +397,7 @@ static void inject_vesc_get_values(MockSerial& port, int32_t erpm, uint8_t fault
     payload[24] = static_cast<uint8_t>(raw >> 16);
     payload[25] = static_cast<uint8_t>(raw >> 8);
     payload[26] = static_cast<uint8_t>(raw & 0xFFu);
+    for (int i = 0; i < 4; ++i) payload[45 + i] = static_cast<uint8_t>(static_cast<uint32_t>(tacho) >> (24 - 8 * i));
     payload[53] = fault;
     uint16_t crc = vesc_crc16(payload, sizeof(payload));
     uint8_t frame[61];
@@ -968,17 +970,26 @@ static bool test_gain_sets_load_only_while_disarmed() {
     step_world(10, 0.0f);
     CHECK(motorOutputEnabled);
     sim::clear_tx();
-    sim::inject_rx("2");
+    sim::inject_rx("3");
     step_world(10, 0.0f);
-    CHECK(motorOutputEnabled && Kp == 1.5 && Kd == 0.120);
-    CHECK(tx_contains("Gain Set B REJECTED while armed"));
+    CHECK(motorOutputEnabled && Kp_vel == 3.0 && !positionHoldEnabled);
+    CHECK(tx_contains("Gain Set C REJECTED while armed"));
 
     sim::inject_rx("#DISARM\n");
     step_world(10, 0.0f);
-    sim::inject_rx("2");
+    sim::inject_rx("2");  // Set B is gone
     step_world(10, 0.0f);
-    CHECK(Kp == 2.0 && Kd == 0.150 && Kp_vel == 4.0 && Ki_vel == 1.0);
-    CHECK(balancePID.kp == 2.0 && velocityPID.kp == 4.0);
+    CHECK(Kp == 1.5 && Kd == 0.120);
+    sim::inject_rx("3");
+    step_world(10, 0.0f);
+    CHECK(Kp == 1.5 && Kd == 0.120 && Kp_vel == 4.0);
+    CHECK(positionHoldEnabled && yawControlEnabled && Kp_yaw == 0.05 && yawPID.kp == 0.05);
+    sim::inject_rx("1");  // Set A turns position hold back off
+    step_world(10, 0.0f);
+    CHECK(!positionHoldEnabled && Kp_vel == 3.0);
+    yawControlEnabled = false;
+    Kp_yaw = 0.0;
+    yawPID.SetTunings(0.0, 0.0, 0.0);
 
     Kp = old[0]; Ki = old[1]; Kd = old[2]; Kp_vel = old[3]; Ki_vel = old[4];
     applyBalanceTunings();
@@ -1595,6 +1606,89 @@ static bool test_heading_error_wraps_in_telemetry() {
     return true;
 }
 
+// Feeds both wheels a step count (and matching speed) at 50 Hz for `ms`.
+static void roll_wheels(int32_t* count, int counts_per_reply, float mps, int ms) {
+    for (int t = 0; t < ms; t += 20) {
+        *count += counts_per_reply;
+        const int32_t erpm = static_cast<int32_t>(std::lround(mps / RPM_TO_MPS * POLE_PAIRS));
+        inject_vesc_get_values(Serial1, erpm, 0, 0, *count);
+        inject_vesc_get_values(Serial2, erpm, 0, 0, *count);
+        step_world(10, baseSetpoint);
+        step_world(10, baseSetpoint);
+    }
+}
+
+static bool test_position_hold() {
+    boot_and_settle();
+    const double old[6] = {Kp, Ki, Kd, Kp_vel, Ki_vel, Kp_yaw};
+    const float max0 = maxCurrent;
+    maxCurrent = 3.0f;
+    leftOdometer = {}; rightOdometer = {};
+    int32_t count = 1000;
+    roll_wheels(&count, 0, 0.0f, 100);
+    sim::inject_rx("3");
+    step_world(10, baseSetpoint);
+    CHECK(positionHoldEnabled);
+
+    // Moved by hand while disarmed: arming makes wherever it is now the spot.
+    roll_wheels(&count, 1, 0.0f, 400);
+    CHECK(robotPositionM() > 0.10f);
+    sim::inject_rx("#ARM\n");
+    roll_wheels(&count, 0, 0.0f, 200);
+    CHECK(motorOutputEnabled);
+    CHECK(std::fabs(positionHold.error_m) < 1e-4f && std::fabs(angleSetpointFromVel) < 1e-4);
+
+    // 35 steps forward is 0.2 m: it must lean BACK by about 1 deg per metre, and keep learning.
+    roll_wheels(&count, 1, 0.0f, 700);
+    CHECK(std::fabs(positionHold.error_m - 0.2016f) < 0.005f);
+    roll_wheels(&count, 0, 0.0f, 200);
+    CHECK(angleSetpointFromVel < -0.18 && angleSetpointFromVel > -0.35);
+    const float early = angleSetpointFromVel;
+    roll_wheels(&count, 0, 0.0f, 3000);
+    CHECK(angleSetpointFromVel < early - 0.04);
+    CHECK(std::fabs(angleSetpoint - (baseSetpoint + angleSetpointFromVel)) < 0.02);
+
+    // Behind the spot: leans forward once the learned trim is outweighed.
+    roll_wheels(&count, -2, 0.0f, 1000);
+    roll_wheels(&count, 0, 0.0f, 300);
+    CHECK(positionHold.error_m < -0.3f && angleSetpointFromVel > 0.0);
+    CHECK(motorOutputEnabled);
+
+    // Not switchable while armed; never leans past the limit however far it is carried.
+    sim::inject_rx("4");
+    step_world(10, baseSetpoint);
+    CHECK(positionHoldEnabled);
+    roll_wheels(&count, -20, 0.0f, 1000);
+    CHECK(std::fabs(positionHold.error_m) <= POS_HOLD_LEASH_M + 1e-3f);
+    CHECK(std::fabs(angleSetpointFromVel) <= VELOCITY_OUTPUT_MAX + 1e-4);
+
+    // A motor controller restart zeroes its counter: not motion.
+    const float before = robotPositionM();
+    count = 5000;
+    roll_wheels(&count, 0, 0.0f, 100);
+    count = 0;
+    roll_wheels(&count, 0, 0.0f, 100);
+    CHECK(std::fabs(robotPositionM() - before) < 1e-4f);
+
+    // Count running opposite to the speed must switch the hold off, without cutting the motors.
+    sim::clear_tx();
+    roll_wheels(&count, -3, 0.5f, 200);
+    CHECK(!positionHoldEnabled && motorOutputEnabled);
+    CHECK(tx_contains("POSITION HOLD OFF"));
+
+    sim::inject_rx("#DISARM\n");
+    step_world(10, 0.0f);
+    Kp = old[0]; Ki = old[1]; Kd = old[2]; Kp_vel = old[3]; Ki_vel = old[4]; Kp_yaw = old[5];
+    applyBalanceTunings();
+    velocityPID.SetTunings(Kp_vel, Ki_vel, 0.0);
+    yawPID.SetTunings(Kp_yaw, 0.0, 0.0);
+    maxCurrent = max0;
+    yawControlEnabled = false;
+    useVelocityLoop = false;
+    leftOdometer = {}; rightOdometer = {};
+    return true;
+}
+
 int main() {
     std::printf("=== PC .ino Simulation Tests ===\n\n");
     RUN_TEST(test_boot_clean_no_false_fault);
@@ -1623,6 +1717,7 @@ int main() {
     RUN_TEST(test_dither_toggle);
     RUN_TEST(test_wobble_filter);
     RUN_TEST(test_gain_sets_load_only_while_disarmed);
+    RUN_TEST(test_position_hold);
     RUN_TEST(test_wheel_overspeed_latches_per_wheel);
     RUN_TEST(test_vesc_poll_rate_and_slow_reply);
     RUN_TEST(test_opposite_wheels_use_true_average);

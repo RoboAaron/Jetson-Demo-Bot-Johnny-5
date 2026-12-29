@@ -21,13 +21,13 @@ Self-balancing robot platform using a Teensy 4.1 for real-time control and Jetso
 ## Current Control Status
 
 - The active balance firmware is `teensy_balance_cascaded/teensy_balance_cascaded.ino`.
-- The robot stands reliably. Stopping by itself after a push, holding a heading and steering are still in progress.
+- The robot balances, holds its heading and returns to its spot after a light push (first floor run, 2026-12-29). Slopes are untested, and steering is not built.
 - Fixes behind the stable standing:
   - BNO085 reset recovery fixes (`wasReset()` report re-enable sequence)
   - PID state-reset fix for `PID_v1` MANUAL->AUTOMATIC transitions
   - dither-based low-speed drive assist replacing step-style stiction compensation
   - field-tuned defaults + settings version bump (`SETTINGS_MAGIC`)
-- Current focus: a floor test of the velocity loop. See the [tuning roadmap](docs/delivery/4/BALANCE_TUNING_ROADMAP.md).
+- Current focus: the push test facing uphill and downhill. See the [status and game plan](docs/STATUS_AND_GAME_PLAN.md).
 
 ## Quick Start
 
@@ -69,6 +69,7 @@ docs/setup/                     Setup/config guides
 
 ## Planning and Design Docs
 
+- **Current state and game plan: [`docs/STATUS_AND_GAME_PLAN.md`](docs/STATUS_AND_GAME_PLAN.md)**
 - **Goals, requirements and roadmap: [`docs/PROJECT_GOALS_AND_ROADMAP.md`](docs/PROJECT_GOALS_AND_ROADMAP.md)**
 - Plans for stuck wheels, heading and Jetson driving: [`docs/CONTROL_PLANS.md`](docs/CONTROL_PLANS.md)
 - Backlog (source of truth): `docs/delivery/backlog.md`

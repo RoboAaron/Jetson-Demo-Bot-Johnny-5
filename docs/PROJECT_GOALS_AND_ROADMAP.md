@@ -1,6 +1,6 @@
 # Johnny-5: Goals, Requirements and Roadmap
 
-_Last updated: 2026-12-28_
+_Last updated: 2026-12-29. For today's state and next steps, see [status and game plan](STATUS_AND_GAME_PLAN.md)._
 
 What the robot must do, where it stands, and the order of work. Task status lives in the
 [backlog](delivery/backlog.md); the 8 demos are listed in the [project overview](../robotics_project_overview.md).
@@ -67,21 +67,22 @@ gains for tilt, tilt rate, position and speed together (LQR). Keep today's contr
 stood for almost 5 minutes with its motors unpowered. See the
 [tuning rules](delivery/4/BALANCE_TUNING_ROADMAP.md#rules-for-every-tuning-run-added-2026-12-28).
 
-**Position hold** was prototyped outside the repository on 2026-12-28 and not adopted. With gains like today's
-it made an uncalibrated simulation rock more. Stronger speed gains and faster updates helped more.
+**Position hold** was tried in simulation on 2026-12-28 and rejected, because it rocked more with the gains of that day.
+With the stronger damping and speed gains found on 2026-12-29 it helps in simulation, so it is now in the firmware as
+`Set C (3)`. In its first floor run it returned to within 3-29 cm of its spot after three pushes.
 
 **Not planned for now:** an extra Kalman filter (the BNO085 already fuses its sensors), a D term on the
 velocity loop, and Isaac Sim for balance tuning.
 
 ## 4. Order of work
 
-1. Flash and check the 2 m/s overspeed cutoff. Run the uphill and downhill tests. Commit the working state.
-2. Run the IMU bus at 400 kHz and test it for noise (section 5). The gyro now runs at
-   200 Hz and ran clean on the robot. Next, try the two calculated gain sets ([tuning steps](delivery/4/BALANCE_TUNING_ROADMAP.md)).
-3. 500 Hz recorder: built, not yet run on the robot. It keeps the newest 20 s in memory and sends only while disarmed.
+1. **Done:** 2 m/s overspeed cutoff, 400 kHz IMU bus, 200 Hz gyro and the 500 Hz recorder all work on the robot.
+2. **Done:** calculated gains, heading hold and position hold (`Set C`) work on flat floor.
+3. **Next:** the same push test facing uphill and downhill, then a higher current limit
+   ([game plan](STATUS_AND_GAME_PLAN.md#game-plan)).
 4. Take the measurements (section 6), fit the model and calculate the gains. The model must include motor friction
    and sensor delays, and the controller needs an integral term (LQI) to hold on a slope ([review](reviews/gemini_review_20261229.md)).
-5. Add steering and heading hold, using a compass-free IMU mode ([plan](CONTROL_PLANS.md#2-heading-without-the-compass)). Wheel-speed polling is now 50 Hz per wheel in firmware (not yet tested on the robot).
+5. Add steering, and move heading hold to a compass-free IMU mode ([plan](CONTROL_PLANS.md#2-heading-without-the-compass)).
 6. Pass the acceptance tests on the prototype, starting with flat floor and mild slopes.
 7. Rebuild in metal and Lexan, repeat the recording and step 4, and re-run the tests.
 

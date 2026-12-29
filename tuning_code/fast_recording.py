@@ -20,7 +20,7 @@ COLUMNS = (
     'cmd_left_a', 'cmd_right_a', 'meas_left_a', 'meas_right_a',
     'vel_left_mps', 'vel_right_mps',
     'rv_seq', 'gyro_seq', 'left_seq', 'right_seq',
-    'armed', 'vel_loop', 'yaw_on', 'match_on', 'dither_on', 'notch_on',
+    'armed', 'vel_loop', 'yaw_on', 'match_on', 'dither_on', 'notch_on', 'pos_hold_on',
 )
 SCALES = (0.005, 0.005, 0.005, 0.1, 0.01, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001)
 INVALID = -32768
@@ -33,7 +33,7 @@ def decode_sample(raw, t0_us):
     row += ['' if v == INVALID else round(v * s, 4) for v, s in zip(fields[1:12], SCALES)]
     row += fields[12:16]
     flags = fields[16]
-    row += [(flags >> bit) & 1 for bit in range(6)]
+    row += [(flags >> bit) & 1 for bit in range(7)]
     return row
 
 
