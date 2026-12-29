@@ -45,12 +45,28 @@ Use the same floor spot, heading and battery level for each setting:
   such as `172944 173023`, to compare runs. It also reads `fast_*.csv` files. Shake is measured over the longest still
   stretch. In `161245` it ranged from 0.5 to 3.9 deg/s between stretches on the same gains, so compare several runs.
 
+### Firmware changes made 2026-12-28, not yet run on the robot
+
+- **Damping is applied once per control step.** A step landing a few microseconds early used to subtract the Kd part
+  twice. The logs show little or no sign of it, so it does not explain the shaking or rolling.
+- **`k` now also saves whether the velocity loop is on.** Gains saved earlier still load, with the loop off. Turn it on
+  once and press `k`. Arming with it off prints `ARMED WITH VELOCITY LOOP OFF`.
+- **Low battery:** a warning every 10 s after 2 s below 35.5 V, and arming is refused below 34.5 V. It never cuts the
+  motors. It uses the lower of the two controllers' readings, because each controller limits power from its own
+  reading (the saved configs start at 34 V). The right one reads about 1.1 V below a multimeter, so it acts first.
+- **GUI:** closing or disconnecting while armed asks first, because neither one disarms the robot.
+- **Removed `Min Current` and `VEL_SCALE`.** Neither affected the motors.
+- **`YawErr` in the logs** now wraps at +/-180 deg. Older logs can show a false jump of 360 deg.
+
+Apart from the saved velocity loop setting, 480,000 simulated control steps gave motor commands identical to the
+previous firmware.
+
 ### Next tests, in order
 
 | # | Test | Change only | Decides |
 |---|---|---|---|
 | 1 | IMU bus speed | Done 2026-12-28 | 400 kHz ran with 0 errors on the floor and is now the startup speed |
-| 2 | Velocity loop | 50 Hz wheel feedback, wheel match off | Whether it stops a roll on its own. Raise Vel Kp only if it does not |
+| 2 | Velocity loop (turn on, then `k`) | 50 Hz wheel feedback, wheel match off | Whether it stops a roll on its own. Raise Vel Kp only if it does not |
 | 3 | Wheel match | GUI `Toggle (9)`, yaw off | Whether it learns the drag difference and stops the turning |
 | 4 | Heading hold | Yaw Kp 0.05, then up | Whether it holds a heading. Disarm if the spin speeds up |
 | 5 | Damping | Kd 0.060, 0.045, 0.030 | Lowest Kd that still catches a push |

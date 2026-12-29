@@ -1072,6 +1072,61 @@ static inline bool vesc_parse_get_values_status(const uint8_t* payload, size_t l
     return true;
 }
 
+/* Battery, from the motor controllers' own voltage readings. Uses the LOWER of the two on purpose: each
+ * controller limits power from its own reading (the saved configs start at 34 V and end at 30 V), so the one
+ * reading low acts first. The right one reads about 1.1 V below a multimeter. 0 V means no reading yet. */
+#define BATTERY_WARN_V 35.5f
+#define BATTERY_WARN_CLEAR_V 36.0f
+#define BATTERY_ARM_MIN_V 34.5f
+#define BATTERY_VALID_MIN_V 5.0f
+#define BATTERY_LOW_HOLD_MS 2000u
+#define BATTERY_REPEAT_MS 10000u
+
+typedef struct {
+    float volts;
+    bool below;
+    bool low;
+    bool warned;
+    unsigned long below_since_ms;
+    unsigned long last_warn_ms;
+} BatteryState;
+
+static inline float battery_lower_reading(float left_v, float right_v) {
+    const bool left_ok = left_v >= BATTERY_VALID_MIN_V;
+    const bool right_ok = right_v >= BATTERY_VALID_MIN_V;
+    if (left_ok && right_ok) return (left_v < right_v) ? left_v : right_v;
+    if (left_ok) return left_v;
+    return right_ok ? right_v : 0.0f;
+}
+
+static inline bool battery_blocks_arm(float volts) {
+    return volts >= BATTERY_VALID_MIN_V && volts < BATTERY_ARM_MIN_V;
+}
+
+/* True when a warning is due. A dip must last BATTERY_LOW_HOLD_MS, so a hard push does not trigger it. */
+static inline bool battery_update(BatteryState* b, float volts, unsigned long now_ms) {
+    b->volts = volts;
+    if (volts < BATTERY_VALID_MIN_V || volts >= BATTERY_WARN_CLEAR_V) {
+        b->below = b->low = b->warned = false;
+        return false;
+    }
+    if (volts < BATTERY_WARN_V) {
+        if (!b->below) {
+            b->below = true;
+            b->below_since_ms = now_ms;
+        }
+        if (now_ms - b->below_since_ms >= BATTERY_LOW_HOLD_MS) b->low = true;
+    } else if (!b->low) {
+        b->below = false;
+    }
+    return b->low && (!b->warned || now_ms - b->last_warn_ms >= BATTERY_REPEAT_MS);
+}
+
+static inline void battery_warned(BatteryState* b, unsigned long now_ms) {
+    b->warned = true;
+    b->last_warn_ms = now_ms;
+}
+
 static inline void motor_link_record_fault(MotorLinkState* s, bool is_left, uint8_t fault_code) {
     if (is_left) {
         s->left_vesc_fault = fault_code;

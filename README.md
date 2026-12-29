@@ -6,7 +6,7 @@ Self-balancing robot platform using a Teensy 4.1 for real-time control and Jetso
 
 ### Hardware
 
-- Jetson (Nano/Orin): higher-level compute, ROS2 stack, integration tooling
+- Jetson AGX Orin: higher-level compute, ROS2 stack, integration tooling
 - Teensy 4.1: hard real-time balance and motor control loops
 - BNO085 IMU: fused orientation + gyro data
 - Dual FSESC motor controllers: current control over UART
@@ -21,12 +21,13 @@ Self-balancing robot platform using a Teensy 4.1 for real-time control and Jetso
 ## Current Control Status
 
 - The active balance firmware is `teensy_balance_cascaded/teensy_balance_cascaded.ino`.
-- Balance loop behavior is now stable after:
+- The robot stands reliably. Stopping by itself after a push, holding a heading and steering are still in progress.
+- Fixes behind the stable standing:
   - BNO085 reset recovery fixes (`wasReset()` report re-enable sequence)
   - PID state-reset fix for `PID_v1` MANUAL->AUTOMATIC transitions
   - dither-based low-speed drive assist replacing step-style stiction compensation
   - field-tuned defaults + settings version bump (`SETTINGS_MAGIC`)
-- Current focus is to build velocity/position features on top of the stable balance loop.
+- Current focus: a floor test of the velocity loop. See the [tuning roadmap](docs/delivery/4/BALANCE_TUNING_ROADMAP.md).
 
 ## Quick Start
 
@@ -53,6 +54,7 @@ teensy_balance_cascaded/        Active balance firmware
 tuning_code/                    GUI + comms + log evaluation tools
 ldrobot_lidar_ros2/             LiDAR setup and ROS2 launch/config scripts
 firmware/                       Firmware design docs and patch artifacts
+archive/                        Old firmware kept for reference. Do not flash
 docs/delivery/                  Backlog, PBI/task tracking, implementation records
 docs/hardware/                  Wiring and hardware integration notes
 docs/setup/                     Setup/config guides
@@ -68,6 +70,7 @@ docs/setup/                     Setup/config guides
 ## Planning and Design Docs
 
 - **Goals, requirements and roadmap: [`docs/PROJECT_GOALS_AND_ROADMAP.md`](docs/PROJECT_GOALS_AND_ROADMAP.md)**
+- Plans for stuck wheels, heading and Jetson driving: [`docs/CONTROL_PLANS.md`](docs/CONTROL_PLANS.md)
 - Backlog (source of truth): `docs/delivery/backlog.md`
 - PBI-4 balance work: `docs/delivery/4/prd.md`
 - Task index for PBI-4: `docs/delivery/4/tasks.md`
@@ -75,7 +78,7 @@ docs/setup/                     Setup/config guides
 
 ## Branching Note
 
-`main` is the consolidated source of truth for current design and implementation. The `v0.1-balance-working` tag marks the milestone where the balance loop reached stable field behavior.
+`main` holds consolidated releases. Current work is on `work/safety-containment-20261226`, which is well ahead of `main` as of 2026-12-28. The `v0.1-balance-working` tag marks the milestone where the balance loop reached stable field behavior.
 
 ## Testing
 
@@ -92,7 +95,8 @@ Tests the Jetson-to-Teensy serial protocol parser (`tuning_code/teensy_comms.py`
 pip3 install pytest pyserial
 
 # Run Python tests
-pytest tests/test_teensy_comms.py -v
+pytest tests/ -v
+pytest jetson/tests jetson/ros2/test -v
 ```
 
 Coverage:

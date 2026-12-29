@@ -59,10 +59,7 @@ float pitch = 0.0;
 volatile float yaw = 0.0f;
 volatile float roll = 0.0f;
 volatile bool newImuData = false;
-volatile float gyroPitchRate = 0.0f;  // rad/s, positive = tilting forward (velocity estimator)
 volatile float gyroRollRate = 0.0f;   // rad/s, same sign as increasing roll (angle-loop D)
-volatile float imuVelocity = 0.0f;    // m/s, pitch-rate integrated estimate (Option A)
-unsigned long lastGyroMicros = 0;
 // Gyro X = sensor-frame roll axis (matches quaternion roll). Upside-down mount
 // adds +180° to roll (offset only) and negates pitch/gyro Y; it does not flip gyro X.
 const float GYRO_ROLL_RATE_SIGN = 1.0f;
@@ -98,10 +95,6 @@ const float VELOCITY_FILTER_TAU_S = 0.04f; // Smoothing time constant; independe
 const float VELOCITY_DEADBAND = 0.02;      // Standstill VESC signal is genuine zero
 const float VELOCITY_OUTPUT_MAX = 1.5;    // Maximum velocity PID output (±degrees)
 const float VELOCITY_SLEW_RATE = 0.15;    // Maximum change per update (degrees)
-float velScale = 1.0f;                    // Tunable scale factor for IMU pitch-rate velocity model
-const float VEL_DECAY = 0.002f;           // Per-sample decay to bound long-term integration drift
-const float VEL_SCALE_STEP_COARSE = 0.10f;
-const float VEL_SCALE_STEP_FINE = 0.02f;
 float lastAngleSetpointFromVel = 0.0;     // For slew rate limiting
 // Moving-average buffer (MA=1 eliminates extra phase lag now that VESC ERPM is isolated & clean)
 const int VELOCITY_MA_SIZE = 1;
@@ -126,7 +119,8 @@ volatile bool pidFrozen = false;
 // PID_v1 uses double pointers; keep dedicated PID backing variables and mirror to volatile floats.
 double pidAngleSetpoint = 0.0;
 double pidAngleInput = 0.0;
-double pidMotorCurrent = 0.0;
+double pidMotorCurrent = 0.0;      // PID output plus gyro damping (Amps)
+double pidAngleOutput = 0.0;       // PID_v1 output only (P + I); damping is never written back here
 
 // Angle PID defaults tuned to match the filtered single-loop controller.
 double Kp = 1.5;    // Field default after PID latch fix (232745); tune on your floor
@@ -137,7 +131,7 @@ double Kd = 0.06;   // Gyro-rate D (A per deg/s). PID_v1 Kd is always 0 (4-9).
 // Alpha = 0.3 gives roughly a 24 Hz cutoff at the 500 Hz angle PID rate.
 float angleFilterAlpha = 0.25f;  // Field default: less lag than 0.15 during pushes (232745)
 
-PID balancePID(&pidAngleInput, &pidMotorCurrent, &pidAngleSetpoint, Kp, Ki, 0.0, DIRECT);
+PID balancePID(&pidAngleInput, &pidAngleOutput, &pidAngleSetpoint, Kp, Ki, 0.0, DIRECT);
 
 // YAW CONTROL: Prevents unwanted rotation (from single-loop)
 double yawSetpoint = 0.0;    // Target yaw angle (degrees) - initialized when balancing starts
@@ -167,7 +161,6 @@ const float RPM_TO_MPS = (WHEEL_DIAMETER * PI) / 60.0;
 // Motor control parameters
 // Boot conservative; raise with GUI 'M' / fine 'M' toward the proven hold authority (~2.0 A).
 float maxCurrent = 0.5f;
-float minCurrent = 0.0;  // DEPRECATED: Use stiction compensation instead (kept for EEPROM compatibility)
 
 // Stiction (static friction) compensation
 // Motors need ~0.55A to overcome static friction and start moving.
@@ -190,9 +183,6 @@ BENCH_LOCK_CONST bool REQUIRE_VESC_LINK_TO_ARM = true;
 BENCH_LOCK_CONST bool ALLOW_MOTOR_OUTPUT = true;
 // Hard dispatch/EEPROM/tuning ceiling independent of interactive commands.
 BENCH_LOCK_CONST float BENCH_HARD_CURRENT_CEILING_A = 5.0f;
-// True = do not feed VESC velocity into control loop when velocity loop is OFF (clean angle-only A/B mode).
-// Note: independent nonblocking L/R link health monitoring runs in BOTH modes.
-const bool BYPASS_VESC_FEEDBACK_WHEN_VEL_OFF = true;
 
 // Fine adjust mode (for smaller tuning steps)
 bool fineAdjust = false;
@@ -216,6 +206,7 @@ bool rightRxByteSeen = false;
 VescStatus vescLeftStatus = {0.0f, 0.0f, 0u};
 VescStatus vescRightStatus = {0.0f, 0.0f, 0u};
 // A GET_VALUES reply is ~79 bytes; the Teensy 4.1 default UART RX buffer is 64.
+static BatteryState battery = {};
 static uint8_t vescLeftRxMem[256];
 static uint8_t vescRightRxMem[256];
 static VescPollState vescLeftPoll = {}, vescRightPoll = {};
@@ -243,8 +234,6 @@ const float SETPOINT_STEP_COARSE = 0.1;
 const float SETPOINT_STEP_FINE = 0.02;
 const float MAXCURRENT_STEP_COARSE = 0.5;
 const float MAXCURRENT_STEP_FINE = 0.1;
-const float MINCURRENT_STEP_COARSE = 0.1;
-const float MINCURRENT_STEP_FINE = 0.02;
 const float VELOCITY_STEP_COARSE = 0.1;
 const float VELOCITY_STEP_FINE = 0.02;
 const float VELOCITY_MAX = 1.0;  // Maximum velocity setpoint (m/s) for safety
@@ -267,7 +256,7 @@ struct SavedSettings {
   float kd;
   float baseSetpoint;
   float maxCurrent;
-  float minCurrent;
+  float unusedMinCurrent;  // control removed; kept so gains already saved still load
   float kp_vel;
   float ki_vel;
   float kd_vel;
@@ -285,6 +274,15 @@ struct SavedWheelMatch {
 const int WHEEL_MATCH_EEPROM_ADDR = 256;
 const uint32_t WHEEL_MATCH_MAGIC = 0x57484C31;  // "WHL1"
 static void loadWheelMatch();
+struct SavedVelLoop {
+  uint32_t magic;
+  uint32_t enabled;
+};
+const int VEL_LOOP_EEPROM_ADDR = 288;
+const uint32_t VEL_LOOP_MAGIC = 0x56454C31;  // "VEL1"
+static_assert(WHEEL_MATCH_EEPROM_ADDR + sizeof(SavedWheelMatch) <= VEL_LOOP_EEPROM_ADDR, "EEPROM slots overlap");
+static void setVelocityLoop(bool on);
+static bool loadVelocityLoopEnabled();
 static_assert(sizeof(SavedSettings) <= 256, "SavedSettings overlaps the wheel match slot");
 // Bump invalidates EEPROM so flash loads source defaults (not a prior MaxI=2.0 save).
 // SETTINGS_MAGIC now defined in balance_state_logic.h: 0xC45C4DF1 (Kp=1.5,Kd=0.06,base=-0.84,Filt=0.25,maxI=0.5 safe ramp)
@@ -521,6 +519,7 @@ static void forceImmediateMotorStop(uint32_t faultReason) {
 // first post-rearm Compute() sees dInput == 0 (no spurious D kick).
 static inline void rearmBalancePID() {
   pidMotorCurrent = 0.0;
+  pidAngleOutput = 0.0;
   pidAngleInput = angleInput;
   pidAngleSetpoint = angleSetpoint;
   balancePID.SetMode(AUTOMATIC);
@@ -555,6 +554,7 @@ void runAngleControlISR() {
     }
     motorCurrent = 0.0f;
     pidMotorCurrent = 0.0;  // belt-and-braces: keep PID output double clean
+    pidAngleOutput = 0.0;
     leftMotorCurrent = 0.0f;
     rightMotorCurrent = 0.0f;
     motorCommandPending = true;
@@ -579,7 +579,9 @@ void runAngleControlISR() {
     balancePID.Compute();
     {
       float rollRateDegS = gyroRollRate * GYRO_ROLL_RATE_SIGN * (180.0f / PI);
-      pidMotorCurrent -= Kd * (double)rollRateDegS;
+      // Compute() skips a step that lands under 2 ms after the last one and leaves its output alone.
+      // Damping starts from that output each time, so a skipped step cannot apply it twice.
+      pidMotorCurrent = pidAngleOutput - Kd * (double)rollRateDegS;
       if (pidMotorCurrent > (double)maxCurrent) pidMotorCurrent = (double)maxCurrent;
       if (pidMotorCurrent < -(double)maxCurrent) pidMotorCurrent = -(double)maxCurrent;
     }
@@ -1213,6 +1215,7 @@ void setup() {
 
   // Load saved settings (if available)
   if (loadSettings()) {
+    useVelocityLoop = loadVelocityLoopEnabled();  // PID mode is set below, once its limits are
     Serial.println("💾 Loaded saved settings from EEPROM");
   } else {
     Serial.println("💾 No saved settings found (using defaults)");
@@ -1310,7 +1313,7 @@ void setup() {
   Serial.println("d - Toggle Diagnostic Mode (direct angle→current, no PID)");
   Serial.println();
   Serial.println("=== VELOCITY CONTROL ===");
-  Serial.println("v - Toggle velocity loop ON/OFF (default OFF = single-loop behavior)");
+  Serial.println("v - Toggle velocity loop ON/OFF ('k' saves it)");
   Serial.println("6/V - Decrease/Increase velocity setpoint (when velocity loop ON)");
   Serial.println("0 - Set velocity setpoint to 0.0 (stop and balance)");
   Serial.printf("  useVelocityLoop=%d (0=single-loop mode)\n", useVelocityLoop ? 1 : 0);
@@ -1320,7 +1323,6 @@ void setup() {
   Serial.println("w/W - Decrease/Increase velocity Kp");
   Serial.println("e/E - Decrease/Increase velocity Ki");
   Serial.println("r/R - Decrease/Increase velocity Kd");
-  Serial.println("n/N - Decrease/Increase IMU velocity scale (VEL_SCALE)");
   Serial.println();
   Serial.println("=== ANGLE PID TUNING ===");
   Serial.println("p/P - Decrease/Increase angle Kp");
@@ -1329,7 +1331,6 @@ void setup() {
   Serial.println("D - Increase angle Kd (NOTE: 'd' toggles diagnostic mode)");
   Serial.println("z/Z - Decrease/Increase Angle Setpoint");
   Serial.println("m/M - Decrease/Increase Max Current");
-  Serial.println("q/Q - Decrease/Increase Min Current (DEPRECATED - stiction comp used)");
   Serial.println();
   Serial.println("=== OTHER COMMANDS ===");
   Serial.println("x - Show current tuning values");
@@ -1390,8 +1391,6 @@ static bool performManualImuHardwareReset() {
   firstImuDataTime = 0;
   imuWorking = ok;
   gyroRollRate = 0.0f;
-  imuVelocity = 0.0f;
-  lastGyroMicros = 0;
   prevLoopStartMs = millis();
   startupResetGraceUntilMs = prevLoopStartMs + 3000UL;
   imuSettledSinceBoot = false;
@@ -1496,13 +1495,20 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
         &armState, gyroFresh, &tipoverLatchState, &remoteKillState,
         &faultLatchState, &motorLinkState, &hostSessionGuard
       );
-      if (reason == FULL_ARM_OK) {
+      const float armPackV = battery_lower_reading(vescLeftStatus.vin_v, vescRightStatus.vin_v);
+      if (reason == FULL_ARM_OK && battery_blocks_arm(armPackV)) {
+        Serial.printf("Motor Output: ARM REJECTED — BATTERY LOW %.1f V (needs %.1f V, charge first)\n",
+                      armPackV, BATTERY_ARM_MIN_V);
+      } else if (reason == FULL_ARM_OK) {
         yawSetpoint = yaw;
         motorOutputEnabled = true;
         motorArmStartTime = nowMs;
         motorCommandPending = true;
         Serial.printf("Motor Output: ENABLED (#ARM) — current ramp %lu ms\n",
                       MOTOR_ARM_RAMP_MS);
+        if (!useVelocityLoop) {
+          Serial.println("⚠️  ARMED WITH VELOCITY LOOP OFF — it will balance but not stop itself rolling");
+        }
       } else {
         Serial.printf("Motor Output: ARM REJECTED (#ARM reason=%d)\n", (int)reason);
       }
@@ -1713,24 +1719,10 @@ void loop() {
             continue;  // reject replayed/backwards non-zero sensor timestamp
           }
 
-          // Gyro Y axis = pitch rate. Sign: positive = tilting forward.
-          // IMU is mounted upside down, so negate to match pitch orientation correction.
-          gyroPitchRate = -gy * IMU_MOUNT_YAW180_SIGN;
           gyroRollRate = gx * IMU_MOUNT_YAW180_SIGN;
           imuBusStats.gyro++;
           recGyroSeq = recGyroSeq + 1;
 
-          unsigned long nowGyroMicros = micros();
-          if (lastGyroMicros > 0) {
-            float dt = (nowGyroMicros - lastGyroMicros) / 1000000.0f;
-            if (dt > 0.0f && dt < 0.03f) {
-              float rollRad = roll * (PI / 180.0f);
-              imuVelocity += gyroPitchRate * WHEEL_RADIUS * velScale * cosf(rollRad) * dt;
-              imuVelocity *= (1.0f - VEL_DECAY);
-              imuVelocity = constrain(imuVelocity, -VELOCITY_MAX, VELOCITY_MAX);
-            }
-          }
-          lastGyroMicros = nowGyroMicros;
         }
       }
       const unsigned long drainUs = micros() - drainStartUs;
@@ -1849,9 +1841,7 @@ void loop() {
       imuTimeoutActive = true;
       firstImuDataReceived = false;
       firstImuDataTime = 0;
-      imuVelocity = 0.0f;
       gyroRollRate = 0.0f;
-      lastGyroMicros = 0;
       if (expectedStartupReset) {
         Serial.println("\nℹ️  BNO085 startup reset acknowledged — queuing report re-enable...");
       } else {
@@ -1903,7 +1893,7 @@ void loop() {
   // so vL/vR and R: Vel/RawVel are live even while disarmed for sign verification.
   serviceNonblockingVescLink(true);
   
-  // === CHANGED === Use real nonblocking VESC encoder velocity (instead of pitch-rate imuVelocity).
+  // === CHANGED === Use real nonblocking VESC encoder velocity for the speed loop.
   float velocityFeedback = motor_link_is_fresh(&motorLinkState, millis(), MOTOR_LINK_TIMEOUT_MS)
     ? constrain(filteredVelocity, -2.0f, 2.0f) : 0.0f;
   if (!wheelMatchEnabled || !motorOutputEnabled ||
@@ -1957,9 +1947,9 @@ void loop() {
     if (!streamData && velocityDebugCounter >= 5) {
       velocityDebugCounter = 0;
       float velocityError = velocitySetpoint - velocityFeedback;
-      Serial.printf("🔍 VEL: imu=%.3f vescRaw=%.3f vescFilt=%.3f err=%.3f angleFromVel=%.4f° setpt=%.3f totalSetpt=%.2f° scale=%.2f\n",
+      Serial.printf("🔍 VEL: imu=%.3f vescRaw=%.3f vescFilt=%.3f err=%.3f angleFromVel=%.4f° setpt=%.3f totalSetpt=%.2f°\n",
                    velocityFeedback, avgVelocity, filteredVelocity, velocityError, angleSetpointFromVel,
-                   velocitySetpoint, baseSetpoint + angleSetpointFromVel, velScale);
+                   velocitySetpoint, baseSetpoint + angleSetpointFromVel);
     }
     static int signVerificationCounter = 0;
     signVerificationCounter++;
@@ -2162,7 +2152,9 @@ void loop() {
         telemetrySentCount++;
         telemetrySeq++;
         float angleError = roll - angleSetpoint;
-        float yawError = yaw - yawSetpoint;
+        float yawError = yaw - (float)yawSetpoint;
+        while (yawError > 180.0f) yawError -= 360.0f;
+        while (yawError < -180.0f) yawError += 360.0f;
         const char* modeStr = (controlMode == MODE_DIAGNOSTIC) ? "DIAG" : "PID";
         // Seq/ms distinguish "firmware never generated" vs "host delivered late".
         Serial.printf("R:%.2f,P:%.2f,Y:%.2f,AI:%.2f,Err:%.2f,YawErr:%.2f,Vel:%.3f,RawVel:%.3f,VelSet:%.3f,VelPID:%.3f,RollOut:%.2f,YawOut:%.2f,Left:%.2f,Right:%.2f,Setpt:%.2f,Mode:%s,Yaw:%s,Log:%s,GyroRate:%.4f,Seq:%lu,Ms:%lu,LoopUs:%lu,MaxLoopUs:%lu,Arm:%d\n",
@@ -2200,6 +2192,13 @@ void loop() {
         lastIMUWarning = millis();
       }
     }
+  }
+
+  // Warn only. Cutting the motors here would make the robot fall.
+  if (battery_update(&battery, battery_lower_reading(vescLeftStatus.vin_v, vescRightStatus.vin_v), millis()) &&
+      Serial.availableForWrite() >= 120) {
+    battery_warned(&battery, millis());
+    Serial.printf("⚠️  BATTERY LOW: %.1f V — support the robot, disarm and charge\n", battery.volts);
   }
 
   // Link health at 1 Hz while streaming, so GUI logs prove both VESCs were answering.
@@ -2375,16 +2374,9 @@ void handleCommand(char cmd) {
       if (FORCE_SINGLE_LOOP_MODE) {
         Serial.println("Velocity loop disabled by FORCE_SINGLE_LOOP_MODE (compile-time)");
       } else {
-        useVelocityLoop = !useVelocityLoop;
-        if (useVelocityLoop) {
-          rearmVelocityPID();
-          Serial.println("Velocity loop ENABLED");
-        } else {
-          velocityPID.SetMode(MANUAL);
-          angleSetpointFromVel = 0.0;
-          lastAngleSetpointFromVel = 0.0;
-          Serial.println("Velocity loop DISABLED (single-loop mode)");
-        }
+        setVelocityLoop(!useVelocityLoop);
+        Serial.println(useVelocityLoop ? "Velocity loop ENABLED ('k' saves this)"
+                                       : "Velocity loop DISABLED (single-loop mode)");
       }
       break;
 
@@ -2435,18 +2427,6 @@ void handleCommand(char cmd) {
       Serial.println("Velocity Kd is always 0 (PI only controller)");
       break;
 
-    case 'n':
-    case 'N':
-      if (cmd == 'n') {
-        velScale -= (fineAdjust ? VEL_SCALE_STEP_FINE : VEL_SCALE_STEP_COARSE);
-      } else {
-        velScale += (fineAdjust ? VEL_SCALE_STEP_FINE : VEL_SCALE_STEP_COARSE);
-      }
-      if (velScale < 0.1f) velScale = 0.1f;
-      if (velScale > 5.0f) velScale = 5.0f;
-      Serial.printf("VEL_SCALE = %.2f (%s)\n", velScale, (cmd == 'n') ? "decreased" : "increased");
-      break;
-    
     // ANGLE PID TUNING
     case 'p':
       Kp -= (fineAdjust ? KP_STEP_FINE : KP_STEP_COARSE); if (Kp < 0) Kp = 0;
@@ -2532,18 +2512,6 @@ void handleCommand(char cmd) {
       break;
     
     // MIN CURRENT (deadzone) CONTROL
-    case 'q':
-      minCurrent -= (fineAdjust ? MINCURRENT_STEP_FINE : MINCURRENT_STEP_COARSE); 
-      if (minCurrent < 0.0) minCurrent = 0.0;
-      Serial.printf("Min Current = %.3fA (decreased)\n", minCurrent);
-      break;
-    
-    case 'Q':
-      minCurrent += (fineAdjust ? MINCURRENT_STEP_FINE : MINCURRENT_STEP_COARSE); 
-      if (minCurrent > 2.0) minCurrent = 2.0;  // Cap at 2.0A (reasonable max for deadzone)
-      Serial.printf("Min Current = %.3fA (increased)\n", minCurrent);
-      break;
-
     // SAVE SETTINGS
     case 'k':
     case 'K':
@@ -2564,6 +2532,7 @@ void handleCommand(char cmd) {
       }
       if (loadSettings()) {
         loadWheelMatch();
+        setVelocityLoop(loadVelocityLoopEnabled());
         applyBalanceTunings();
         balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
         velocityPID.SetTunings(Kp_vel, Ki_vel, Kd_vel);
@@ -2721,14 +2690,14 @@ void handleCommand(char cmd) {
 void sendSyncData() {
   Serial.printf("SYNC:Kp=%.3f,Ki=%.3f,Kd=%.3f,Kp_vel=%.3f,Ki_vel=%.3f,Kd_vel=%.3f,"
                 "Kp_yaw=%.3f,Ki_yaw=%.3f,Kd_yaw=%.3f,setpoint=%.3f,maxCurrent=%.2f,"
-                "minCurrent=%.2f,angleFilterAlpha=%.3f,velScale=%.3f,"
+                "angleFilterAlpha=%.3f,"
                 "velSetpoint=%.3f,yawEnabled=%d,fineAdjust=%d,useVelLoop=%d,"
                 "leftMotorSign=%.1f,rightMotorSign=%.1f,leftVelSign=%.1f,rightVelSign=%.1f\n",
                 Kp, Ki, Kd,
                 Kp_vel, Ki_vel, Kd_vel,
                 Kp_yaw, Ki_yaw, Kd_yaw,
                 baseSetpoint, maxCurrent,
-                minCurrent, angleFilterAlpha, velScale,
+                angleFilterAlpha,
                 velocitySetpoint, yawControlEnabled ? 1 : 0, fineAdjust ? 1 : 0, useVelocityLoop ? 1 : 0,
                 LEFT_MOTOR_DIRECTION_SIGN, RIGHT_MOTOR_DIRECTION_SIGN,
                 LEFT_VELOCITY_SIGN, RIGHT_VELOCITY_SIGN);
@@ -2761,11 +2730,11 @@ void printTuningValues() {
   Serial.printf("  useVelocityLoop: %s  (v to toggle, OFF = single-loop mode)\n", useVelocityLoop ? "ON" : "OFF");
   Serial.printf("  Motor Output: %s (o to toggle dry-run)\n", motorOutputEnabled ? "ENABLED" : "DISABLED");
   Serial.printf("  Velocity Kp: %.3f  Velocity Ki: %.3f  Velocity Kd: %.3f (always 0)\n", Kp_vel, Ki_vel, Kd_vel);
-  Serial.printf("  Velocity Setpoint: %.3f m/s  IMU Velocity: %.3f m/s  VESC Filt: %.3f m/s  VESC Raw: %.3f m/s\n",
-                velocitySetpoint, imuVelocity, filteredVelocity, avgVelocity);
+  Serial.printf("  Velocity Setpoint: %.3f m/s  VESC Filt: %.3f m/s  VESC Raw: %.3f m/s\n",
+                velocitySetpoint, filteredVelocity, avgVelocity);
   Serial.printf("  Velocity PID Output: %.3f° (angle offset, clamped to ±%.1f°, slew limited)\n", angleSetpointFromVel, VELOCITY_OUTPUT_MAX);
-  Serial.printf("  Velocity Deadband: ±%.3f m/s (wheel speed)  Filter time constant: %.3f s  VEL_SCALE: %.2f\n",
-                VELOCITY_DEADBAND, VELOCITY_FILTER_TAU_S, velScale);
+  Serial.printf("  Velocity Deadband: ±%.3f m/s (wheel speed)  Filter time constant: %.3f s\n",
+                VELOCITY_DEADBAND, VELOCITY_FILTER_TAU_S);
   Serial.println("ANGLE PID CONTROL (Inner Loop - Balance):");
   Serial.printf("  Angle Kp: %.2f  Angle Ki: %.2f  Angle Kd: %.3f (gyro-rate D, A per deg/s)\n", Kp, Ki, Kd);
   Serial.printf("  Angle Filter Alpha: %.2f (~%.0f Hz cutoff)\n", angleFilterAlpha, -logf(1.0f - angleFilterAlpha) / (2.0f * PI * (PID_SAMPLE_TIME_MS / 1000.0f)));
@@ -2881,7 +2850,6 @@ void downloadLogData() {
   Serial.printf("  Base Angle Setpoint: %.2f degrees\n", baseSetpoint);
   Serial.println("MOTOR SETTINGS:");
   Serial.printf("  Max Current: %.1f A\n", maxCurrent);
-  Serial.printf("  Min Current: %.1f A\n", minCurrent);
   Serial.printf("  Motor Direction Signs: Left=%.1f, Right=%.1f\n", LEFT_MOTOR_DIRECTION_SIGN, RIGHT_MOTOR_DIRECTION_SIGN);
   Serial.printf("  Velocity Signs: Left=%.1f, Right=%.1f\n", LEFT_VELOCITY_SIGN, RIGHT_VELOCITY_SIGN);
   Serial.println("SYSTEM INFO:");
@@ -2908,7 +2876,6 @@ bool loadSettings() {
   } else if (maxCurrent > BENCH_HARD_CURRENT_CEILING_A) {
     maxCurrent = BENCH_HARD_CURRENT_CEILING_A;
   }
-  minCurrent = settings.minCurrent;
   Kp_vel = settings.kp_vel;
   Ki_vel = settings.ki_vel;
   Kd_vel = settings.kd_vel;
@@ -2959,7 +2926,7 @@ void saveSettings() {
   settings.kd = Kd;
   settings.baseSetpoint = baseSetpoint;
   settings.maxCurrent = maxCurrent;
-  settings.minCurrent = minCurrent;
+  settings.unusedMinCurrent = 0.0f;
   settings.kp_vel = Kp_vel;
   settings.ki_vel = Ki_vel;
   settings.kd_vel = Kd_vel;
@@ -2976,6 +2943,29 @@ void saveSettings() {
   match.trimA = wheelMatch.trim_a;
   match.enabled = wheelMatchEnabled ? 1u : 0u;
   EEPROM.put(WHEEL_MATCH_EEPROM_ADDR, match);
+
+  SavedVelLoop velLoop;
+  velLoop.magic = VEL_LOOP_MAGIC;
+  velLoop.enabled = useVelocityLoop ? 1u : 0u;
+  EEPROM.put(VEL_LOOP_EEPROM_ADDR, velLoop);
+}
+
+// Off unless it was saved on. Settings saved by older firmware have no such slot.
+static bool loadVelocityLoopEnabled() {
+  SavedVelLoop saved;
+  EEPROM.get(VEL_LOOP_EEPROM_ADDR, saved);
+  return saved.magic == VEL_LOOP_MAGIC && saved.enabled == 1u;
+}
+
+static void setVelocityLoop(bool on) {
+  useVelocityLoop = on && !FORCE_SINGLE_LOOP_MODE;
+  if (useVelocityLoop) {
+    rearmVelocityPID();
+  } else {
+    velocityPID.SetMode(MANUAL);
+    angleSetpointFromVel = 0.0;
+    lastAngleSetpointFromVel = 0.0;
+  }
 }
 
 static void loadWheelMatch() {

@@ -159,7 +159,7 @@ class TestSyncParsing:
     
     def test_parse_sync_data(self):
         """Test parsing SYNC: line with all parameters."""
-        line = "SYNC:Kp=1.50,Ki=0.00,Kd=0.060,Kp_vel=1.00,Ki_vel=0.00,Kd_vel=0.00,Kp_yaw=0.00,Ki_yaw=0.00,Kd_yaw=0.00,setpoint=-0.84,maxCurrent=0.50,minCurrent=0.00,angleFilterAlpha=0.25,velScale=1.00,velSetpoint=0.00,yawEnabled=0,fineAdjust=0,useVelLoop=0"
+        line = "SYNC:Kp=1.50,Ki=0.00,Kd=0.060,Kp_vel=1.00,Ki_vel=0.00,Kd_vel=0.00,Kp_yaw=0.00,Ki_yaw=0.00,Kd_yaw=0.00,setpoint=-0.84,maxCurrent=0.50,angleFilterAlpha=0.25,velSetpoint=0.00,yawEnabled=0,fineAdjust=0,useVelLoop=0"
         
         self.comms._process_line(line)
         data = self.comms.get_data()
@@ -173,7 +173,6 @@ class TestSyncParsing:
         assert data['tuning']['angle_setpoint'] == pytest.approx(-0.84)
         assert data['tuning']['max_current'] == pytest.approx(0.50)
         assert data['tuning']['angle_filter_alpha'] == pytest.approx(0.25)
-        assert data['tuning']['vel_scale'] == pytest.approx(1.00)
         assert data['tuning']['velocity_setpoint'] == pytest.approx(0.00)
         assert data['tuning']['yaw_control_enabled'] is False
         assert data['tuning']['fine_adjust'] is False

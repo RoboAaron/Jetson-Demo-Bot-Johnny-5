@@ -93,13 +93,11 @@ class SerialReader:
             # Common parameters
             'angle_setpoint': 0.0,
             'max_current': 6.0,
-            'min_current': 0.3,
             'deadband': 0.0,
             'velocity_damping': 0.0,
             'drive_offset': 0.0,
             # Velocity control (Phase 1)
             'velocity_setpoint': 0.0,  # Target velocity in m/s
-            'vel_scale': 1.0,          # IMU velocity estimator scale (n/N)
             'use_vel_loop': False,   # Velocity loop ON/OFF (cascaded mode)
             'motor_output_enabled': None,  # UNKNOWN until authoritative firmware status arrives
             'fine_adjust': False,  # When True, firmware uses smaller step sizes for live param keys
@@ -399,10 +397,8 @@ class SerialReader:
             'w': 'Decrease Velocity Kp', 'W': 'Increase Velocity Kp',
             'e': 'Decrease Velocity Ki', 'E': 'Increase Velocity Ki',
             'r': 'Velocity Kd (disabled - PI only)', 'R': 'Velocity Kd (disabled - PI only)',
-            'n': 'Decrease VEL_SCALE', 'N': 'Increase VEL_SCALE',
             # Motor settings
             'm': 'Decrease Max Current', 'M': 'Increase Max Current',
-            'q': 'Decrease Min Current', 'Q': 'Increase Min Current',
             'z': 'Decrease Angle Setpoint', 'Z': 'Increase Angle Setpoint',
             # Save/Load Settings
             'k': 'Save Settings', 'K': 'Save Settings',
@@ -865,8 +861,6 @@ class SerialReader:
             # Other specific patterns
             (r'Max Current:\s+([\d.]+)A', 'max_current'),
             (r'Max Current\s*=\s*([\d.]+)A', 'max_current'),
-            (r'Min Current:\s+([\d.]+)A', 'min_current'),
-            (r'Min Current\s*=\s*([\d.]+)A', 'min_current'),
             (r'Angle Filter Alpha\s*=\s*([\d.]+)', 'angle_filter_alpha'),
             (r'Angle Filter Alpha:\s+([\d.]+)', 'angle_filter_alpha'),
             (r'Angle Setpoint:\s+([-\d.]+)', 'angle_setpoint'),
@@ -876,7 +870,6 @@ class SerialReader:
             (r'Deadband\s*=\s*([\d.]+)°', 'deadband'),
             (r'Drive Offset:\s+([-\d.]+)°', 'drive_offset'),
             (r'Drive Offset\s*=\s*([-\d.]+)°', 'drive_offset'),
-            (r'VEL_SCALE\s*=\s*([-\d.]+)', 'vel_scale'),
             (r'Yaw Setpoint:\s+([-\d.]+)°', 'yaw_setpoint'),
             (r'Yaw Control:\s+(\w+)', 'yaw_control_enabled'),  # Will parse "ENABLED" or "DISABLED"
             (r'useVelocityLoop:\s+(\w+)', 'use_vel_loop'),     # "ON" or "OFF"
@@ -973,6 +966,9 @@ class SerialReader:
                   'REJECTED while armed' in line):
                 # Do NOT overwrite motor_output_enabled on ARM REJECTED; wait for authoritative Arm:0/1.
                 new_safety_event = line.strip()
+            elif 'ARMED WITH VELOCITY LOOP OFF' in line or 'BATTERY LOW' in line:
+                # Warnings only: the motors are still on.
+                new_safety_event = line.strip()
             elif ('Fault latches cleared' in line or
                   'IMU_RESET:' in line or
                   'Motor Output: ENABLED' in line or
@@ -1059,7 +1055,7 @@ class SerialReader:
         """Parse SYNC line from firmware and update all tuning values
         Format: SYNC:Kp=1.50,Ki=0.00,Kd=0.03,Kp_vel=1.00,Ki_vel=0.00,Kd_vel=0.00,
                 Kp_yaw=0.00,Ki_yaw=0.00,Kd_yaw=0.00,setpoint=-0.70,maxCurrent=6.50,
-                minCurrent=0.00,angleFilterAlpha=0.25,velScale=1.00,
+                angleFilterAlpha=0.25,
                 velSetpoint=0.00,yawEnabled=1,fineAdjust=0,useVelLoop=0
         """
         self._debug_log(f"Parsing SYNC data: {line[:80]}...")
@@ -1075,9 +1071,7 @@ class SerialReader:
             'Kd_yaw': 'Kd_yaw',
             'setpoint': 'angle_setpoint',
             'maxCurrent': 'max_current',
-            'minCurrent': 'min_current',
             'angleFilterAlpha': 'angle_filter_alpha',
-            'velScale': 'vel_scale',
             'velSetpoint': 'velocity_setpoint',
             'yawEnabled': 'yaw_control_enabled',
             'fineAdjust': 'fine_adjust',
@@ -1511,7 +1505,6 @@ class RobotTuningGUI:
         # Velocity PID Tuning (P-only for initial tuning, Kd always 0)
         self.create_param_control(velocity_frame, "Vel Kp", 'w', 'W', 'Kp_vel', 0.05)
         self.create_param_control(velocity_frame, "Vel Ki", 'e', 'E', 'Ki_vel', 0.01)
-        self.create_param_control(velocity_frame, "VEL_SCALE", 'n', 'N', 'vel_scale', 0.1)
         # Note: Keep Ki=0 for initial tuning (P-only). Vel Kd is always 0 (PI only controller)
         vel_kd_frame = ttk.Frame(velocity_frame)
         vel_kd_frame.pack(fill=tk.X, pady=2)
@@ -1525,7 +1518,6 @@ class RobotTuningGUI:
         motor_frame.pack(fill=tk.X, pady=3)
         
         self.create_param_control(motor_frame, "Max Current", 'm', 'M', 'max_current', 0.5)
-        self.create_param_control(motor_frame, "Min Current", 'q', 'Q', 'min_current', 0.1)
         # Angle Setpoint: Target roll angle for balance (typically -3° to +3°, not necessarily 0°)
         self.create_param_control(motor_frame, "Angle Setpt", 'z', 'Z', 'angle_setpoint', 0.1)
         
@@ -1719,6 +1711,8 @@ class RobotTuningGUI:
     def toggle_connection(self):
         """Connect or disconnect"""
         if self.serial_reader.connected:
+            if not self.confirm_leave_robot("Disconnect"):
+                return
             self.serial_reader.disconnect()
             self.connect_btn.config(text="Connect", bg="SystemButtonFace")
             self.status_label.config(text="Disconnected", foreground="red")
@@ -1758,6 +1752,34 @@ class RobotTuningGUI:
                 self.serial_reader.send_command('@')
                 self.show_status_message("Stream ON + syncing…", duration=2500, color="blue")
     
+    def confirm_leave_robot(self, action):
+        """Ask before losing contact with an armed robot. Returns True if it is OK to go ahead.
+
+        Leaving does not disarm it, and disarming makes it fall, so the choice is the user's.
+        """
+        if self.serial_reader.get_data()['tuning'].get('motor_output_enabled') is not True:
+            return True
+        choice = messagebox.askyesnocancel(
+            "Robot is still armed",
+            "The robot is still ARMED. It keeps balancing after you leave, and you can't stop it from here.\n\n"
+            f"Yes: disarm, then {action.lower()}. HOLD THE ROBOT FIRST, it will fall.\n"
+            f"No: {action.lower()} and leave it balancing.\n"
+            "Cancel: go back.",
+            icon='warning', default='cancel')
+        if choice is None:
+            return False
+        if choice is False:
+            return True
+        self.serial_reader.send_command('#DISARM\n')
+        deadline = time.time() + 1.5
+        while time.time() < deadline:
+            if self.serial_reader.get_data()['tuning'].get('motor_output_enabled') is False:
+                return True
+            time.sleep(0.05)
+        messagebox.showerror("Not disarmed", "The robot did not confirm that it disarmed. Staying connected.\n\n"
+                             "Hold the robot and press KILL, or switch off the battery.")
+        return False
+
     def toggle_logging(self):
         """Toggle logging on/off"""
         enabled = self.serial_reader.toggle_logging()
@@ -1817,7 +1839,6 @@ Velocity Control (Phase 1 Cascaded):
   w/W - Decrease/Increase Velocity Kp
   e/E - Decrease/Increase Velocity Ki
   r/R - Velocity Kd (disabled - PI only controller, always 0)
-  n/N - Decrease/Increase VEL_SCALE
   0 - Stop (set velocity setpoint to 0.0)
 
 Yaw PID (Rotation):
@@ -1828,7 +1849,6 @@ Yaw PID (Rotation):
 
 Motor Settings:
   m/M - Decrease/Increase Max Current
-  q/Q - Decrease/Increase Min Current
   z/Z - Decrease/Increase Angle Setpoint
   t/T - Toggle Fine Adjust (smaller steps for all ↑/↓ params when ON)
 
@@ -1966,7 +1986,7 @@ GUI Features:
                 formatted = f"{value:.2f}"
             elif key in ['Kd', 'Kd_yaw']:
                 formatted = f"{value:.3f}"
-            elif key in ['max_current', 'min_current']:
+            elif key in ['max_current']:
                 formatted = f"{value:.1f}A"
             elif key in ['angle_setpoint', 'drive_offset']:
                 formatted = f"{value:.2f}°"
@@ -2064,6 +2084,8 @@ GUI Features:
                 if event_text:
                     is_fault = (event_text.startswith('IMU_DIAG:') or
                                 'REJECTED' in event_text or
+                                'VELOCITY LOOP OFF' in event_text or
+                                'BATTERY LOW' in event_text or
                                 'LATCH' in event_text or
                                 'STALL' in event_text or
                                 'LOST' in event_text or
@@ -2245,6 +2267,8 @@ def main():
     def on_closing():
         """Handle window close event"""
         if app.serial_reader.connected:
+            if not app.confirm_leave_robot("Close"):
+                return
             app.serial_reader.disconnect()
         root.destroy()
     

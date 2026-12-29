@@ -86,6 +86,7 @@ python3 robot_tuning_gui.py
 1. **Connect to the robot**
    - Select the Teensy from the **Device** dropdown (e.g. `/dev/ttyACM0` on Linux). Click **Refresh** if the port is missing.
    - Click **Connect**. Status should turn green (**Connected**).
+   - Closing or disconnecting does **not** disarm the robot. If it is armed, the GUI asks whether to disarm first (hold the robot: it will fall), leave it balancing, or go back.
 
 2. **Logging**
    - Use **Toggle Log** to start/stop saving a timestamped log file. Logs are written to `tuning_code/logs/robot_log_YYYYMMDD_HHMMSS.txt`.
@@ -96,7 +97,7 @@ python3 robot_tuning_gui.py
    - **Angle setpoint**: Use the **Angle Setpoint** ▼/▲ (or keys `z`/`Z`) to set target pitch (e.g. 0° for upright).
    - **Angle PID**: Use ▼/▲ on Angle Kp, Ki, Kd (or `p`/`P`, `i`/`I`, `d`/`D`) to tune stand/floor balance. Follow `teensy_balance_cascaded/TUNING_RECOMMENDATIONS.md`.
    - **Max Current**: ▼/▲ (or `m`/`M`) to limit motor current.
-   - **Velocity loop** (after angle loop is stable): Click **Toggle (v)** (or press `v`) to enable. Use **Vel Setpoint** ▼/▲ (or `6`/`V`) to change target velocity; **Stop (0)** sets velocity to 0.
+   - **Velocity loop** (after angle loop is stable): Click **Toggle (v)** (or press `v`) to enable. Press `k` to keep it on after a restart; arming with it off shows a warning. Use **Vel Setpoint** ▼/▲ (or `6`/`V`) to change target velocity; **Stop (0)** sets velocity to 0.
    - **Velocity PID**: Vel Kp / Vel Ki ▼/▲ (or `w`/`W`, `e`/`E`) when tuning the velocity loop.
 
 4. **Save to robot**

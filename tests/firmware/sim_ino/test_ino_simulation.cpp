@@ -1309,6 +1309,126 @@ static bool test_recorder_survives_closed_gui_and_reports_unrecorded_runs() {
     return true;
 }
 
+// A step that lands a few microseconds early must not subtract the gyro damping twice.
+static bool test_damping_applied_once_when_step_lands_early() {
+    boot_and_settle();
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    for (int i = 0; i < 100; ++i) step_world(2, 0.0f);
+    CHECK(motorOutputEnabled);
+    const double kp0 = Kp, ki0 = Ki, kd0 = Kd;
+    const float max0 = maxCurrent;
+    Kp = 1.5; Ki = 0.0; Kd = 0.06; maxCurrent = 3.0f;
+    applyBalanceTunings();
+    balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
+    gyroRollRate = 10.0f * PI / 180.0f;
+    angleInput = 0.0f;
+    angleSetpoint = 0.0f;
+    // Interrupts land just after a millisecond edge; one arrives just before the next edge.
+    sim::now_us = (sim::now_us / 1000) * 1000 + 4;
+    anglePIDTimer.tick();
+    const uint32_t gaps[] = {2000, 1994, 2006, 2000};
+    for (uint32_t gap : gaps) {
+        sim::advance_us(gap);
+        anglePIDTimer.tick();
+        CHECK(std::fabs(motorCurrent + 0.6f) < 1e-3f);
+    }
+    Kp = kp0; Ki = ki0; Kd = kd0; maxCurrent = max0;
+    applyBalanceTunings();
+    balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
+    return true;
+}
+
+static bool test_velocity_loop_is_saved_and_arming_without_it_warns() {
+    boot_and_settle();
+    CHECK(!useVelocityLoop);
+    sim::clear_tx();
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled && tx_contains("ARMED WITH VELOCITY LOOP OFF"));
+    sim::inject_rx("#DISARM\n");
+    step_world(10, 0.0f);
+
+    sim::inject_rx("v"); step_world(10, 0.0f);
+    sim::inject_rx("k"); step_world(10, 0.0f);
+    CHECK(useVelocityLoop);
+    // Load restores it, and so does a restart
+    sim::inject_rx("v"); step_world(10, 0.0f);
+    CHECK(!useVelocityLoop && angleSetpointFromVel == 0.0);
+    sim::inject_rx("g"); step_world(10, 0.0f);
+    CHECK(useVelocityLoop && velocityPID.mode == AUTOMATIC);
+    boot_and_settle();
+    CHECK(useVelocityLoop && velocityPID.mode == AUTOMATIC);
+    sim::clear_tx();
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled && !tx_contains("ARMED WITH VELOCITY LOOP OFF"));
+    sim::inject_rx("#DISARM\n");
+    step_world(10, 0.0f);
+
+    // Saving with it off sticks too, and gains saved by older firmware load with it off
+    sim::inject_rx("v"); step_world(10, 0.0f);
+    sim::inject_rx("k"); step_world(10, 0.0f);
+    boot_and_settle();
+    CHECK(!useVelocityLoop);
+    EEPROM.put(VEL_LOOP_EEPROM_ADDR, (uint32_t)0xFFFFFFFFu);
+    CHECK(loadSettings() && !loadVelocityLoopEnabled());
+    EEPROM.put(0, (uint32_t)0);
+    EEPROM.put(WHEEL_MATCH_EEPROM_ADDR, (uint32_t)0);
+    return true;
+}
+
+static bool test_low_battery_warns_and_blocks_arming_but_never_disarms() {
+    boot_and_settle();
+    auto run = [](float l, float r, int ms) {
+        vescLeftStatus.vin_v = l;
+        vescRightStatus.vin_v = r;
+        for (int i = 0; i < ms / 10; ++i) step_world(10, 0.0f);
+    };
+    // The lower reading decides, and the message says what it is
+    run(35.5f, 34.4f, 20);
+    sim::clear_tx();
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(!motorOutputEnabled && tx_contains("ARM REJECTED — BATTERY LOW 34.4 V"));
+
+    // Healthy: arms, and a short dip under load says nothing
+    run(37.8f, 36.8f, 20);
+    sim::clear_tx();
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    run(35.0f, 34.0f, 1000);
+    run(37.0f, 36.2f, 500);
+    CHECK(!tx_contains("BATTERY LOW"));
+
+    // Staying low warns, repeats every 10 s, and leaves the motors on
+    run(36.0f, 34.0f, 2500);
+    CHECK(tx_contains("BATTERY LOW: 34.0 V"));
+    CHECK(motorOutputEnabled);
+    sim::clear_tx();
+    run(36.0f, 34.0f, 5000);
+    CHECK(!tx_contains("BATTERY LOW"));
+    run(36.0f, 34.0f, 6000);
+    CHECK(tx_contains("BATTERY LOW") && motorOutputEnabled);
+
+    // No reading yet is "unknown", not "empty"
+    CHECK(!battery_blocks_arm(battery_lower_reading(0.0f, 0.0f)));
+    CHECK(battery_lower_reading(36.0f, 0.0f) == 36.0f);
+    return true;
+}
+
+static bool test_heading_error_wraps_in_telemetry() {
+    boot_and_settle();
+    sim::inject_rx("!");
+    step_world(10, 0.0f);
+    yawSetpoint = yaw + 350.0f;
+    sim::clear_tx();
+    for (int i = 0; i < 10; ++i) step_world(10, 0.0f);
+    CHECK(tx_contains("YawErr:10.00"));
+    return true;
+}
+
 int main() {
     std::printf("=== PC .ino Simulation Tests ===\n\n");
     RUN_TEST(test_boot_clean_no_false_fault);
@@ -1344,6 +1464,10 @@ int main() {
     RUN_TEST(test_recorder_wraps_and_hold_survives_rearm);
     RUN_TEST(test_recorder_captures_tipover_and_pauses_download_when_armed);
     RUN_TEST(test_recorder_survives_closed_gui_and_reports_unrecorded_runs);
+    RUN_TEST(test_damping_applied_once_when_step_lands_early);
+    RUN_TEST(test_velocity_loop_is_saved_and_arming_without_it_warns);
+    RUN_TEST(test_low_battery_warns_and_blocks_arming_but_never_disarms);
+    RUN_TEST(test_heading_error_wraps_in_telemetry);
 
     std::printf("\nResults: Total=%d Passed=%d Failed=%d\n",
                 g_run, g_run - g_failed, g_failed);

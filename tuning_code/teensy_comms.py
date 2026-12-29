@@ -21,7 +21,7 @@ Telemetry formats parsed (all start with 'R:'):
 
 Jetson motion command sent TO the Teensy:
   #VEL=<m/s>,STEER=<rad/s>    (newline terminated)
-  Requires Teensy firmware support — see firmware/teensy_balance_cascaded/.
+  Requires Teensy firmware support — see teensy_balance_cascaded/.
 
 Optional callbacks (called from the reader thread, not the main thread):
   on_disconnect()          fired when the link goes away unexpectedly
@@ -216,12 +216,10 @@ class TeensyComms:
             # Common
             'angle_setpoint': 0.0,
             'max_current': 6.0,
-            'min_current': 0.3,
             'deadband': 0.0,
             'velocity_damping': 0.0,
             'drive_offset': 0.0,
             'velocity_setpoint': 0.0,
-            'vel_scale': 1.0,
             'use_vel_loop': False,
             'fine_adjust': False,
             'motor_output_enabled': None,  # Unknown until authoritative firmware status arrives
@@ -507,7 +505,7 @@ class TeensyComms:
         """Send a Jetson velocity+steering setpoint to the Teensy.
 
         Sends: #VEL=<vel_mps>,STEER=<steer_rads>\n
-        The Teensy firmware parses '#' lines (see firmware/teensy_balance_cascaded/).
+        The Teensy firmware parses '#' lines (see teensy_balance_cascaded/).
 
         Args:
             vel_mps:    forward velocity in m/s  (negative = reverse)
@@ -551,7 +549,7 @@ class TeensyComms:
             'y': 'Decrease Yaw Kp',     'Y': 'Increase Yaw Kp',
             'u': 'Decrease Yaw Ki',     'U': 'Increase Yaw Ki',
             'h': 'Decrease Yaw Kd',     'H': 'Increase Yaw Kd',
-            'n': 'Toggle Yaw Control',  'N': 'Toggle Yaw Control',
+            'f': 'Toggle Yaw Control',
             'd': 'Toggle Diagnostic',
             '7': 'Toggle Dither',       '8': 'Switch IMU Bus Speed (100/400 kHz)',
             '9': 'Toggle Wheel Match',  '5': 'Forget Wheel Match',
@@ -562,7 +560,6 @@ class TeensyComms:
             's': 'Stop Logging',        'S': 'Stop Logging',
             'b': 'Download Log',        'B': 'Download Log',
             'c': 'Clear Log Buffer',    'C': 'Clear Log Buffer',
-            'q': 'Reduce I2C Speed',    'Q': 'Reduce I2C Speed',
             'o': 'Disarm Motor Output (legacy o)',
             'O': 'Disarm Motor Output (legacy o)',
             '#ARM': 'Arm Motor Output (#ARM)',
@@ -1026,9 +1023,7 @@ class TeensyComms:
             'Kp_vel': 'Kp_vel', 'Ki_vel': 'Ki_vel', 'Kd_vel': 'Kd_vel',
             'Kp_yaw': 'Kp_yaw', 'Ki_yaw': 'Ki_yaw', 'Kd_yaw': 'Kd_yaw',
             'setpoint': 'angle_setpoint', 'maxCurrent': 'max_current',
-            'minCurrent': 'min_current',
             'angleFilterAlpha': 'angle_filter_alpha',
-            'velScale': 'vel_scale',
             'velSetpoint': 'velocity_setpoint',
             'yawEnabled': 'yaw_control_enabled',
             'fineAdjust': 'fine_adjust',
