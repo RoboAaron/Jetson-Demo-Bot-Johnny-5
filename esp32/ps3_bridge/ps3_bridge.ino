@@ -21,6 +21,11 @@
  *   4. Power-cycle the PS3 controller; it should connect within a few seconds.
  *      LED 1 on the controller will stay solid when paired.
  *
+ * ── Low-battery rumble (optional) ──────────────────────────────────────────
+ * Wire Teensy pin 29 to ESP32 GPIO 16, and GND to GND. The controller buzzes
+ * briefly every 10 s when the robot battery is low, and strongly every 2 s when
+ * it is critical. Works with the ESP32 plugged into the Jetson or on its own.
+ *
  * ── Output format ──────────────────────────────────────────────────────────
  * JSON line sent at OUTPUT_HZ (default 20 Hz):
  *   {"lx":<-1..1>,"ly":<-1..1>,"rx":<-1..1>,"ry":<-1..1>,
@@ -39,21 +44,26 @@
  */
 
 #include <Ps3Controller.h>
+#include "battery_link.h"
 
 // ── Configuration ─────────────────────────────────────────────────────────
 static const int   OUTPUT_HZ        = 20;     // JSON output rate
 static const float DEADZONE         = 0.08f;  // joystick centre deadband (normalised)
 static const int   LED_PIN          = 2;      // built-in LED (most ESP32 dev boards)
+static const int   TEENSY_RX_PIN    = 16;     // battery status from Teensy pin 29
+static const int   TEENSY_TX_PIN    = 17;     // reserved, not wired yet
 
 // ── Globals ───────────────────────────────────────────────────────────────
 static bool        g_connected      = false;
 static unsigned long g_lastOutput   = 0;
+static BatteryLink g_battery        = {};
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
-// Normalise PS3 raw axis byte (0–255, centre ~128) to -1.0 … +1.0 with deadzone.
+// Normalise a stick axis to -1.0 … +1.0 with deadzone. The ps3Controller library
+// reports int8_t values centred on 0 (-128 … 127), not raw 0–255 bytes.
 static float normalise(int raw) {
-    float v = (raw - 128) / 127.0f;
+    float v = raw / 127.0f;
     if (v > 1.0f)  v = 1.0f;
     if (v < -1.0f) v = -1.0f;
     if (fabsf(v) < DEADZONE) v = 0.0f;
@@ -78,6 +88,7 @@ void onDisconnect() {
 
 void setup() {
     Serial.begin(115200);
+    Serial2.begin(115200, SERIAL_8N1, TEENSY_RX_PIN, TEENSY_TX_PIN);
     pinMode(LED_PIN, OUTPUT);
     digitalWrite(LED_PIN, LOW);
 
@@ -95,6 +106,14 @@ void setup() {
 
 void loop() {
     unsigned long now = millis();
+
+    while (Serial2.available() > 0) batlink_feed(&g_battery, (char)Serial2.read(), now);
+    float intensity;
+    int durationMs;
+    if (g_connected && batlink_rumble_due(&g_battery, now, &intensity, &durationMs)) {
+        Ps3.setRumble(intensity, durationMs);
+    }
+
     if (now - g_lastOutput < (1000 / OUTPUT_HZ)) return;
     g_lastOutput = now;
 
@@ -106,7 +125,7 @@ void loop() {
 
     // Read axes
     float lx =  normalise(Ps3.data.analog.stick.lx);
-    float ly = -normalise(Ps3.data.analog.stick.ly); // PS3 Y: up = low byte value
+    float ly = -normalise(Ps3.data.analog.stick.ly); // PS3 Y: up = negative
     float rx =  normalise(Ps3.data.analog.stick.rx);
     float ry = -normalise(Ps3.data.analog.stick.ry);
 

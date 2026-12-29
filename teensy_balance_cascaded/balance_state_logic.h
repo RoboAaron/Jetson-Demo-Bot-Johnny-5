@@ -1077,7 +1077,9 @@ static inline bool vesc_parse_get_values_status(const uint8_t* payload, size_t l
  * reading low acts first. The right one reads about 1.1 V below a multimeter. 0 V means no reading yet. */
 #define BATTERY_WARN_V 35.5f
 #define BATTERY_WARN_CLEAR_V 36.0f
-#define BATTERY_ARM_MIN_V 34.5f
+#define BATTERY_ARM_MIN_V 34.5f      /* also the "critical" level */
+#define BATTERY_CRITICAL_CLEAR_V 35.0f
+#define BATTERY_STALE_MS 2000u
 #define BATTERY_VALID_MIN_V 5.0f
 #define BATTERY_LOW_HOLD_MS 2000u
 #define BATTERY_REPEAT_MS 10000u
@@ -1089,7 +1091,12 @@ typedef struct {
     bool warned;
     unsigned long below_since_ms;
     unsigned long last_warn_ms;
+    bool critical_below;
+    bool critical;
+    unsigned long critical_since_ms;
 } BatteryState;
+
+typedef enum { BATTERY_UNKNOWN = 0, BATTERY_OK = 1, BATTERY_LOW = 2, BATTERY_CRITICAL = 3 } BatteryLevel;
 
 static inline float battery_lower_reading(float left_v, float right_v) {
     const bool left_ok = left_v >= BATTERY_VALID_MIN_V;
@@ -1108,7 +1115,17 @@ static inline bool battery_update(BatteryState* b, float volts, unsigned long no
     b->volts = volts;
     if (volts < BATTERY_VALID_MIN_V || volts >= BATTERY_WARN_CLEAR_V) {
         b->below = b->low = b->warned = false;
+        b->critical_below = b->critical = false;
         return false;
+    }
+    if (volts < BATTERY_ARM_MIN_V) {
+        if (!b->critical_below) {
+            b->critical_below = true;
+            b->critical_since_ms = now_ms;
+        }
+        if (now_ms - b->critical_since_ms >= BATTERY_LOW_HOLD_MS) b->critical = true;
+    } else if (!b->critical || volts >= BATTERY_CRITICAL_CLEAR_V) {
+        b->critical_below = b->critical = false;
     }
     if (volts < BATTERY_WARN_V) {
         if (!b->below) {
@@ -1125,6 +1142,27 @@ static inline bool battery_update(BatteryState* b, float volts, unsigned long no
 static inline void battery_warned(BatteryState* b, unsigned long now_ms) {
     b->warned = true;
     b->last_warn_ms = now_ms;
+}
+
+static inline BatteryLevel battery_level(const BatteryState* b) {
+    if (b->volts < BATTERY_VALID_MIN_V) return BATTERY_UNKNOWN;
+    if (b->critical) return BATTERY_CRITICAL;
+    return b->low ? BATTERY_LOW : BATTERY_OK;
+}
+
+/* Low: one short beep every 5 s. Critical: rapid beeping. */
+static inline bool battery_buzzer_on(BatteryLevel level, unsigned long now_ms) {
+    if (level == BATTERY_CRITICAL) return now_ms % 400u < 200u;
+    return level == BATTERY_LOW && now_ms % 5000u < 150u;
+}
+
+/* Status line for the ESP32: BAT,<volts>,<level>,<armed>*<XOR checksum>. Returns its length, 0 if it did not fit. */
+static inline int battery_format_line(char* out, size_t cap, const BatteryState* b, bool armed) {
+    int n = snprintf(out, cap, "BAT,%.1f,%d,%d", (double)b->volts, (int)battery_level(b), armed ? 1 : 0);
+    if (n < 0 || (size_t)n + 5 > cap) return 0;
+    uint8_t sum = 0;
+    for (int i = 0; i < n; ++i) sum ^= (uint8_t)out[i];
+    return n + snprintf(out + n, cap - (size_t)n, "*%02X\n", (unsigned)sum);
 }
 
 static inline void motor_link_record_fault(MotorLinkState* s, bool is_left, uint8_t fault_code) {

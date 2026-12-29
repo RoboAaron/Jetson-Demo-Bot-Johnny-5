@@ -207,6 +207,13 @@ VescStatus vescLeftStatus = {0.0f, 0.0f, 0u};
 VescStatus vescRightStatus = {0.0f, 0.0f, 0u};
 // A GET_VALUES reply is ~79 bytes; the Teensy 4.1 default UART RX buffer is 64.
 static BatteryState battery = {};
+// Low-battery buzzer: an ACTIVE buzzer module with its own transistor. A bare buzzer draws too much for a Teensy pin.
+// Do not use tone() here, because it takes a hardware timer alongside the 500 Hz balance step.
+const int8_t BUZZER_PIN = 30;
+const uint8_t BUZZER_ON = HIGH;  // LOW for modules marked "low level trigger"
+const uint8_t BUZZER_OFF = (BUZZER_ON == HIGH) ? LOW : HIGH;
+// Battery status to the ESP32: Teensy pin 29 (TX7) -> ESP32 GPIO 16. Harmless with nothing connected.
+#define BATTERY_LINK_SERIAL Serial7
 static uint8_t vescLeftRxMem[256];
 static uint8_t vescRightRxMem[256];
 static VescPollState vescLeftPoll = {}, vescRightPoll = {};
@@ -1118,6 +1125,15 @@ static void captureAndLogImuFaultDiag(uint32_t faultReason,
   flushPendingImuDiag();
 }
 
+// Lower of the two controllers' readings. A controller that has gone quiet is ignored, so switching the battery off
+// does not leave an old reading beeping.
+static float batteryVolts() {
+  const unsigned long now = millis();
+  const bool leftStale = motorLinkState.left_ok_seen && now - motorLinkState.left_last_rx_ms >= BATTERY_STALE_MS;
+  const bool rightStale = motorLinkState.right_ok_seen && now - motorLinkState.right_last_rx_ms >= BATTERY_STALE_MS;
+  return battery_lower_reading(leftStale ? 0.0f : vescLeftStatus.vin_v, rightStale ? 0.0f : vescRightStatus.vin_v);
+}
+
 void setup() {
   // Zero-initialize persistent sensor event buffer (getSensorEvent retains its pointer).
   memset(&sensorValue, 0, sizeof(sensorValue));
@@ -1136,6 +1152,14 @@ void setup() {
 
   pinMode(LED_BUILTIN, OUTPUT);
   digitalWrite(LED_BUILTIN, HIGH);
+
+  // One chirp at power-up, so a dead or unplugged buzzer is noticed
+  digitalWrite(BUZZER_PIN, BUZZER_OFF);
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(BUZZER_PIN, BUZZER_ON);
+  delay(80);
+  digitalWrite(BUZZER_PIN, BUZZER_OFF);
+  BATTERY_LINK_SERIAL.begin(115200);
 
   Serial.println("╔════════════════════════════════════════════════════╗");
   Serial.println("║  BALANCE ROBOT - CASCADED VELOCITY CONTROL       ║");
@@ -1495,7 +1519,7 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
         &armState, gyroFresh, &tipoverLatchState, &remoteKillState,
         &faultLatchState, &motorLinkState, &hostSessionGuard
       );
-      const float armPackV = battery_lower_reading(vescLeftStatus.vin_v, vescRightStatus.vin_v);
+      const float armPackV = batteryVolts();
       if (reason == FULL_ARM_OK && battery_blocks_arm(armPackV)) {
         Serial.printf("Motor Output: ARM REJECTED — BATTERY LOW %.1f V (needs %.1f V, charge first)\n",
                       armPackV, BATTERY_ARM_MIN_V);
@@ -2195,10 +2219,20 @@ void loop() {
   }
 
   // Warn only. Cutting the motors here would make the robot fall.
-  if (battery_update(&battery, battery_lower_reading(vescLeftStatus.vin_v, vescRightStatus.vin_v), millis()) &&
+  if (battery_update(&battery, batteryVolts(), millis()) &&
       Serial.availableForWrite() >= 120) {
     battery_warned(&battery, millis());
     Serial.printf("⚠️  BATTERY LOW: %.1f V — support the robot, disarm and charge\n", battery.volts);
+  }
+  digitalWrite(BUZZER_PIN, battery_buzzer_on(battery_level(&battery), millis()) ? BUZZER_ON : BUZZER_OFF);
+  static unsigned long lastBatteryLine = 0;
+  if (millis() - lastBatteryLine >= 1000) {
+    char line[32];
+    const int n = battery_format_line(line, sizeof(line), &battery, motorOutputEnabled);
+    if (n > 0 && BATTERY_LINK_SERIAL.availableForWrite() >= n) {
+      lastBatteryLine = millis();
+      BATTERY_LINK_SERIAL.write((const uint8_t*)line, (size_t)n);
+    }
   }
 
   // Link health at 1 Hz while streaming, so GUI logs prove both VESCs were answering.

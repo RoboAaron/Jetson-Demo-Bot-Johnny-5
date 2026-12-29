@@ -56,6 +56,7 @@ namespace sim {
 MockSerial Serial(true);
 MockSerial Serial1(false);
 MockSerial Serial2(false);
+MockSerial Serial7(false);
 TwoWire Wire;
 EEPROMClass EEPROM;
 
@@ -74,6 +75,7 @@ void runAngleControlISR();
 
 #define BENCH_LOCK_CONST
 #include "../../../teensy_balance_cascaded/teensy_balance_cascaded.ino"
+#include "../../../esp32/ps3_bridge/battery_link.h"
 
 static int g_run = 0;
 static int g_failed = 0;
@@ -1378,6 +1380,49 @@ static bool test_velocity_loop_is_saved_and_arming_without_it_warns() {
     return true;
 }
 
+static bool test_battery_status_reaches_esp32_and_rumbles() {
+    boot_and_settle();
+    BatteryLink link = {};
+    float power = 0; int ms = 0;
+    auto run = [&](float v, int t) {  // returns rumbles
+        vescLeftStatus.vin_v = vescRightStatus.vin_v = v;
+        int rumbles = 0;
+        for (int i = 0; i < t / 10; ++i) {
+            step_world(10, 0.0f);
+            for (uint8_t b : Serial7.inst_tx) batlink_feed(&link, (char)b, millis());
+            Serial7.inst_tx.clear();
+            rumbles += batlink_rumble_due(&link, millis(), &power, &ms);
+        }
+        return rumbles;
+    };
+    CHECK(run(37.0f, 5000) == 0);
+    CHECK(link.seen && link.level == BATLINK_OK && std::fabs(link.volts - 37.0f) < 0.06f);
+    run(35.2f, 4000);
+    CHECK(link.level == BATLINK_LOW && power == 50.0f);
+    const int low = run(35.2f, 30000);
+    CHECK(low >= 2 && low <= 4);
+    run(34.0f, 4000);
+    CHECK(link.level == BATLINK_CRITICAL && power == 100.0f && ms == 600);
+    const int critical = run(34.0f, 20000);
+    CHECK(critical >= 9 && critical <= 11);
+    // Teensy silent: stop rumbling
+    CHECK(!batlink_rumble_due(&link, millis() + 4000, &power, &ms));
+    // Damaged, cut-off and overlong lines are ignored
+    BatteryLink bad = {};
+    char line[32];
+    const int n = battery_format_line(line, sizeof(line), &battery, true);
+    CHECK(n > 0);
+    line[5] ^= 1;
+    for (int i = 0; i < n; ++i) CHECK(!batlink_feed(&bad, line[i], 0));
+    for (char c : std::string("BAT,36.0\n") + std::string(200, 'x') + "\n") CHECK(!batlink_feed(&bad, c, 0));
+    CHECK(!bad.seen);
+    line[5] ^= 1;
+    bool ok = false;
+    for (int i = 0; i < n; ++i) ok = batlink_feed(&bad, line[i], 0);
+    CHECK(ok && bad.armed == 1);
+    return true;
+}
+
 static bool test_low_battery_warns_and_blocks_arming_but_never_disarms() {
     boot_and_settle();
     auto run = [](float l, float r, int ms) {
@@ -1411,6 +1456,25 @@ static bool test_low_battery_warns_and_blocks_arming_but_never_disarms() {
     CHECK(!tx_contains("BATTERY LOW"));
     run(36.0f, 34.0f, 6000);
     CHECK(tx_contains("BATTERY LOW") && motorOutputEnabled);
+
+    // Buzzer beeps about 150 ms in every 5 s when low, and half the time when critical
+    auto beep_ms = [&](float v) {
+        run(v, v, 3000);
+        int on = 0;
+        for (int i = 0; i < 1000; ++i) { step_world(10, 0.0f); on += sim::pin_state[BUZZER_PIN] == BUZZER_ON; }
+        return on * 10;
+    };
+    CHECK(beep_ms(37.0f) == 0);
+    const int lowBeep = beep_ms(35.2f), criticalBeep = beep_ms(34.0f);
+    CHECK(lowBeep >= 260 && lowBeep <= 340);
+    CHECK(criticalBeep >= 4500 && criticalBeep <= 5500);
+    CHECK(motorOutputEnabled);
+
+    // Controllers gone quiet (battery switched off): the old reading must not keep beeping
+    motorLinkState.left_ok_seen = motorLinkState.right_ok_seen = true;
+    motorLinkState.left_last_rx_ms = motorLinkState.right_last_rx_ms = millis();
+    run(34.0f, 34.0f, 2500);
+    CHECK(battery_level(&battery) == BATTERY_UNKNOWN && sim::pin_state[BUZZER_PIN] == BUZZER_OFF);
 
     // No reading yet is "unknown", not "empty"
     CHECK(!battery_blocks_arm(battery_lower_reading(0.0f, 0.0f)));
@@ -1467,6 +1531,7 @@ int main() {
     RUN_TEST(test_damping_applied_once_when_step_lands_early);
     RUN_TEST(test_velocity_loop_is_saved_and_arming_without_it_warns);
     RUN_TEST(test_low_battery_warns_and_blocks_arming_but_never_disarms);
+    RUN_TEST(test_battery_status_reaches_esp32_and_rumbles);
     RUN_TEST(test_heading_error_wraps_in_telemetry);
 
     std::printf("\nResults: Total=%d Passed=%d Failed=%d\n",

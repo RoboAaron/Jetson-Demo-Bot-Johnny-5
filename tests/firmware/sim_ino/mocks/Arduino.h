@@ -140,3 +140,4 @@ struct IntervalTimer {
 extern MockSerial Serial;
 extern MockSerial Serial1;
 extern MockSerial Serial2;
+extern MockSerial Serial7;
