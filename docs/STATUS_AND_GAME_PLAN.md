@@ -83,16 +83,44 @@ each step. Above 5 A needs the motor and controller limits checked first.
 | Step | Do | Done when |
 |---|---|---|
 | 1 | **Done:** Set C, 3 pushes on the floor | Passed on 2026-12-29: 3, 29 and 5 cm |
-| 2 | **Next:** the same test facing uphill, then downhill, then once more on the original spot | Within about 0.3 m each time with no setpoint change |
-| 3 | Raise current to 4 A, then 5 A. Firmer pushes | No bursts, no wheel slip |
-| 4 | Take the [measurements](PROJECT_GOALS_AND_ROADMAP.md#6-measurements-needed), refit the model | Model predicts a new recording it was not fitted to |
-| 5 | Steering and slow driving (0.5 m/s) | Starts, stops and turns without leaving its lane |
-| 6 | Stuck-wheel handling, then a higher lean limit | Handles thresholds and mild ramps |
-| 7 | Wireless stop and fall protection | Required before any public use |
-| 8 | Camera and lidar on, then the metal and Lexan rebuild | Re-measure, recalculate and repeat the tests each time |
+| 2 | **Built and simulated, not flashed:** safety and margin patch, same gains ([Gemini](reviews/gemini_review_20261229_position_hold.md) and [ChatGPT](reviews/chatgpt_review_20261229_position_hold.md) reviews) | Tests pass (**done**), then a calm flat-floor run with no 50 Hz shaking |
+| 3 | Basic [measurements](PROJECT_GOALS_AND_ROADMAP.md#6-measurements-needed): weight, balance moment, track width, wheel travel, motor flux linkage | Numbers written down |
+| 4 | The push test facing uphill, then downhill, at 3 A | Within about 0.3 m each time with no setpoint change |
+| 5 | Refit the model | It predicts a new recording, and it agrees that Set B is worse than Set A |
+| 6 | Wireless stop and fall protection | Works before any test with more energy |
+| 7 | Raise current to 4 A, then 5 A. Firmer pushes | No bursts, no wheel slip |
+| 8 | Steering and slow driving (0.5 m/s) | Starts, stops and turns without leaving its lane |
+| 9 | Stuck-wheel handling, then a higher lean limit | Handles thresholds and mild ramps |
+| 10 | Camera and lidar on, then the metal and Lexan rebuild | Re-measure, recalculate and repeat the tests each time |
 
-**Gains are now locked.** No more changes by feel. If step 2 fails, go to step 4 and calculate. The sticking is best handled there
+**Gains are now locked.** No more changes by feel. If step 4 fails, go to step 5 and calculate. The sticking is best handled there
 too, because friction compensation needs a measured friction value.
+
+**Hold the slope test until step 2 is on the robot.** Set A and C use 80% of the damping gain that set off Set B's 50 Hz
+shaking. The real margin is not measured, and it may be thin.
+
+## The safety and margin patch (2026-12-29, not on the robot yet)
+
+Gains are unchanged. What is different:
+
+- **Gains and filters are locked while armed.** The tilt filter can no longer be turned down far enough to freeze the angle.
+- **Position hold checks its wheel counters properly.** One counter restart is ignored. A frozen, backwards or repeatedly
+  jumping counter switches the hold off and passes the learned lean to the velocity loop. Arming clears an old verdict.
+- **Balancing gets current first.** Heading correction only uses what is left under the limit.
+- **Heading hold starts clean** at every arming.
+- **Motor commands go out at 500 Hz** instead of 200 Hz.
+- **Shake filter, `Toggle (q)`:** optional 40 Hz low-pass on the damping signal. Off at power-up, disarmed only.
+
+| 60 simulated robots, real firmware, 3 A | Before | After |
+|---|---|---|
+| Average age of the motor command | 3.3 ms | 0.75 ms |
+| Light push: farthest from its spot / where it ended | 0.60 / 0.20 m | 0.60 / 0.21 m |
+| Push twice as hard: fell | 1 | 1 (2 with the shake filter) |
+| Wheel counter freezes | Kept rolling, 1.4 m in the last 4 s | Stops, 0.13 m in the last 4 s |
+
+**Estimated 50 Hz margin** (rough loop model, one fitted delay): 0.3 dB before, about 1.6 dB with 500 Hz commands, 2.8 dB
+with the shake filter as well. Aim for 6 dB eventually. The simulation has no 50 Hz shaking in it and no turning, so only the
+floor can confirm the margin. The new counter check would not have tripped in the 15:59 floor run, compared second by second.
 
 ## What we have been wrong about
 

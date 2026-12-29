@@ -378,7 +378,10 @@ const uint32_t VELOCITY_PID_SAMPLE_TIME_MS = 50;  // 50ms = 20Hz (velocity loop 
 
 // VESC Communication Rate Limiting (CRITICAL: Prevents serial buffer overflow)
 const uint32_t VESC_UPDATE_INTERVAL_MS = 15;  // 15ms = 67Hz (prevents buffer overflow)
-const uint32_t MOTOR_COMMAND_UPDATE_INTERVAL_MS = 5;  // 5ms = 200Hz motor command dispatch from loop()
+// While armed, every 500 Hz control step is sent as soon as it is ready (10 bytes, 0.87 ms at 115200 baud).
+// Waiting for a 200 Hz slot added delay near the 50 Hz shaking. 1 ms only stops a repeat of the same step.
+const uint32_t MOTOR_COMMAND_UPDATE_INTERVAL_MS = 1;
+const uint32_t MOTOR_STOPPED_UPDATE_INTERVAL_MS = 5;  // spacing of the zero-current repeats after a stop
 
 // Logging control
 bool loggingEnabled = false;
@@ -450,6 +453,12 @@ static const float WOBBLE_FILTER_HZ = 22.0f;
 static const float WOBBLE_FILTER_Q = 1.0f;     // wide: about 14-36 Hz
 static volatile bool wobbleFilterEnabled = true;  // key 'n'; not saved, always ON at boot
 static NotchFilter wobbleFilter = {};
+
+// Shake filter: a gentle low-pass on the damping signal, after the wobble filter. It lowers the
+// loop gain near 50 Hz, where Kd 0.150 burst into shaking. It adds about 4 ms of delay to damping.
+static const float SHAKE_FILTER_HZ = 40.0f;
+static volatile bool shakeFilterEnabled = false;  // key 'q'; not saved, OFF at boot until compared on the floor
+static float shakeFilterAlpha = 0.0f, shakeFilterState = 0.0f;
 
 float applyDither(float cmdA) {
   if (!ditherEnabled) return cmdA;
@@ -570,6 +579,9 @@ static inline void rearmVelocityPID() {
 static inline void rearmYawPID() {
   yawOutput = 0.0;
   yawSetpoint = yaw;  // hold current yaw as new target after rearm
+  yawInput = yaw;
+  // PID_v1 only clears its history on a MANUAL -> AUTOMATIC transition.
+  yawPID.SetMode(MANUAL);
   yawPID.SetMode(AUTOMATIC);
 }
 
@@ -577,6 +589,8 @@ void runAngleControlISR() {
   // Runs even when off or disarmed, so switching it on never starts from stale state.
   const float rollRateRaw = gyroRollRate * GYRO_ROLL_RATE_SIGN * (180.0f / PI);
   const float rollRateNotched = notch_step(&wobbleFilter, rollRateRaw);
+  const float rollRateFiltered = wobbleFilterEnabled ? rollRateNotched : rollRateRaw;
+  if (isfinite(rollRateFiltered)) shakeFilterState += shakeFilterAlpha * (rollRateFiltered - shakeFilterState);
   if (!imuWorking || safetyCutoffActive || !motorOutputEnabled) {
     if (!pidFrozen) {
       balancePID.SetMode(MANUAL);
@@ -593,6 +607,7 @@ void runAngleControlISR() {
 
   if (pidFrozen) {
     rearmBalancePID();
+    rearmYawPID();
     pidFrozen = false;
   }
 
@@ -608,7 +623,7 @@ void runAngleControlISR() {
     pidAngleSetpoint = angleSetpoint;
     balancePID.Compute();
     {
-      const float rollRateDegS = wobbleFilterEnabled ? rollRateNotched : rollRateRaw;
+      const float rollRateDegS = shakeFilterEnabled ? shakeFilterState : rollRateFiltered;
       // Compute() skips a step that lands under 2 ms after the last one and leaves its output alone.
       // Damping starts from that output each time, so a skipped step cannot apply it twice.
       pidMotorCurrent = pidAngleOutput - Kd * (double)rollRateDegS;
@@ -643,7 +658,8 @@ void runAngleControlISR() {
   // differential yaw steering (-yawCorr on Left, +yawCorr on Right so vR > vL
   // increases yaw, matching robot_log_20261228_135617.txt).
   // Wheel match uses the same polarity: slow the left wheel, help the right.
-  const float turnCmd = yawCorr + (wheelMatchEnabled ? wheelMatch.diff_a : 0.0f);
+  const float turnCmd = limit_turn_current(yawCorr + (wheelMatchEnabled ? wheelMatch.diff_a : 0.0f),
+                                           outputCurrent, ditherEnabled ? DITHER_AMPLITUDE : 0.0f, maxCurrent);
   float leftCmd = (-outputCurrent * LEFT_MOTOR_DIRECTION_SIGN) - turnCmd;
   float rightCmd = (outputCurrent * RIGHT_MOTOR_DIRECTION_SIGN) + turnCmd;
 
@@ -696,7 +712,7 @@ static void recordFastSample() {
   s.flags = (motorOutputEnabled ? REC_FLAG_ARMED : 0u) | (useVelocityLoop ? REC_FLAG_VEL_LOOP : 0u) |
             (yawControlEnabled ? REC_FLAG_YAW : 0u) | (wheelMatchEnabled ? REC_FLAG_MATCH : 0u) |
             (ditherEnabled ? REC_FLAG_DITHER : 0u) | (wobbleFilterEnabled ? REC_FLAG_NOTCH : 0u) |
-            (positionHoldEnabled ? REC_FLAG_POS_HOLD : 0u);
+            (positionHoldEnabled ? REC_FLAG_POS_HOLD : 0u) | (shakeFilterEnabled ? REC_FLAG_SHAKE : 0u);
   s.reserved = 0;
   rec_push(&recorder, recBuffer, &s);
 }
@@ -710,10 +726,10 @@ void angleTimerISR() {
 static void captureRecInfo() {
   snprintf(recInfo, sizeof(recInfo),
            "ver=%d,hz=%d,Kp=%.2f,Ki=%.2f,Kd=%.3f,setpt=%.2f,maxI=%.1f,filt=%.2f,velLoop=%d,velKp=%.2f,velKi=%.2f,"
-           "yaw=%d,yawKp=%.2f,dither=%d,notch=%d,posHold=%d,match=%d,trim=%.3f,imuKhz=%lu,fault=0x%lX",
+           "yaw=%d,yawKp=%.2f,dither=%d,notch=%d,shake=%d,posHold=%d,match=%d,trim=%.3f,imuKhz=%lu,fault=0x%lX",
            REC_FORMAT_VERSION, REC_RATE_HZ, Kp, Ki, Kd, baseSetpoint, maxCurrent, angleFilterAlpha,
            useVelocityLoop ? 1 : 0, Kp_vel, Ki_vel, yawControlEnabled ? 1 : 0, Kp_yaw,
-           ditherEnabled ? 1 : 0, wobbleFilterEnabled ? 1 : 0, positionHoldEnabled ? 1 : 0, wheelMatchEnabled ? 1 : 0, wheelMatch.trim_a,
+           ditherEnabled ? 1 : 0, wobbleFilterEnabled ? 1 : 0, shakeFilterEnabled ? 1 : 0, positionHoldEnabled ? 1 : 0, wheelMatchEnabled ? 1 : 0, wheelMatch.trim_a,
            (unsigned long)(imuBusClockHz / 1000), (unsigned long)faultLatchState.active_faults);
 }
 
@@ -963,16 +979,29 @@ static void printVescDiagLine(unsigned long nowMs) {
                 rightVelocity);
 }
 
+// Position hold lost its distance reading mid-run. Pass the learned lean to the velocity loop, so
+// the robot still stops itself and does not lose the lean a slope needs.
+static void handOverPositionHold() {
+  const double lean = angleSetpointFromVel;
+  velocityInput = velocitySetpoint;
+  angleSetpointFromVel = positionHold.trim_deg;  // PID_v1 starts its integrator from its output
+  velocityPID.SetMode(MANUAL);
+  velocityPID.SetMode(AUTOMATIC);
+  angleSetpointFromVel = lean;                   // the slew limit eases from here
+  positionHoldEnabled = false;
+}
+
 static void updateWheelOdometer(bool isLeft, const uint8_t* payload, size_t payLen, float speedMps) {
   static const float METRES_PER_COUNT = (WHEEL_DIAMETER * PI) / (6.0f * POLE_PAIRS);
   int32_t count = 0;
   if (!vesc_parse_get_values_tachometer(payload, payLen, &count)) return;
   const float sign = isLeft ? LEFT_VELOCITY_SIGN : RIGHT_VELOCITY_SIGN;
   const bool ok = wheel_odometer_update(isLeft ? &leftOdometer : &rightOdometer, count,
-                                        METRES_PER_COUNT * sign, speedMps);
-  if (!ok && positionHoldEnabled) {
-    positionHoldEnabled = false;
-    Serial.printf("⚠️  POSITION HOLD OFF: %s wheel count disagrees with its speed\n", isLeft ? "LEFT" : "RIGHT");
+                                        METRES_PER_COUNT * sign, speedMps, millis());
+  // Disarmed, it just starts again from here: arming sets a new spot anyway.
+  if (!ok && positionHoldEnabled && motorOutputEnabled) {
+    handOverPositionHold();
+    Serial.printf("⚠️  POSITION HOLD OFF: %s wheel count restarted or disagrees with its speed\n", isLeft ? "LEFT" : "RIGHT");
   }
 }
 
@@ -1359,6 +1388,7 @@ void setup() {
   }
 
   notch_init(&wobbleFilter, WOBBLE_FILTER_HZ, WOBBLE_FILTER_Q, (float)REC_RATE_HZ);
+  shakeFilterAlpha = 1.0f - expf(-2.0f * PI * SHAKE_FILTER_HZ / (float)REC_RATE_HZ);
   anglePIDTimer.begin(angleTimerISR, 2000);  // 500 Hz hardware timer ISR
   Serial.println("   ✅ Angle PID ISR timer: 500 Hz (2000 us)");
   Serial.println();
@@ -1565,6 +1595,9 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
                       armPackV, BATTERY_ARM_MIN_V);
       } else if (reason == FULL_ARM_OK) {
         yawSetpoint = yaw;
+        // Before the next wheel reply is judged, or an old bad verdict switches position hold off again.
+        wheel_odometer_clear_check(&leftOdometer, millis());
+        wheel_odometer_clear_check(&rightOdometer, millis());
         motorOutputEnabled = true;
         motorArmStartTime = nowMs;
         motorCommandPending = true;
@@ -2154,7 +2187,8 @@ void loop() {
                   millis() - loopStartMs);
   }
 
-  if (pendingMotorCommand && (millis() - lastMotorCommandWrite >= MOTOR_COMMAND_UPDATE_INTERVAL_MS)) {
+  const uint32_t motorSendIntervalMs = motorOutputEnabled ? MOTOR_COMMAND_UPDATE_INTERVAL_MS : MOTOR_STOPPED_UPDATE_INTERVAL_MS;
+  if (pendingMotorCommand && (millis() - lastMotorCommandWrite >= motorSendIntervalMs)) {
     const unsigned long dispatchNowMs = millis();
     const uint32_t dispatchLinkFault = motor_link_check_timeout(&motorLinkState, dispatchNowMs, MOTOR_LINK_TIMEOUT_MS);
     if (dispatchLinkFault != FAULT_NONE) {
@@ -2248,9 +2282,9 @@ void loop() {
         static unsigned long lastGainsPrint = 0;
         if (millis() - lastGainsPrint >= 1000 && Serial.availableForWrite() >= 100) {
           lastGainsPrint = millis();
-          Serial.printf("GAINS:Kp=%.2f,Ki=%.2f,Kd=%.3f,Dsrc=gyro,Setpt:%.2f,MaxI=%.1f,Filt=%.2f,VelLoop=%d,Notch=%d,Dither=%.2f@%.0fHz\n",
+          Serial.printf("GAINS:Kp=%.2f,Ki=%.2f,Kd=%.3f,Dsrc=gyro,Setpt:%.2f,MaxI=%.1f,Filt=%.2f,VelLoop=%d,Notch=%d,Shake=%d,Dither=%.2f@%.0fHz\n",
                         Kp, Ki, Kd, baseSetpoint, maxCurrent, angleFilterAlpha,
-                        useVelocityLoop ? 1 : 0, wobbleFilterEnabled ? 1 : 0, ditherEnabled ? DITHER_AMPLITUDE : 0.0f, DITHER_FREQ_HZ);
+                        useVelocityLoop ? 1 : 0, wobbleFilterEnabled ? 1 : 0, shakeFilterEnabled ? 1 : 0, ditherEnabled ? DITHER_AMPLITUDE : 0.0f, DITHER_FREQ_HZ);
         }
       } else {
         telemetrySkipCount++;
@@ -2382,6 +2416,10 @@ static void loadGainSet(const char* name, double kp, double kd, double kpVel, do
 }
 
 void handleCommand(char cmd) {
+  if (motorOutputEnabled && is_gain_key(cmd)) {
+    Serial.printf("⚠️  Gain or filter change ('%c') REJECTED while armed — disarm first\n", cmd);
+    return;
+  }
   switch (cmd) {
     case 'l':
     case 'L':
@@ -2573,7 +2611,7 @@ void handleCommand(char cmd) {
 
     case 'a':
       angleFilterAlpha -= (fineAdjust ? 0.01f : 0.05f);
-      if (angleFilterAlpha < 0.0f) angleFilterAlpha = 0.0f;
+      if (angleFilterAlpha < ANGLE_FILTER_ALPHA_MIN) angleFilterAlpha = ANGLE_FILTER_ALPHA_MIN;
       Serial.printf("Angle Filter Alpha = %.2f (decreased, more smoothing)\n", angleFilterAlpha);
       break;
 
@@ -2762,7 +2800,12 @@ void handleCommand(char cmd) {
                     positionHoldEnabled && !useVelocityLoop ? " (needs the velocity loop ON)" : "");
       break;
 
-    // Allowed while armed, like dither, so on and off can be compared in one run.
+    case 'q':
+      shakeFilterEnabled = !shakeFilterEnabled;
+      Serial.printf("Shake Filter: %s (%.0f Hz, damping only)\n",
+                    shakeFilterEnabled ? "ON" : "OFF", SHAKE_FILTER_HZ);
+      break;
+
     case 'n':
       wobbleFilterEnabled = !wobbleFilterEnabled;
       Serial.printf("Wobble Filter: %s (%.0f Hz, damping only)\n",
@@ -2886,7 +2929,7 @@ void printTuningValues() {
                 VELOCITY_DEADBAND, VELOCITY_FILTER_TAU_S);
   Serial.println("ANGLE PID CONTROL (Inner Loop - Balance):");
   Serial.printf("  Angle Kp: %.2f  Angle Ki: %.2f  Angle Kd: %.3f (gyro-rate D, A per deg/s)\n", Kp, Ki, Kd);
-  Serial.printf("  Angle Filter Alpha: %.2f (~%.0f Hz cutoff)\n", angleFilterAlpha, -logf(1.0f - angleFilterAlpha) / (2.0f * PI * (PID_SAMPLE_TIME_MS / 1000.0f)));
+  Serial.printf("  Angle Filter Alpha: %.2f (~%.0f Hz cutoff)\n", angleFilterAlpha, -logf(1.0f - angleFilterAlpha) / (2.0f * PI * IMU_REPORT_INTERVAL_US * 1.0e-6f));
   Serial.printf("  Base Angle Setpoint: %.2f°\n", baseSetpoint);
   Serial.printf("  Active Setpoint: %.2f° (base + velocity offset)\n", angleSetpoint);
   Serial.println("YAW PID CONTROL (Rotation):");
@@ -3052,7 +3095,7 @@ bool loadSettings() {
   if (isnan(Kd_yaw) || isinf(Kd_yaw) || Kd_yaw < 0 || Kd_yaw > 5.0) {
     Kd_yaw = 0.0;
   }
-  if (isnan(angleFilterAlpha) || isinf(angleFilterAlpha) || angleFilterAlpha < 0.0f || angleFilterAlpha > 1.0f) {
+  if (isnan(angleFilterAlpha) || isinf(angleFilterAlpha) || angleFilterAlpha < ANGLE_FILTER_ALPHA_MIN || angleFilterAlpha > 1.0f) {
     angleFilterAlpha = 0.25f;
   }
   

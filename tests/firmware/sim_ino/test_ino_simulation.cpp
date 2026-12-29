@@ -923,14 +923,13 @@ static bool test_wobble_filter() {
 
     boot_and_settle();
     wobbleFilterEnabled = false;
-    sim::inject_rx("#ARM\n");
-    step_world(10, 0.0f);
-    CHECK(motorOutputEnabled);
     sim::clear_tx();
     sim::inject_rx("n");
     step_world(10, 0.0f);
-    CHECK(wobbleFilterEnabled && motorOutputEnabled);  // allowed while armed
-    CHECK(tx_contains("Wobble Filter: ON"));
+    CHECK(wobbleFilterEnabled && tx_contains("Wobble Filter: ON"));
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
 
     // Shaking at 22 Hz: Kd reacts with the filter off and stays quiet with it on.
     float peak[2] = {0.0f, 0.0f};
@@ -1606,7 +1605,10 @@ static bool test_heading_error_wraps_in_telemetry() {
     return true;
 }
 
-// Feeds both wheels a step count (and matching speed) at 50 Hz for `ms`.
+// Metres per second when a wheel moves one count per 20 ms reply.
+static const float COUNT_MPS = (WHEEL_DIAMETER * PI) / (6.0f * POLE_PAIRS) / 0.020f;
+
+// Feeds both wheels a step count and a speed at 50 Hz for `ms`.
 static void roll_wheels(int32_t* count, int counts_per_reply, float mps, int ms) {
     for (int t = 0; t < ms; t += 20) {
         *count += counts_per_reply;
@@ -1631,17 +1633,17 @@ static bool test_position_hold() {
     CHECK(positionHoldEnabled);
 
     // Moved by hand while disarmed: arming makes wherever it is now the spot.
-    roll_wheels(&count, 1, 0.0f, 400);
+    roll_wheels(&count, 1, COUNT_MPS, 400);
     CHECK(robotPositionM() > 0.10f);
     sim::inject_rx("#ARM\n");
-    roll_wheels(&count, 0, 0.0f, 200);
+    roll_wheels(&count, 0, 0.0f, 400);
     CHECK(motorOutputEnabled);
     CHECK(std::fabs(positionHold.error_m) < 1e-4f && std::fabs(angleSetpointFromVel) < 1e-4);
 
     // 35 steps forward is 0.2 m: it must lean BACK by about 1 deg per metre, and keep learning.
-    roll_wheels(&count, 1, 0.0f, 700);
+    roll_wheels(&count, 1, COUNT_MPS, 700);
+    roll_wheels(&count, 0, 0.0f, 600);
     CHECK(std::fabs(positionHold.error_m - 0.2016f) < 0.005f);
-    roll_wheels(&count, 0, 0.0f, 200);
     CHECK(angleSetpointFromVel < -0.18 && angleSetpointFromVel > -0.35);
     const float early = angleSetpointFromVel;
     roll_wheels(&count, 0, 0.0f, 3000);
@@ -1649,8 +1651,8 @@ static bool test_position_hold() {
     CHECK(std::fabs(angleSetpoint - (baseSetpoint + angleSetpointFromVel)) < 0.02);
 
     // Behind the spot: leans forward once the learned trim is outweighed.
-    roll_wheels(&count, -2, 0.0f, 1000);
-    roll_wheels(&count, 0, 0.0f, 300);
+    roll_wheels(&count, -2, -2 * COUNT_MPS, 1000);
+    roll_wheels(&count, 0, 0.0f, 1000);
     CHECK(positionHold.error_m < -0.3f && angleSetpointFromVel > 0.0);
     CHECK(motorOutputEnabled);
 
@@ -1658,23 +1660,15 @@ static bool test_position_hold() {
     sim::inject_rx("4");
     step_world(10, baseSetpoint);
     CHECK(positionHoldEnabled);
-    roll_wheels(&count, -20, 0.0f, 1000);
+    roll_wheels(&count, -6, -6 * COUNT_MPS, 2000);
+    CHECK(positionHoldEnabled && motorOutputEnabled);
     CHECK(std::fabs(positionHold.error_m) <= POS_HOLD_LEASH_M + 1e-3f);
     CHECK(std::fabs(angleSetpointFromVel) <= VELOCITY_OUTPUT_MAX + 1e-4);
 
-    // A motor controller restart zeroes its counter: not motion.
-    const float before = robotPositionM();
-    count = 5000;
-    roll_wheels(&count, 0, 0.0f, 100);
-    count = 0;
-    roll_wheels(&count, 0, 0.0f, 100);
-    CHECK(std::fabs(robotPositionM() - before) < 1e-4f);
-
-    // Count running opposite to the speed must switch the hold off, without cutting the motors.
-    sim::clear_tx();
-    roll_wheels(&count, -3, 0.5f, 200);
-    CHECK(!positionHoldEnabled && motorOutputEnabled);
-    CHECK(tx_contains("POSITION HOLD OFF"));
+    // Rocking on the spot and creeping slowly must never look like a bad counter.
+    for (int k = 0; k < 40; ++k) roll_wheels(&count, k % 2 ? 2 : -2, k % 2 ? 2 * COUNT_MPS : -2 * COUNT_MPS, 100);
+    for (int k = 0; k < 60; ++k) { roll_wheels(&count, 1, 0.0f, 20); roll_wheels(&count, 0, 0.0f, 180); }
+    CHECK(positionHoldEnabled && motorOutputEnabled);
 
     sim::inject_rx("#DISARM\n");
     step_world(10, 0.0f);
@@ -1686,6 +1680,229 @@ static bool test_position_hold() {
     yawControlEnabled = false;
     useVelocityLoop = false;
     leftOdometer = {}; rightOdometer = {};
+    roll_wheels(&count, 0, 0.0f, 200);
+    return true;
+}
+
+// Each way the wheel counter can go wrong mid-run. The robot must keep balancing and keep its learned lean.
+static bool test_position_hold_hands_over_when_counter_fails() {
+    boot_and_settle();
+    const double old[6] = {Kp, Ki, Kd, Kp_vel, Ki_vel, Kp_yaw};
+    const float max0 = maxCurrent;
+    maxCurrent = 3.0f;
+    int32_t count = 50000;
+    for (int kind = 0; kind < 4; ++kind) {
+        leftOdometer = {}; rightOdometer = {};
+        roll_wheels(&count, 0, 0.0f, 400);
+        sim::inject_rx("3");
+        step_world(10, baseSetpoint);
+        sim::inject_rx("#ARM\n");
+        roll_wheels(&count, 0, 0.0f, 200);
+        CHECK(positionHoldEnabled && motorOutputEnabled);
+        roll_wheels(&count, -1, -COUNT_MPS, 1000);
+        roll_wheels(&count, 0, 0.0f, 9000);      // stuck behind its spot: builds forward lean
+        const float learned = positionHold.trim_deg;
+        CHECK(learned > 0.15f);
+        const double leanBefore = angleSetpointFromVel;
+        const float posBefore = robotPositionM();
+        sim::clear_tx();
+        if (kind == 0) {
+            // One restart is ignored and the spot is kept. Only repeated jumps switch the hold off.
+            count = 0;
+            roll_wheels(&count, 0, 0.0f, 200);
+            CHECK(positionHoldEnabled && std::fabs(robotPositionM() - posBefore) < 1e-4f);
+            count = 90000;
+            roll_wheels(&count, 0, 0.0f, 40);
+        }
+        if (kind == 1) roll_wheels(&count, 0, 0.5f, 400);                               // frozen count
+        if (kind == 2) roll_wheels(&count, -2, 2 * COUNT_MPS, 400);                     // backwards
+        if (kind == 3) roll_wheels(&count, 2, 0.0f, 400);                               // frozen speed
+        CHECK(!positionHoldEnabled && motorOutputEnabled);
+        CHECK(tx_contains("POSITION HOLD OFF"));
+        if (kind == 0) {
+            CHECK(std::fabs(robotPositionM() - posBefore) < 1e-4f);
+            CHECK(std::fabs(velocityPID.output_sum - learned) < 0.02);
+            CHECK(std::fabs(angleSetpointFromVel - leanBefore) < 0.31);                 // eased, not stepped
+        }
+        count = kind == 0 ? 50000 : count;
+        roll_wheels(&count, 0, 0.0f, 1000);
+        CHECK(angleSetpointFromVel > -0.9 && motorOutputEnabled);
+        if (kind == 0) CHECK(std::fabs(angleSetpointFromVel - learned) < 0.05);         // still leaning for the slope
+
+        // Fixed counter: switching it back on must work at the next arm, with no reboot.
+        sim::inject_rx("#DISARM\n");
+        roll_wheels(&count, 0, 0.0f, 400);
+        sim::inject_rx("4");
+        step_world(10, baseSetpoint);
+        sim::inject_rx("#ARM\n");
+        roll_wheels(&count, 1, COUNT_MPS, 1000);
+        CHECK(positionHoldEnabled && motorOutputEnabled);
+        sim::inject_rx("#DISARM\n");
+        roll_wheels(&count, 0, 0.0f, 200);
+    }
+    Kp = old[0]; Ki = old[1]; Kd = old[2]; Kp_vel = old[3]; Ki_vel = old[4]; Kp_yaw = old[5];
+    applyBalanceTunings();
+    velocityPID.SetTunings(Kp_vel, Ki_vel, 0.0);
+    yawPID.SetTunings(Kp_yaw, 0.0, 0.0);
+    maxCurrent = max0;
+    yawControlEnabled = positionHoldEnabled = useVelocityLoop = false;
+    leftOdometer = {}; rightOdometer = {};
+    return true;
+}
+
+static bool test_gains_and_filters_locked_while_armed() {
+    boot_and_settle();
+    const double g[10] = {Kp, Ki, Kd, Kp_vel, Ki_vel, Kd_vel, Kp_yaw, Ki_yaw, Kd_yaw, angleFilterAlpha};
+    const bool n0 = wobbleFilterEnabled, q0 = shakeFilterEnabled;
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    for (const char* k = "pPiIjJDaAnqwWeEyYuUhH"; *k; ++k) {
+        sim::clear_tx();
+        sim::inject_rx(std::string(1, *k));
+        step_world(10, 0.0f);
+        CHECK(tx_contains("REJECTED while armed"));
+    }
+    const double h[10] = {Kp, Ki, Kd, Kp_vel, Ki_vel, Kd_vel, Kp_yaw, Ki_yaw, Kd_yaw, angleFilterAlpha};
+    for (int i = 0; i < 10; ++i) CHECK(g[i] == h[i]);
+    CHECK(wobbleFilterEnabled == n0 && shakeFilterEnabled == q0 && motorOutputEnabled);
+
+    sim::inject_rx("#DISARM\n");
+    step_world(10, 0.0f);
+    sim::inject_rx("P");
+    step_world(10, 0.0f);
+    CHECK(Kp > g[0]);
+    Kp = g[0];
+    applyBalanceTunings();
+
+    // The tilt filter can no longer be turned down until the angle freezes, or loaded that way.
+    const float a0 = angleFilterAlpha;
+    for (int i = 0; i < 40; ++i) { sim::inject_rx("a"); step_world(10, 0.0f); }
+    CHECK(std::fabs(angleFilterAlpha - ANGLE_FILTER_ALPHA_MIN) < 1e-6f);
+    angleFilterAlpha = 0.0f;
+    saveSettings();
+    CHECK(loadSettings() && angleFilterAlpha == 0.25f);
+    angleFilterAlpha = a0;
+    saveSettings();
+    return true;
+}
+
+static bool test_turning_never_takes_balance_current() {
+    CHECK(limit_turn_current(0.9f, 1.0f, 0.08f, 3.0f) == 0.9f);
+    CHECK(std::fabs(limit_turn_current(0.9f, 2.5f, 0.08f, 3.0f) - 0.42f) < 1e-5f);
+    CHECK(std::fabs(limit_turn_current(-0.9f, -2.5f, 0.08f, 3.0f) + 0.42f) < 1e-5f);
+    CHECK(limit_turn_current(0.9f, 3.0f, 0.08f, 3.0f) == 0.0f);
+    CHECK(limit_turn_current(NAN, 0.0f, 0.0f, 3.0f) == 0.0f);
+
+    boot_and_settle();
+    const double kp0 = Kp, kd0 = Kd, ky0 = Kp_yaw;
+    const float max0 = maxCurrent;
+    maxCurrent = 3.0f; Kp = 1.5; Kd = 0.0; Kp_yaw = 0.05;
+    applyBalanceTunings();
+    balancePID.SetOutputLimits(-3, 3);
+    yawPID.SetTunings(Kp_yaw, 0.0, 0.0);
+    yawControlEnabled = true;
+    sim::inject_rx("#ARM\n");
+    for (int i = 0; i < 100; ++i) step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    yawSetpoint = yaw + 40.0;  // asks for the full 0.9 A of turning
+    for (int i = 0; i < 40; ++i) {
+        step_world(10, 1.8f);
+        const float common = std::fabs(leftMotorCurrent + rightMotorCurrent) * 0.5f;
+        CHECK(std::fabs(common - std::fabs(motorCurrent)) < DITHER_AMPLITUDE + 1e-3f);
+    }
+    CHECK(std::fabs(motorCurrent) > 2.5f);
+    CHECK(std::fabs(leftMotorCurrent - rightMotorCurrent) > 0.2f);  // still turning with what is left
+    sim::inject_rx("#DISARM\n");
+    step_world(10, 0.0f);
+    Kp = kp0; Kd = kd0; Kp_yaw = ky0; maxCurrent = max0;
+    applyBalanceTunings();
+    balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
+    yawPID.SetTunings(Kp_yaw, 0.0, 0.0);
+    yawControlEnabled = false;
+    return true;
+}
+
+static bool test_heading_starts_clean_when_armed_after_turning() {
+    boot_and_settle();
+    const double ky[3] = {Kp_yaw, Ki_yaw, Kd_yaw};
+    Kp_yaw = 0.05; Ki_yaw = 1.0; Kd_yaw = 0.05;
+    yawPID.SetTunings(Kp_yaw, Ki_yaw, Kd_yaw);
+    yawControlEnabled = true;
+    rearmYawPID();
+    yawPID.output_sum = 0.9;    // left over from an earlier run
+    yawPID.last_input = yaw - 90.0;
+    sim::inject_rx("#ARM\n");
+    for (int i = 0; i < 20; ++i) {
+        step_world(10, 0.0f);
+        CHECK(std::fabs(yawOutput) < 0.01);
+    }
+    CHECK(motorOutputEnabled);
+    sim::inject_rx("#DISARM\n");
+    step_world(10, 0.0f);
+    Kp_yaw = ky[0]; Ki_yaw = ky[1]; Kd_yaw = ky[2];
+    yawPID.SetTunings(Kp_yaw, Ki_yaw, Kd_yaw);
+    yawControlEnabled = false;
+    return true;
+}
+
+static bool test_every_control_step_is_sent_while_armed() {
+    boot_and_settle();
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    int sent = 0;
+    for (int i = 0; i < 500; ++i) {     // 1 s of 2 ms control steps
+        sim::advance_us(2000);
+        feed_imu(0.0f, 0.0f, i % 2 == 0, i % 2 == 0);
+        anglePIDTimer.tick();
+        const unsigned long before = lastMotorTxMs;
+        for (int k = 0; k < 5; ++k) loop();
+        sent += lastMotorTxMs != before;
+    }
+    CHECK(motorOutputEnabled && sent == 500);
+
+    // Stop repeats keep their old spacing, so they cover the same stretch of time.
+    sim::inject_rx("#DISARM\n");
+    loop();
+    CHECK(!motorOutputEnabled && lastTxLeftA == 0.0f && lastTxRightA == 0.0f);
+    return true;
+}
+
+static bool test_shake_filter() {
+    boot_and_settle();
+    const float wantAtten[3] = {0.98f, 0.0f, 0.68f};
+    const float hz[3] = {3.0f, 0.0f, 50.0f};
+    const bool n0 = wobbleFilterEnabled;
+    CHECK(!shakeFilterEnabled);
+    sim::clear_tx();
+    sim::inject_rx("q");
+    step_world(10, 0.0f);
+    CHECK(shakeFilterEnabled && tx_contains("Shake Filter: ON"));
+    wobbleFilterEnabled = false;
+    sim::inject_rx("#ARM\n");
+    step_world(10, 0.0f);
+    CHECK(motorOutputEnabled);
+    for (int k = 0; k < 3; k += 2) {
+        float peak = 0.0f;
+        for (int i = 0; i < 1000; ++i) {
+            gyroRollRate = 5.0f * PI / 180.0f * sinf(2.0f * PI * hz[k] * i / 500.0f);
+            runAngleControlISR();
+            if (i > 500) peak = std::max(peak, (float)std::fabs(pidMotorCurrent - pidAngleOutput));
+        }
+        const float gain = peak / (5.0f * (float)Kd);
+        if (k == 0) CHECK(gain > wantAtten[0]);
+        else CHECK(gain < wantAtten[2] && gain > 0.5f);
+    }
+    gyroRollRate = NAN;                  // one bad reading must not stick
+    runAngleControlISR();
+    gyroRollRate = 0.0f;
+    for (int i = 0; i < 200; ++i) runAngleControlISR();
+    CHECK(std::fabs(shakeFilterState) < 1e-3f);
+    sim::inject_rx("#DISARM\n");
+    step_world(10, 0.0f);
+    wobbleFilterEnabled = n0;
+    shakeFilterEnabled = false;
     return true;
 }
 
@@ -1718,6 +1935,12 @@ int main() {
     RUN_TEST(test_wobble_filter);
     RUN_TEST(test_gain_sets_load_only_while_disarmed);
     RUN_TEST(test_position_hold);
+    RUN_TEST(test_position_hold_hands_over_when_counter_fails);
+    RUN_TEST(test_gains_and_filters_locked_while_armed);
+    RUN_TEST(test_turning_never_takes_balance_current);
+    RUN_TEST(test_heading_starts_clean_when_armed_after_turning);
+    RUN_TEST(test_every_control_step_is_sent_while_armed);
+    RUN_TEST(test_shake_filter);
     RUN_TEST(test_wheel_overspeed_latches_per_wheel);
     RUN_TEST(test_vesc_poll_rate_and_slow_reply);
     RUN_TEST(test_opposite_wheels_use_true_average);

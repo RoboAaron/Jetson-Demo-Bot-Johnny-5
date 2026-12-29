@@ -36,7 +36,7 @@ def test_saves_scaled_samples_across_timer_wrap(tmp_path):
     assert not rx.feed('REC: READY n=2')
     assert rx.take_ready() and not rx.take_ready()
     assert not rx.feed('REC_BEGIN:n=2,ver=1,hz=500,Kp=1.50')
-    assert rx.feed(data_line(0, sample(2**32 - 1000), sample(1000, roll=-200, flags=0b1100011)))
+    assert rx.feed(data_line(0, sample(2**32 - 1000), sample(1000, roll=-200, flags=0b11100011)))
     rx.feed('REC_END:n=2')
     header, rows = read_csv(rx.last_file)
     assert 'Kp=1.50' in header and 'missing=0' in header
@@ -49,6 +49,7 @@ def test_saves_scaled_samples_across_timer_wrap(tmp_path):
     assert rows[1]['armed'] == '1' and rows[1]['vel_loop'] == '1' and rows[1]['yaw_on'] == '0'
     assert rows[0]['notch_on'] == '0' and rows[1]['notch_on'] == '1'
     assert rows[0]['pos_hold_on'] == '0' and rows[1]['pos_hold_on'] == '1'
+    assert rows[0]['shake_on'] == '0' and rows[1]['shake_on'] == '1'
 
 
 def test_corrupt_line_is_dropped_and_reported(tmp_path):

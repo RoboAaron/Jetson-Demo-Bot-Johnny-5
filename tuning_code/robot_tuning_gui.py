@@ -102,6 +102,7 @@ class SerialReader:
             'motor_output_enabled': None,  # UNKNOWN until authoritative firmware status arrives
             'fine_adjust': False,  # When True, firmware uses smaller step sizes for live param keys
             'wobble_filter': None,  # None until firmware reports it
+            'shake_filter': None,   # None until firmware reports it
             'dither_amp': None,    # Amps; 0 = off, None until firmware reports it
             'imu_bus': None,       # Latest "I2C:" health line as a dict
             'wheels': None         # Latest "WHEELS:" line as a dict
@@ -412,6 +413,7 @@ class SerialReader:
             # Other controls
             '7': 'Toggle Dither',
             'n': 'Toggle Wobble Filter',
+            'q': 'Toggle Shake Filter',
             '1': 'Load Gain Set A',
             '3': 'Load Gain Set C',
             '4': 'Toggle Position Hold',
@@ -1032,9 +1034,10 @@ class SerialReader:
             'VelLoop': 'use_vel_loop',
             'Dither': 'dither_amp',
             'Notch': 'wobble_filter',
+            'Shake': 'shake_filter',
         }
         gains_updates = self._parse_key_value_line(
-            line.split('@', 1)[0], 'GAINS:', key_map, bool_keys=('use_vel_loop', 'wobble_filter')
+            line.split('@', 1)[0], 'GAINS:', key_map, bool_keys=('use_vel_loop', 'wobble_filter', 'shake_filter')
         )
         if gains_updates:
             with self.lock:
@@ -1562,6 +1565,15 @@ class RobotTuningGUI:
         tk.Button(wobble_frame, text="Toggle (n)", font=self.button_font, padx=6, pady=2,
                  command=lambda: self.serial_reader.send_command('n')).pack(side=tk.LEFT, padx=2)
 
+        # Shake filter: 40 Hz low-pass on the damping signal (off at power-up, disarmed only)
+        shake_frame = ttk.Frame(motor_frame)
+        shake_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(shake_frame, text="Shake Filter:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.shake_status_label = ttk.Label(shake_frame, text="--", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.shake_status_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(shake_frame, text="Toggle (q)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('q')).pack(side=tk.LEFT, padx=2)
+
         imu_bus_frame = ttk.Frame(motor_frame)
         imu_bus_frame.pack(fill=tk.X, pady=2)
         ttk.Label(imu_bus_frame, text="IMU Bus:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
@@ -2080,6 +2092,11 @@ GUI Features:
             if wobble is not None:
                 self.wobble_status_label.config(text="ON" if wobble else "OFF",
                                                 foreground="green" if wobble else "gray")
+        if hasattr(self, 'shake_status_label'):
+            shake = tuning.get('shake_filter')
+            if shake is not None:
+                self.shake_status_label.config(text="ON" if shake else "OFF",
+                                               foreground="green" if shake else "gray")
         if hasattr(self, 'imu_bus_status_label'):
             bus = tuning.get('imu_bus')
             if bus:

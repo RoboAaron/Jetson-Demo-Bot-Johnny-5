@@ -74,7 +74,8 @@ previous firmware.
 | 7 | Position hold | Done 2026-12-29 | Set C came to rest 3, 29 and 5 cm from its spot after three pushes in one 69 s run (`robot_log_20261229_155749`, `fast_20261229_160015`) |
 | - | Wheel match | Skipped | The faster side changes between runs, so one learned correction is wrong. Heading hold covers it |
 | 8 | Dither | GUI `Toggle (7)` | Whether dither starts the buzz or helps the robot start moving |
-| 9 | Slope trim (**next**) | Set C facing uphill, then downhill | Whether it returns to within about 0.3 m with the setpoint left at 0.80 |
+| 8b | Safety and margin patch (**next**) | Set C on flat floor with the shake filter off, then on. Three light pushes each | 42-58 Hz gyro shake no higher than before, and it still returns to its spot |
+| 9 | Slope trim | Set C facing uphill, then downhill | Whether it returns to within about 0.3 m with the setpoint left at 0.80 |
 
 **Why Kd goes up, not down:** in `fast_20261229_142610.csv` the robot rocked about 0.9 times a second between -1.1 and
 3.6 degrees until it was caught, and shook at 22 Hz while rolling. In a rough model fitted to that rocking (700 cases),
@@ -124,7 +125,8 @@ Cause unknown: mast position, floor spot, heading and sensor zero are all possib
 several tenths of a degree. Vel Ki is the degrees of lean learned per metre rolled, so at 0.30 a 0.3 degree error costs
 about 1 m of rolling. Position hold corrects it without the setpoint being changed.
 
-**Hand-tuning is finished:** Set C passed, so its gains are locked. Next is the same test facing uphill, then downhill.
+**Hand-tuning is finished:** Set C passed, so its gains are locked. Next is a flat-floor check of the safety and margin patch
+([details](../../STATUS_AND_GAME_PLAN.md#the-safety-and-margin-patch-2026-12-29-not-on-the-robot-yet)), then the same test facing uphill and downhill.
 If that fails, take the measurements in the
 [goals and roadmap](../../PROJECT_GOALS_AND_ROADMAP.md) (section 6) and recalculate.
 

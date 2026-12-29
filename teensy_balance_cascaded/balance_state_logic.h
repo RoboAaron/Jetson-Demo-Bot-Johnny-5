@@ -964,34 +964,91 @@ static inline float pos_hold_step(PositionHold* h, float position_m, float speed
     return pos_hold_clamp(raw, limit_deg);
 }
 
-/* One wheel's distance from the controller's step counter (6 steps per electrical turn). */
-#define WHEEL_COUNT_JUMP_MAX 100    /* more than this between replies is a restart, not motion */
-#define WHEEL_COUNT_CHECK_MPS 0.15f
-#define WHEEL_COUNT_DISAGREE_MAX 3u
+/* One wheel's distance from the controller's step counter (6 steps per electrical turn).
+ * The distance is checked against the measured speed over short stretches of travel, because one
+ * reply at walking pace is only a step or two. This catches a counter that runs backwards,
+ * freezes or restarts, and also a frozen speed reading. */
+#define WHEEL_COUNT_MAX_MPS 6.0f        /* faster than any real wheel here: the counter restarted */
+#define WHEEL_COUNT_CHECK_M 0.05f       /* compare after this much travel by either measure */
+#define WHEEL_COUNT_MIN_RATIO 0.4f      /* the smaller must be at least this share of the larger */
+#define WHEEL_COUNT_CHECK_MS 1000UL     /* slower travel than this is not compared */
+#define WHEEL_COUNT_DISAGREE_MAX 2u
 
 typedef struct {
     int32_t last_count;
     bool seen;
     float distance_m;
     uint8_t disagree;
+    unsigned long last_ms;
+    unsigned long check_start_ms;
+    float counted_m;
+    float expected_m;
 } WheelOdometer;
 
-/* Returns false once the counter has moved opposite to the measured speed several times running.
- * Holding position on a backwards counter would drive the robot away from its spot. */
-static inline bool wheel_odometer_update(WheelOdometer* o, int32_t count, float metres_per_count, float speed_mps) {
+/* Forget old evidence, for example at arming. Keeps the distance. */
+static inline void wheel_odometer_clear_check(WheelOdometer* o, unsigned long now_ms) {
+    o->disagree = 0u;
+    o->counted_m = o->expected_m = 0.0f;
+    o->check_start_ms = now_ms;
+}
+
+/* Returns false when the distance cannot be trusted. Holding position on it could then
+ * drive the robot away from its spot. A restarted counter is never counted as motion: one jump
+ * loses at most one reply of travel, so the hold carries on, but repeated jumps fail it. */
+static inline bool wheel_odometer_update(WheelOdometer* o, int32_t count, float metres_per_count,
+                                         float speed_mps, unsigned long now_ms) {
     const int32_t d = (int32_t)((uint32_t)count - (uint32_t)o->last_count);
-    const bool usable = o->seen && d <= WHEEL_COUNT_JUMP_MAX && d >= -WHEEL_COUNT_JUMP_MAX;
+    const float dt_s = (float)(now_ms - o->last_ms) / 1000.0f;
+    const bool first = !o->seen;
     o->last_count = count;
+    o->last_ms = now_ms;
     o->seen = true;
-    if (!usable || d == 0) return o->disagree < WHEEL_COUNT_DISAGREE_MAX;
+    if (first) {
+        wheel_odometer_clear_check(o, now_ms);
+        return true;
+    }
     const float step_m = (float)d * metres_per_count;
+    /* 20 ms of slack for replies that arrive bunched together. */
+    if (!(fabsf(step_m) <= WHEEL_COUNT_MAX_MPS * (dt_s + 0.02f))) {
+        const uint8_t strikes = (uint8_t)(o->disagree + 1u);
+        wheel_odometer_clear_check(o, now_ms);
+        o->disagree = strikes > WHEEL_COUNT_DISAGREE_MAX ? (uint8_t)WHEEL_COUNT_DISAGREE_MAX : strikes;
+        return o->disagree < WHEEL_COUNT_DISAGREE_MAX;
+    }
     o->distance_m += step_m;
-    if (fabsf(speed_mps) > WHEEL_COUNT_CHECK_MPS) {
-        if (step_m * speed_mps > 0.0f) o->disagree = 0u;
+    o->counted_m += step_m;
+    if (speed_mps == speed_mps) o->expected_m += speed_mps * dt_s;
+
+    const float a = fabsf(o->counted_m), b = fabsf(o->expected_m);
+    const float larger = a > b ? a : b, smaller = a > b ? b : a;
+    if (larger >= WHEEL_COUNT_CHECK_M) {
+        const bool agree = o->counted_m * o->expected_m > 0.0f && smaller >= WHEEL_COUNT_MIN_RATIO * larger;
+        if (agree) o->disagree = 0u;
         else if (o->disagree < WHEEL_COUNT_DISAGREE_MAX) o->disagree++;
+        o->counted_m = o->expected_m = 0.0f;
+        o->check_start_ms = now_ms;
+    } else if (now_ms - o->check_start_ms >= WHEEL_COUNT_CHECK_MS) {
+        o->counted_m = o->expected_m = 0.0f;
+        o->check_start_ms = now_ms;
     }
     return o->disagree < WHEEL_COUNT_DISAGREE_MAX;
 }
+
+/* Balancing gets the current first: turning only uses what is left under the limit. */
+static inline float limit_turn_current(float turn_a, float balance_a, float extra_a, float limit_a) {
+    float room = limit_a - fabsf(balance_a) - fabsf(extra_a);
+    if (!(room > 0.0f)) room = 0.0f;
+    if (!(turn_a == turn_a)) return 0.0f;
+    return turn_a > room ? room : (turn_a < -room ? -room : turn_a);
+}
+
+/* Keys that change a balance, speed or heading gain, or a filter. Blocked while armed. */
+static inline bool is_gain_key(char c) {
+    return c != '\0' && strchr("pPiIjJDaAnqwWeEyYuUhH", c) != NULL;
+}
+
+/* A tilt filter near 0 would freeze the angle the balance loop sees. */
+#define ANGLE_FILTER_ALPHA_MIN 0.10f
 
 #define VESC_RX_MAX_PAYLOAD 128u
 #define VESC_COMM_GET_VALUES 4u

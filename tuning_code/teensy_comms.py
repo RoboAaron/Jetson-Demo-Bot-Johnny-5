@@ -551,7 +551,7 @@ class TeensyComms:
             'h': 'Decrease Yaw Kd',     'H': 'Increase Yaw Kd',
             'f': 'Toggle Yaw Control',
             'd': 'Toggle Diagnostic',
-            'n': 'Toggle Wobble Filter',
+            'n': 'Toggle Wobble Filter', 'q': 'Toggle Shake Filter',
             '1': 'Load Gain Set A',     '3': 'Load Gain Set C',
             '4': 'Toggle Position Hold',
             '7': 'Toggle Dither',       '8': 'Switch IMU Bus Speed (100/400 kHz)',

@@ -28,6 +28,7 @@
 #define REC_FLAG_DITHER 0x10u
 #define REC_FLAG_NOTCH 0x20u
 #define REC_FLAG_POS_HOLD 0x40u
+#define REC_FLAG_SHAKE 0x80u
 
 // 32 bytes, little-endian. tuning_code/fast_recording.py decodes this layout.
 typedef struct {
