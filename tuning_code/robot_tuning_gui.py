@@ -103,6 +103,7 @@ class SerialReader:
             'fine_adjust': False,  # When True, firmware uses smaller step sizes for live param keys
             'wobble_filter': None,  # None until firmware reports it
             'shake_filter': None,   # None until firmware reports it
+            'shake_filter_hz': None,  # From the reply to 'q'
             'dither_amp': None,    # Amps; 0 = off, None until firmware reports it
             'imu_bus': None,       # Latest "I2C:" health line as a dict
             'wheels': None         # Latest "WHEELS:" line as a dict
@@ -413,7 +414,7 @@ class SerialReader:
             # Other controls
             '7': 'Toggle Dither',
             'n': 'Toggle Wobble Filter',
-            'q': 'Toggle Shake Filter',
+            'q': 'Check Shake Filter',
             '1': 'Load Gain Set A',
             '3': 'Load Gain Set C',
             '4': 'Toggle Position Hold',
@@ -571,6 +572,10 @@ class SerialReader:
 
     def _process_line(self, line):
         """Process a line of serial data"""
+        shake = re.search(r'Shake Filter: always ON \((\d+) Hz', line)
+        if shake:
+            with self.lock:
+                self.tuning_values['shake_filter_hz'] = int(shake.group(1))
         # Initialize dictionaries for updates (do this first!)
         tuning_updates = {}
         comm_updates = {}
@@ -1565,13 +1570,14 @@ class RobotTuningGUI:
         tk.Button(wobble_frame, text="Toggle (n)", font=self.button_font, padx=6, pady=2,
                  command=lambda: self.serial_reader.send_command('n')).pack(side=tk.LEFT, padx=2)
 
-        # Shake filter: 40 Hz low-pass on the damping signal (off at power-up, disarmed only)
+        # Shake filter: 25 Hz low-pass on the damping signal (always on, no switch)
         shake_frame = ttk.Frame(motor_frame)
         shake_frame.pack(fill=tk.X, pady=2)
         ttk.Label(shake_frame, text="Shake Filter:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
         self.shake_status_label = ttk.Label(shake_frame, text="--", font=self.medium_font, width=8, anchor=tk.CENTER)
         self.shake_status_label.pack(side=tk.LEFT, padx=4)
-        tk.Button(shake_frame, text="Toggle (q)", font=self.button_font, padx=6, pady=2,
+        # Not sent automatically: firmware before 2026-12-29 20:53 uses 'q' as an on/off switch
+        tk.Button(shake_frame, text="Check (q)", font=self.button_font, padx=6, pady=2,
                  command=lambda: self.serial_reader.send_command('q')).pack(side=tk.LEFT, padx=2)
 
         imu_bus_frame = ttk.Frame(motor_frame)
@@ -2095,7 +2101,8 @@ GUI Features:
         if hasattr(self, 'shake_status_label'):
             shake = tuning.get('shake_filter')
             if shake is not None:
-                self.shake_status_label.config(text="ON" if shake else "OFF",
+                hz = tuning.get('shake_filter_hz')
+                self.shake_status_label.config(text=(f"ON {hz} Hz" if hz else "ON") if shake else "OFF",
                                                foreground="green" if shake else "gray")
         if hasattr(self, 'imu_bus_status_label'):
             bus = tuning.get('imu_bus')

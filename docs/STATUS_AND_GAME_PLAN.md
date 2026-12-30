@@ -1,9 +1,9 @@
 # Johnny-5: current state and game plan
 
-_As of 2026-12-29, after the 15:59 floor test of position hold. Update this page after each session._
+_As of 2026-12-29, after the 21:20 floor test and the fix it led to. Update this page after each session._
 
-**In one line:** it balances, holds its heading and **returns to its spot after a push**, shown in one 69 s floor run with
-three pushes. It has not been tested on a slope, and it cannot steer or drive yet.
+**In one line:** it balances, holds its heading and **comes back toward its spot after a push**. It rested
+3-29 cm away in the first run and about 19-34 cm away in the second. It has not been tested on a slope, and it cannot steer or drive yet.
 
 Details: [goals](PROJECT_GOALS_AND_ROADMAP.md), [tuning method and results](delivery/4/BALANCE_TUNING_ROADMAP.md),
 [later control work](CONTROL_PLANS.md), [outside-review prompt](reviews/external_review_prompt_20261229.md).
@@ -14,21 +14,22 @@ Details: [goals](PROJECT_GOALS_AND_ROADMAP.md), [tuning method and results](deli
 |---|---|---|
 | IMU link | Solved | 400 kHz I2C, tilt and gyro at 200 Hz, no new errors in any floor run today |
 | 22 Hz shake | Greatly reduced | Notch on the damping signal: 2.1 to 0.5 deg/s standing, same run (`fast_20261229_145439`) |
+| 50 Hz shake | Not seen with the shake filter on (40 or 25 Hz) | Filter off: 15-22 deg/s near 53 Hz. On: 0.5 or less in 5 recordings. Always on. Margin not measured |
 | Balance after a light push | Works | Set A (Kp 1.5, Kd 0.120): no buzz and no falls. It rolls 0.4-0.9 m |
 | Heading | Works on flat floor | Yaw Kp 0.05: net change of 2 deg or less in 4 runs, swings of 10-23 deg. Turned 20-140 deg without it |
-| Position | **Works, first floor run** | Set C came to rest 3, 29 and 5 cm from its spot after three pushes (`robot_log_20261229_155749`). Needs repeating |
+| Position | **Works, not yet accurate** | Rested 3, 29 and 5 cm from its spot (`robot_log_20261229_155749`), then about 24, 19 and 34 cm (`194037`, shake filter on). Overshoots, then sticks |
 | Setpoint | Solved | By hand 0.75 and 0.9 deg facing opposite ways on one spot. Use 0.80 |
 | Slopes | Untested | Lean correction is limited to 1.5 deg, about enough for a 1-2 deg floor (estimate) |
 | Safety | Partly done | Tilt, overspeed, sensor and motor-link cutoffs work, but every cutoff makes the robot fall. No wireless stop |
 | Steering and driving | Not built | `STEER=` is parsed but ignored |
-| Physical measurements | Not taken | Weight, balance moment and motor strength are all still estimates |
+| Physical measurements | Started | [Measured](PROJECT_GOALS_AND_ROADMAP.md#6-measurements-needed): 8.85 kg, balance moment 0.76 kg m, wheels, track. Motor strength is from a 2025 config for one motor |
 
 ## Settings in use
 
 | Setting | Value |
 |---|---|
 | Setpoint / current limit | 0.80 deg / 3.0 A |
-| Angle loop | Kp 1.50, Ki 0, Kd 0.120 on gyro rate, 22 Hz notch on, 500 Hz |
+| Angle loop | Kp 1.50, Ki 0, Kd 0.120 on gyro rate, 22 Hz notch and shake filter on, 500 Hz. Shake filter 25 Hz |
 | Set A outer loop (fallback) | Vel Kp 3.0, Vel Ki 0.60, 20 Hz, lean limit 1.5 deg |
 | **Set C outer loop (in use)** | Vel Kp 4.0, position 1.0 deg/m, position integral 0.1 deg/s/m, same lean limit |
 | Heading hold | Kp 0.05 A/deg, no Ki or Kd, limited to 30% of the current limit |
@@ -83,23 +84,173 @@ each step. Above 5 A needs the motor and controller limits checked first.
 | Step | Do | Done when |
 |---|---|---|
 | 1 | **Done:** Set C, 3 pushes on the floor | Passed on 2026-12-29: 3, 29 and 5 cm |
-| 2 | **Built and simulated, not flashed:** safety and margin patch, same gains ([Gemini](reviews/gemini_review_20261229_position_hold.md) and [ChatGPT](reviews/chatgpt_review_20261229_position_hold.md) reviews) | Tests pass (**done**), then a calm flat-floor run with no 50 Hz shaking |
+| 2 | **Floor tested. Filter-always-on build not flashed yet:** safety and margin patch, same gains ([Gemini](reviews/gemini_review_20261229_position_hold.md) and [ChatGPT](reviews/chatgpt_review_20261229_position_hold.md) reviews) | Calm flat-floor run with no 50 Hz shaking (**done with the filter on**). Flash the new build: filter always on, now at 25 Hz |
 | 3 | Basic [measurements](PROJECT_GOALS_AND_ROADMAP.md#6-measurements-needed): weight, balance moment, track width, wheel travel, motor flux linkage | Numbers written down |
 | 4 | The push test facing uphill, then downhill, at 3 A | Within about 0.3 m each time with no setpoint change |
-| 5 | Refit the model | It predicts a new recording, and it agrees that Set B is worse than Set A |
-| 6 | Wireless stop and fall protection | Works before any test with more energy |
-| 7 | Raise current to 4 A, then 5 A. Firmer pushes | No bursts, no wheel slip |
-| 8 | Steering and slow driving (0.5 m/s) | Starts, stops and turns without leaving its lane |
-| 9 | Stuck-wheel handling, then a higher lean limit | Handles thresholds and mild ramps |
+| 5 | Refit the model (**shaking done**, position not yet) | It agrees that Set B is worse than Set A (**done**), and it predicts a new recording |
+| 6 | **Rock-solid balance:** calculate gains for accurate position and less sticking | Ten gentle pushes in a row, hands off, each resting within 0.15 m **(proposed)** |
+| 7 | [Wireless control, phone first](WIRELESS_DRIVING_PLAN.md): steering, stop, 0.2 m/s then 0.5 m/s. [Both reviews are in](reviews/wireless_reviews_20261229.md): bench work can start once the floor test is repeated | Starts, stops and turns without leaving its lane |
+| 8 | Raise current to 4 A, then 5 A. Firmer pushes, with something to catch a fall | No bursts, no wheel slip |
+| 9 | Stuck-wheel handling, then a higher lean limit and more speed | Handles thresholds and mild ramps |
 | 10 | Camera and lidar on, then the metal and Lexan rebuild | Re-measure, recalculate and repeat the tests each time |
+
+**Order set by the user on 2026-12-29:** solid balance first, then wireless control, then hard pushes. Fall protection waits until then.
 
 **Gains are now locked.** No more changes by feel. If step 4 fails, go to step 5 and calculate. The sticking is best handled there
 too, because friction compensation needs a measured friction value.
 
-**Hold the slope test until step 2 is on the robot.** Set A and C use 80% of the damping gain that set off Set B's 50 Hz
+**Hold the slope test until the always-on build is on the robot.** Set A and C use 80% of the damping gain that set off Set B's 50 Hz
 shaking. The real margin is not measured, and it may be thin.
 
-## The safety and margin patch (2026-12-29, not on the robot yet)
+## Floor test of the patch (19:41, Set C, 3 A)
+
+| | Shake filter off, 54 s | Shake filter on, 56 s |
+|---|---|---|
+| 42-60 Hz gyro, last 19 s | 15-22 deg/s, peak near 53 Hz | 0.1-0.4 deg/s |
+| At the 3 A limit | 6-20% of every second | About 0.1 s, during one push |
+
+- **Filter off:** the shaking began about 1 s after a push and lasted 28 s, until disarm. The 15:59 run on the old firmware,
+  also without the filter, did not do this. Sending commands at 500 Hz is the main suspect, from one run.
+- **Filter on:** pushes rolled 0.65 m, 0.66 m and 0.96 m from its spot and rested about 24, 19 and 34 cm away. It swung up
+  to 0.64 m past its spot, then stuck. Push 3 hit 3 A, so the pushes are not comparable with 15:59.
+- **Result:** the filter is now always on, with no switch.
+
+## The rebuilt simulation (2026-12-29)
+
+`python3 tests/firmware/measured_robot/check.py` runs the real firmware on a robot built from the measurements. It replaces
+the old simulation, which was too heavy and left out the motors' push back on the body.
+
+- **Something flexes near 50 Hz.** During the shaking the gyro saw about 9-10 deg/s per amp. A rigid robot would show about 0.4.
+  What flexes is not known: the sensor mount, decks, mast or tires.
+- **It matches the shaking.** 18 versions of the robot are quiet for Sets A and C on the old firmware, shake for Set B and for
+  500 Hz commands without the filter, and are quiet with it. Those five cases were used to pick them, along with the shaking
+  frequency (within 3 Hz of 50 and 53). So this is a good fit, not yet a prediction of a new run.
+- **Rocking also matches:** 1-2 Hz, with similar wheel movement for each degree of tilt.
+- **Not trusted for position yet.** It comes to rest about 0.5 m from its spot. The robot managed 0.03-0.34 m.
+- **Not included:** floor slope, turning, and the 22 Hz wobble.
+
+| Shake filter | Versions that shake at Kd x1.25 / x1.5 / x1.75 / x2 (of 18) |
+|---|---|
+| 40 Hz (floor tested) | 3 / 15 / 18 / 18 |
+| 30 Hz | 0 / 4 / 11 / 18 |
+| 25 Hz | 0 / 0 / 4 / 9 |
+| 20 Hz | 0 / 0 / 0 / 0 |
+
+Push recovery was the same with all four. **The firmware is now set to 25 Hz and stayed calm on the floor.** 20 Hz looks better here, but it sits next to the
+22 Hz wobble, which this simulation leaves out.
+
+## Fix for breaking loose and rolling past (built, not flashed or floor tested)
+
+While the wheels are stuck, the learned lean (trim) is now frozen. A separate nudge grows at 0.3 deg/s, up to 1.0 deg, until the robot
+moves. Then the nudge is dropped, except anything over 0.4 deg, which is kept as lean a slope needs. Within 0.10 m of its spot it stands still.
+
+The simulation needed tires that grip the floor as well as motor friction before it got stuck and broke loose by itself like the robot did.
+Old and new firmware on 36 simulated robots, three 2-3 N pushes each:
+
+| | Old | New |
+|---|---|---|
+| Flat: rests within 0.15 m | 59% | 68% |
+| Flat: typical farthest from its spot | 0.67 m | 0.54 m |
+| Flat: breaks loose by itself, per run | 2.5 | 1.4 |
+| 1 deg slope, both ways: rests within 0.15 m | 55% / 42% | 54% / 49% |
+| Wheels blocked 15 s, then freed: typical movement | 0.50 m | 0.62 m |
+| Falls or cutoffs | 0 | 0 |
+
+**An improvement, not a cure.** It is slightly worse after being blocked. An uncapped nudge was much worse there (1.03 m), hence the 1.0 deg cap.
+All tests pass and it compiles.
+
+## 25 Hz shake filter floor test (21:20-21:30, Set C, 3 A)
+
+`robot_log_20261229_211933.txt`, four armed runs, 570 s in total. **Not a clean run:** the user repositioned the robot often.
+
+- **Shaking: passed.** 42-60 Hz gyro stayed at 0.5 deg/s or less in all four 500 Hz recordings, which cover the last 20 s of each run.
+  No new sensor or motor-link errors, and no cutoffs.
+- **Position: failed.** By its own wheel count it rested 0-0.55 m from its spot. Tape readings were +4.5, +21.5, +27.5 and +22 in. The tape
+  and the robot's own spot were not the same place: for the last two, the robot read about +6 and +8 in. So the tape numbers are
+  not its error, and four values cannot be matched reliably to the log.
+- **It breaks loose by itself, then ends up on the other side.** While friction holds it, the learned trim keeps building.
+  - Run 3: still for 51 s at -0.17 m, trim grew to +0.92 deg, then it moved to +0.55 m. No push shows in the gyro.
+  - Run 4: near +0.20 m for about 40 s, trim fell to -0.37 deg, then it moved to -0.53 m. No push shows either.
+- ChatGPT's review warned about trim building while stuck. It was put off because the old simulation showed little difference. That was wrong.
+
+**Next:** fix the stuck-trim behavior in the measured-robot simulation, checked first against these two events. Then one clean repeat.
+
+## Goal: much stronger pushes
+
+The user wants it to take much harder pushes than the gentle ones so far. Simulated with Set C and a 25 Hz shake filter, one
+0.15 s push at 1 m up, 9 robots. The hardest floor push so far (24 deg/s of tipping) compares to about 3 N here.
+
+| Current limit | Stayed up through | Fell at | Farthest roll, lean limit 1.5 deg (now) | Same, lean limit 3 deg |
+|---|---|---|---|---|
+| 3 A | 5 N | 6 N (7 of 9) | 4.6 m | 2.8 m |
+| 4 A | 6 N | 8 N | 4.0 m | not run |
+| 5 A | 8 N | 10 N | 7.7 m | 4.4 m |
+
+Current decides whether it stays up. The lean limit decides how far it rolls, because it caps how hard it can brake. A faster
+lean change (0.35 deg per 50 ms) added little. Change one at a time: shake filter, then current, then lean limit. Wheel slip,
+hands and floor slope are not in these numbers, and wheel speed reached 1.6 m/s against the 2.0 m/s cutoff.
+
+## Goal: fast, precise, and survives an accidental hard tap
+
+The user chose hoverboard motors for precise movement at fairly high speed, and does not want an accidental hard tap to crash it.
+**What limits this is lean and weight placement, not motor speed.** To brake, the robot must lean back, and its low weight gives
+little braking per degree. All of this is calculated or simulated, not floor tested.
+
+Stopping distance while holding a steady lean (leaves out the time to lean and recover):
+
+| Lean while braking | From 1 m/s | From 2 m/s | From 3 m/s |
+|---|---|---|---|
+| 1.5 deg (limit now) | 4.2 m | 17 m | 38 m |
+| 3 deg | 2.1 m | 8.4 m | 19 m |
+| 8 deg | 0.8 m | 3.1 m | 7.1 m |
+| 8 deg, batteries 60 cm higher | 0.6 m | 2.3 m | 5.2 m |
+
+Moving both batteries (1.23 kg) up, with the same gains, 25 Hz shake filter and 3 deg lean limit. Assumes they sit at axle height
+now and that the flexing does not change, which moving them could do:
+
+| | 5 A: stayed up through (9 of 9) | 5 A: roll after an 8 N push | 3 A: stayed up through (9 of 9) |
+|---|---|---|---|
+| Now | 8 N | 4.4 m | 5 N |
+| 30 cm higher | 8 N (10 N: 5 of 9) | 1.9 m | 5 N (6 N: 8 of 9) |
+| 60 cm higher | 10 N (12 N: 8 of 9) | 1.2 m | 6 N (8 N: 5 of 9) |
+
+The hardest floor push so far is about 3 N here. Weight up high also means a harder fall, so decide this for the metal rebuild and
+only try it on the prototype once there is a wireless stop and something to catch a fall. Going faster also needs a new
+speed cutoff (2.0 m/s now), command limit (1 m/s now), and an outer loop designed for driving instead of standing.
+
+### Weight placement that still fits a carry-on
+
+The user ruled out easy battery moves (LIDAR position, cables, carry-on size), so the battery rows above are for comparison only.
+Weight on the mast comes off with it. Same simulation (5 A, 3 deg lean limit, 25 Hz filter):
+
+| Added weight | Stayed up through (9 of 9) | Roll after an 8 N push |
+|---|---|---|
+| None | 8 N | 4.4 m |
+| 1 kg on the top deck (24 cm) | 8 N | 2.8 m |
+| 2 kg on the top deck | 8 N | 1.9 m |
+| 0.25 kg on the mast at 1.2 m | 10 N | 1.8 m |
+| 0.5 kg on the mast at 0.9 m | 10 N | 1.5 m |
+| 0.5 kg on the mast at 1.2 m | 12 N | 1.3 m |
+| 0.75 kg on the mast at 1.2 m | 12 N | 1.0 m |
+
+Fit the camera first and re-measure, because it adds weight at the best height anyway. Added mast weight will lower the 22 Hz
+wobble, which this simulation leaves out, so the notch must be rechecked. Nothing goes on the mast until the wireless stop and
+fall protection are in place.
+
+### What the form factor limits
+
+Calculated from the measurements, not floor tested. Pitch inertia is uncertain, so tipping speed is a range.
+
+| | Now | Verdict |
+|---|---|---|
+| Balancing | A lean doubles in about 0.16-0.20 s; the controls react in roughly 0.01-0.03 s | Not the limit |
+| Speed-up and braking | 0.080 m/s2 per deg of lean, 47% of the 0.171 a very top-heavy robot gets. 60% with 0.5 kg on the mast at 1.2 m | Main limit for fast driving |
+| Stop from 3.6 m/s at 15 deg of lean | 5.4 m (4.2 m with the mast weight), about 3.6 A per wheel to hold | Needs a far higher lean limit than 1.5 deg |
+| Fast turns | Tips sideways at about 8 m/s2; tires grip to roughly 6-8 (assumed) | Good: low weight helps |
+
+Today's limits are the flexing near 50 Hz, friction, the 1.5 deg lean limit and 3 A, not the shape.
+
+## The safety and margin patch (2026-12-29)
 
 Gains are unchanged. What is different:
 
@@ -109,7 +260,7 @@ Gains are unchanged. What is different:
 - **Balancing gets current first.** Heading correction only uses what is left under the limit.
 - **Heading hold starts clean** at every arming.
 - **Motor commands go out at 500 Hz** instead of 200 Hz.
-- **Shake filter, `Toggle (q)`:** optional 40 Hz low-pass on the damping signal. Off at power-up, disarmed only.
+- **Shake filter:** 40 Hz low-pass on the damping signal. It was optional in this patch and is always on since the floor test.
 
 | 60 simulated robots, real firmware, 3 A | Before | After |
 |---|---|---|
@@ -120,17 +271,20 @@ Gains are unchanged. What is different:
 
 **Estimated 50 Hz margin** (rough loop model, one fitted delay): 0.3 dB before, about 1.6 dB with 500 Hz commands, 2.8 dB
 with the shake filter as well. Aim for 6 dB eventually. The simulation has no 50 Hz shaking in it and no turning, so only the
-floor can confirm the margin. The new counter check would not have tripped in the 15:59 floor run, compared second by second.
+floor can confirm the margin. **The floor test disproved the 1.6 dB figure:** without the filter it shook. The new counter check would not have tripped in the 15:59 floor run, compared second by second.
 
 ## What we have been wrong about
 
 Kept here so reviewers and future sessions do not repeat it.
 
 - **"Lower Kd to stop the buzz."** Wrong direction. It needed more damping plus a notch.
+- **The simulated robots were far too top-heavy.** Their balance moment was 1.2 kg m or more by design. The real one measured
+  0.76 on 2026-12-29. Treat every earlier simulation result, including gain and current comparisons, as a rough guide until the refit.
 - **"Late gyro data causes the 22 Hz shake."** Doubling the gyro rate did not move the frequency.
 - **"The left wheel is faster, so learn a fixed correction."** The faster side changed between runs.
 - **"The setpoint moved."** Hand readings vary by a few tenths of a degree with floor, facing direction and friction.
 - **"Standing still means it is balanced."** It once stood almost 5 minutes with the motors unpowered.
+- **"500 Hz motor commands alone add margin."** Estimated, then it shook on the floor without the shake filter.
 - **Set B looked best in simulation** but burst into 50 Hz shaking on the robot. The model leaves out whatever causes that.
 - **Position hold was rejected on 2026-12-28** because it rocked more in simulation with the gains of that day. With
   today's gains it helped in simulation, and then on the robot.
@@ -140,7 +294,7 @@ Kept here so reviewers and future sessions do not repeat it.
 
 ## Not known yet
 
-- Real weight, centre-of-mass height, inertia, motor torque per amp and friction. The model uses wide guesses for all of them.
-- What physically shakes at 22 Hz and at 50 Hz, and how much margin Set A has before the 50 Hz bursts start.
+- Real inertia and friction, and motor torque per amp under load. The model still uses wide guesses until the refit.
+- What physically shakes at 22 Hz and at 50 Hz. The simulated margin at 50 Hz is only about 1.25-1.5 times today's Kd.
 - How it behaves on ramps, carpet and bumps, or with wheel slip.
 - When the robot is touched in a run. The logs cannot show hands, so some "recoveries" may include help.

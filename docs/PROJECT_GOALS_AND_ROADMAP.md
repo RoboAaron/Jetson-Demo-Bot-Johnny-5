@@ -16,6 +16,8 @@ Items marked **(estimate)** are calculated, not measured on the robot.
 3. Be driven and steered by the Jetson for the 8 demos.
 4. Be easy to maintain. A hardware change should mean re-measuring, not weeks of re-tuning.
 5. Move from the wood prototype to a metal and Lexan robot of similar dimensions.
+6. Fit in an airline carry-on by removing and refitting only the mast. This keeps the batteries low, and few cables should run
+   down from the top deck. The LIDAR also limits what can move. The top deck is 9.5 in (24 cm) above the axle center.
 
 **Speed:** the long-term target is about 8 mph (3.6 m/s). The first target is 0.5 m/s **(proposed)**, which
 matches the current Nav2 limit. Firmware limits today: 1 m/s command, 2 m/s per-wheel overspeed cutoff.
@@ -120,17 +122,35 @@ Disconnect the batteries but leave them mounted. Measure with the mast on and no
 
 **Decision (2026-12-28):** keep the top of the mast light, with no camera and no dummy weight, until the robot is
 trusted. When the camera goes on, weigh it with its mount, recalculate the gains and repeat the stand and push
-tests. About 0.15 kg at 1.6 m could add 15-20% to the balance moment (estimate).
+tests. Against the measured 0.76 kg m, the 89 g camera alone at about 1.3 m would add roughly 15%, and more with its mount.
 
 | Measurement | How | Value |
 |---|---|---|
-| Total weight | Weigh yourself holding the robot, then subtract your weight | |
-| Wheel motor weight | Weigh one if easy to remove, otherwise use the listed weight | |
-| Balance moment | Lay the robot down with the axle on a block and the top held level by a luggage scale. Record the reading and the axle-to-scale distance | |
-| Rolling distance | Mark a tire, roll 10 turns, measure | |
-| Track width | Between tire centers | |
-| Motor flux linkage (L / R) | Read it in VESC Tool. Do not re-run motor detection | |
+| Total weight | Weigh yourself holding the robot, then subtract your weight | **8.85 kg** (19.5 lb, from two pairs of readings, good to about 0.1 kg) |
+| Wheel motor weight | Weigh one if easy to remove, otherwise use the listed weight | 1.776 kg each, with tire (cable partly resting on the table) |
+| Balance moment | Lay the robot down with both wheels on equal bins and the middle of the mast resting on a tared kitchen scale, mast level. Reading x axle-to-scale distance | **0.76 kg m** (2026-12-29: 1168, 1167, 1164 g at 25 5/8 to 25 3/4 in). Distance is from the axle center, by eye. The 346 g board was tared, and an untared reading near 1500 g agrees |
+| Rolling distance | Mark a tire, roll 2 or more turns, measure | About 41 in for 2 turns: 0.521 m per turn, 83 mm radius. The firmware uses 82.5 mm, which is 0.5% less, so no change needed |
+| Track width | Between tire centers | 10 7/8 to 11 in (0.28 m) |
+| Motor flux linkage (L / R) | Read it in VESC Tool. Do not re-run motor detection | 0.01202 Wb for one motor, from a VESC Tool config saved 2025-09-06 (0.231 ohm, 286 uH, 30 poles). Which motor is not recorded. Gives about 0.27 N m per amp (calculated). Confirm on both |
 | Response | 500 Hz recording: settle, then 3-4 gentle pushes each way with a slack cable | |
+
+**Part weights** (kitchen scale, 2026-12-29). Wires touching the table make some readings slightly off.
+
+| Part | Weight |
+|---|---|
+| HRB 5S 5000 mAh battery, each (the robot uses 2) | 616 g |
+| 6.5 in hub motor with tire, each (the robot uses 2) | 1776 g |
+| Motor axle clamp with 4 bolts, one set | 171 g |
+| Dual motor controller with leads | 179 g |
+| Buck converter | 224 g |
+| OAK-D Pro camera, no mount or cable | 89 g |
+| Coil of 12 AWG wire | 72 g |
+| Two fuse holders with 40 A and 60 A fuses, together | 57 g |
+| Inline fuse holder | 24 g |
+| XT90 connector | 8 g |
+
+These help estimate wheel inertia and plan the rebuild. They do not replace the total weight and balance moment above, because
+the frame, mast, Jetson and remaining wiring are not included.
 
 ## 7. Moving to metal and Lexan
 

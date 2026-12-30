@@ -1,0 +1,87 @@
+# Plan: wireless driving, phone first
+
+_Proposed 2026-12-29, revised the same day after [both reviews](reviews/wireless_reviews_20261229.md). Nothing here is built. No driving code is written until the gate below passes._
+
+**Goal:** drive and steer Johnny-5 from a phone, without the Jetson, while the Teensy keeps it balanced. The PS3 controller later
+replaces only the phone part.
+
+## Gate: what must be true before driving code starts
+
+1. **The 25 Hz floor test passes** (criteria below).
+2. **Gemini and ChatGPT both answer GO or GO WITH CHANGES** to the [review prompt](reviews/external_review_prompt_20261229_wireless.md). **Met for bench steps 1-3.** For floor driving ChatGPT said NO-GO as written; its points are in this version, except the one the user decides before step 6.
+3. **No open blocker.** Every blocker they raise is checked against the code and recordings. Real ones go into this plan first.
+   If they disagree on something that matters, the user decides after seeing both sides.
+
+Agreement is not proof. They catch mistakes in the plan, and the bench and floor steps test the robot.
+
+### 25 Hz floor test
+
+Set C, 0.80 deg, 3.0 A, flat floor, five gentle pushes, hands off.
+
+| Check | Pass |
+|---|---|
+| Fast shaking (42-60 Hz gyro, 500 Hz recording) | Under 1 deg/s RMS, including right after a push |
+| Faults | No cutoffs, no new sensor or motor-link errors |
+| Hands | No catches |
+| Resting distance from the tape mark | Measured by hand after each push. 0.35 m or less now; the goal is 0.15 m |
+
+**Result, 2026-12-29 21:20:** shaking and faults passed. Position did not, and the run was not clean, so **the gate is not passed yet**. It breaks
+loose from friction by itself and rolls past its spot. A fix is built and simulated but not floor tested ([details](STATUS_AND_GAME_PLAN.md)). Repeat this test with it.
+
+Position accuracy is improved with calculated gains after this test. Bench steps 1-3 below can go ahead at 0.35 m. **Floor driving
+(step 6) waits for the rock-solid goal:** ten gentle pushes in a row, hands off, each resting within 0.15 m.
+
+## Design
+
+```
+Phone web page --Wi-Fi--> ESP32 --serial wire--> Teensy --> motors
+```
+
+| Part | Proposal |
+|---|---|
+| Phone to ESP32 | The ESP32 makes its own password-protected Wi-Fi network and serves the page. The page sends its state 20 times a second over a WebSocket, with a counter that goes up only while a finger is really on the button. Lifting, sliding off, a call, a locked screen or a hidden page all count as release. One driver at a time |
+| Why not Bluetooth | A page needs no app and works on iPhone and Android. iPhones do not allow Bluetooth serial or Bluetooth web pages in Safari |
+| ESP32 to Teensy | `Serial7`, 115200 baud, checksum on every line. The ESP32 passes on each phone message once, with the phone's own counter, and **never repeats an old one**. Wi-Fi power saving off. The Teensy needs a bigger receive buffer on this port and a fixed limit on bytes read per loop. [Wiring and power](CONTROL_PLANS.md#option-drive-without-the-jetson-esp32-wired-to-the-teensy) |
+| Lost signal | If the phone's counter has not moved for 250 ms, the Teensy treats it as a release and keeps balancing. Driving again needs a release, then a fresh press. The same applies after arming or any restart |
+| Hold to drive | Speed and turn count only while a button on the page is held |
+| Motor off | Sends `#KILL`. **The robot falls.** Not an emergency stop, because it needs the phone, Wi-Fi and ESP32 |
+| Arming from the phone | Not in the first version. Arm from the GUI |
+
+### Changes in the Teensy
+
+- **Speed:** position hold already accepts a commanded speed by moving its target spot. Add a ramp for speeding up, because a new command jumps today.
+- **Stopping:** on release the command goes straight to 0 and the target spot is set once, to where the robot was at that moment. The existing
+  lean-rate limit keeps it smooth. In simulation this rolls about half as far as slowing the command gradually
+  ([comparison](reviews/wireless_reviews_20261229.md#how-to-stop-when-the-button-is-released)).
+- **Blocked wheels:** while driving, the target may get only a short way ahead (start with 0.10 m), not the 1.5 m allowed when standing.
+- **Reversing:** stop first, then drive the other way.
+- **Turning:** move the heading target at the commanded turn rate and keep the heading hold (Kp 0.05). Add gyro turn-rate damping
+  (the gyro's sign is opposite to heading because the sensor is upside down: check by hand, disarmed), since heading swings 10-23 deg after a push now. Balance keeps first call on motor current, as today.
+- **Compass:** heading uses it today. Decide whether to switch to the compass-free reading first ([plan](CONTROL_PLANS.md#2-heading-without-the-compass)).
+- **Who drives:** the phone and the USB `#VEL` command never mix. Releasing the button does not hand control to the other.
+  The USB keys `6` and `V`, which change speed today with no timeout, are blocked while armed.
+
+### Starting limits
+
+| Limit | Start | Why |
+|---|---|---|
+| Speed | 0.1 m/s, then 0.2 m/s | The 1.5 deg lean limit gives at most about 0.12 m/s2 of braking (calculated), before slope and trim use some of it |
+| Speeding up | 0.08 m/s2 | Uses about 1 deg of the 1.5 deg lean limit |
+| Floor | Flat only | A 1 deg slope uses up to about 1 deg of lean. Down 2 deg, some simulated robots ran away |
+| Turn rate | 0.5 rad/s | Slow enough to watch |
+
+**0.5 m/s has to wait for more lean:** at 1.5 deg it needs over 1 m to stop, and the goal is 0.5 m. Raising the lean limit is a separate,
+tested step.
+
+## Order of work
+
+| Step | Work | Pass before moving on |
+|---|---|---|
+| 1 | Phone page and ESP32 on the bench, not wired to the robot | Right signs, 0 when released. Goes quiet within 0.5 s when the phone locks, the page closes or Wi-Fi drops |
+| 2 | Teensy code with simulation tests | Motor commands identical to today with no controller attached. Timeout, checksum, ramp and who-drives tests pass. The [measured-robot simulation](../tests/firmware/measured_robot/check.py) stays upright while starting, stopping, losing signal and being blocked. It cannot test turning |
+| 3 | Wired up, disarmed | 30 minutes with no bad lines and unchanged balance timing |
+| 4 | Wheels raised, armed | Correct direction for forward and turning. Stops on every kind of signal loss |
+| 5 | Floor, standing still, controller connected but not driving | As steady as without it |
+| 5b | Blocked wheels: a 2x4 in front of both tires, hold forward 5 s, let go, wait 0.5 s, pull the board away | Rolls 0.2 m or less, no catches |
+| 6 | Floor driving at 0.1 m/s, then 0.2 m/s. Spotter, laptop logging | 10 minutes with no catches. Rolls 0.35 m or less after release at 0.1 m/s, 0.65 m at 0.2 m/s. Turns 90 deg each way |
+| 7 | More lean, then 0.5 m/s. PS3 controller | Same tests again |

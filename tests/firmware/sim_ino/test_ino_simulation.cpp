@@ -931,6 +931,8 @@ static bool test_wobble_filter() {
     step_world(10, 0.0f);
     CHECK(motorOutputEnabled);
 
+    const float alpha0 = shakeFilterAlpha;
+    shakeFilterAlpha = 1.0f;             // pass the shake filter through, to see the wobble filter alone
     // Shaking at 22 Hz: Kd reacts with the filter off and stays quiet with it on.
     float peak[2] = {0.0f, 0.0f};
     for (int on = 0; on < 2; ++on) {
@@ -941,6 +943,7 @@ static bool test_wobble_filter() {
             if (i > 250) peak[on] = std::max(peak[on], (float)std::fabs(pidMotorCurrent - pidAngleOutput));
         }
     }
+    shakeFilterAlpha = alpha0;
     CHECK(std::fabs(peak[0] - 10.0f * (float)Kd) < 0.02f);
     CHECK(peak[1] < 0.05f * peak[0]);
     gyroRollRate = 0.0f;
@@ -1434,6 +1437,8 @@ static bool test_damping_applied_once_when_step_lands_early() {
     Kp = 1.5; Ki = 0.0; Kd = 0.06; maxCurrent = 3.0f;
     applyBalanceTunings();
     balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
+    const float alpha0 = shakeFilterAlpha;
+    shakeFilterAlpha = 1.0f;      // pass-through, same reason
     gyroRollRate = 10.0f * PI / 180.0f;
     angleInput = 0.0f;
     angleSetpoint = 0.0f;
@@ -1446,6 +1451,7 @@ static bool test_damping_applied_once_when_step_lands_early() {
         anglePIDTimer.tick();
         CHECK(std::fabs(motorCurrent + 0.6f) < 1e-3f);
     }
+    shakeFilterAlpha = alpha0;
     Kp = kp0; Ki = ki0; Kd = kd0; maxCurrent = max0;
     applyBalanceTunings();
     balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
@@ -1652,7 +1658,7 @@ static bool test_position_hold() {
 
     // Behind the spot: leans forward once the learned trim is outweighed.
     roll_wheels(&count, -2, -2 * COUNT_MPS, 1000);
-    roll_wheels(&count, 0, 0.0f, 1000);
+    roll_wheels(&count, 0, 0.0f, 3000);
     CHECK(positionHold.error_m < -0.3f && angleSetpointFromVel > 0.0);
     CHECK(motorOutputEnabled);
 
@@ -1684,6 +1690,45 @@ static bool test_position_hold() {
     return true;
 }
 
+// Friction holds the wheels away from the spot (2026-12-29: trim grew for 51 s, then it rolled 0.7 m).
+static bool test_position_hold_nudges_loose_without_winding_up() {
+    const float dt = 0.05f, lim = 1.5f;
+    for (float side : {1.0f, -1.0f}) {
+        PositionHold h = {};
+        pos_hold_reset(&h, 0.0f);
+        const float pos = -0.17f * side;
+        float lean = 0.0f;
+        lean = pos_hold_step(&h, pos, 0.0f, 0.0f, 4.0f, dt, lim);
+        const float first = h.trim_deg;
+        // Stuck for 51 s: the nudge pushes toward the spot and stops at its cap; trim barely moves.
+        for (int i = 0; i < 1020; ++i) lean = pos_hold_step(&h, pos, 0.0f, 0.0f, 4.0f, dt, lim);
+        CHECK(std::fabs(h.trim_deg - first) < 0.02f);
+        CHECK(std::fabs(h.nudge_deg - side * POS_HOLD_NUDGE_MAX) < 1e-4f);
+        CHECK(lean * side > 1.0f && std::fabs(lean) <= lim);
+        // Breaks loose: the friction part is dropped at once, the rest is kept as slope lean.
+        pos_hold_step(&h, pos + side * 0.02f, 0.0f, side * 0.1f, 4.0f, dt, lim);
+        CHECK(h.nudge_deg == 0.0f);
+        CHECK(std::fabs(h.trim_deg - side * 0.6f) < 0.03f);
+
+        // Loose after an ordinary amount of nudge: nothing is learned from friction.
+        pos_hold_reset(&h, 0.0f);
+        for (int i = 0; i < 30; ++i) pos_hold_step(&h, pos, 0.0f, 0.0f, 4.0f, dt, lim);
+        CHECK(h.nudge_deg * side > 0.2f && std::fabs(h.nudge_deg) < POS_HOLD_NUDGE_FRICTION);
+        pos_hold_step(&h, pos + side * 0.02f, 0.0f, side * 0.1f, 4.0f, dt, lim);
+        CHECK(h.nudge_deg == 0.0f && std::fabs(h.trim_deg) < 0.03f);
+
+        // Close enough to its spot: stands still, no nudge.
+        pos_hold_reset(&h, 0.0f);
+        for (int i = 0; i < 1000; ++i) pos_hold_step(&h, side * 0.09f, 0.0f, 0.0f, 4.0f, dt, lim);
+        CHECK(h.nudge_deg == 0.0f && std::fabs(h.trim_deg) < 0.02f);
+        // A travel command is never treated as being stuck.
+        pos_hold_reset(&h, 0.0f);
+        for (int i = 0; i < 100; ++i) pos_hold_step(&h, 0.0f, side * 0.2f, 0.0f, 4.0f, dt, lim);
+        CHECK(h.nudge_deg == 0.0f);
+    }
+    return true;
+}
+
 // Each way the wheel counter can go wrong mid-run. The robot must keep balancing and keep its learned lean.
 static bool test_position_hold_hands_over_when_counter_fails() {
     boot_and_settle();
@@ -1701,7 +1746,7 @@ static bool test_position_hold_hands_over_when_counter_fails() {
         CHECK(positionHoldEnabled && motorOutputEnabled);
         roll_wheels(&count, -1, -COUNT_MPS, 1000);
         roll_wheels(&count, 0, 0.0f, 9000);      // stuck behind its spot: builds forward lean
-        const float learned = positionHold.trim_deg;
+        const float learned = pos_hold_learned(&positionHold, VELOCITY_OUTPUT_MAX);
         CHECK(learned > 0.15f);
         const double leanBefore = angleSetpointFromVel;
         const float posBefore = robotPositionM();
@@ -1753,11 +1798,11 @@ static bool test_position_hold_hands_over_when_counter_fails() {
 static bool test_gains_and_filters_locked_while_armed() {
     boot_and_settle();
     const double g[10] = {Kp, Ki, Kd, Kp_vel, Ki_vel, Kd_vel, Kp_yaw, Ki_yaw, Kd_yaw, angleFilterAlpha};
-    const bool n0 = wobbleFilterEnabled, q0 = shakeFilterEnabled;
+    const bool n0 = wobbleFilterEnabled;
     sim::inject_rx("#ARM\n");
     step_world(10, 0.0f);
     CHECK(motorOutputEnabled);
-    for (const char* k = "pPiIjJDaAnqwWeEyYuUhH"; *k; ++k) {
+    for (const char* k = "pPiIjJDaAnwWeEyYuUhH"; *k; ++k) {
         sim::clear_tx();
         sim::inject_rx(std::string(1, *k));
         step_world(10, 0.0f);
@@ -1765,7 +1810,7 @@ static bool test_gains_and_filters_locked_while_armed() {
     }
     const double h[10] = {Kp, Ki, Kd, Kp_vel, Ki_vel, Kd_vel, Kp_yaw, Ki_yaw, Kd_yaw, angleFilterAlpha};
     for (int i = 0; i < 10; ++i) CHECK(g[i] == h[i]);
-    CHECK(wobbleFilterEnabled == n0 && shakeFilterEnabled == q0 && motorOutputEnabled);
+    CHECK(wobbleFilterEnabled == n0 && motorOutputEnabled);
 
     sim::inject_rx("#DISARM\n");
     step_world(10, 0.0f);
@@ -1871,14 +1916,13 @@ static bool test_every_control_step_is_sent_while_armed() {
 
 static bool test_shake_filter() {
     boot_and_settle();
-    const float wantAtten[3] = {0.98f, 0.0f, 0.68f};
+    const float wantAtten[3] = {0.98f, 0.0f, 0.50f};
     const float hz[3] = {3.0f, 0.0f, 50.0f};
     const bool n0 = wobbleFilterEnabled;
-    CHECK(!shakeFilterEnabled);
     sim::clear_tx();
-    sim::inject_rx("q");
+    sim::inject_rx("q");                 // the old switch must not turn it off (gain is checked below)
     step_world(10, 0.0f);
-    CHECK(shakeFilterEnabled && tx_contains("Shake Filter: ON"));
+    CHECK(tx_contains("Shake Filter: always ON"));
     wobbleFilterEnabled = false;
     sim::inject_rx("#ARM\n");
     step_world(10, 0.0f);
@@ -1892,7 +1936,7 @@ static bool test_shake_filter() {
         }
         const float gain = peak / (5.0f * (float)Kd);
         if (k == 0) CHECK(gain > wantAtten[0]);
-        else CHECK(gain < wantAtten[2] && gain > 0.5f);
+        else CHECK(gain < wantAtten[2] && gain > 0.40f);
     }
     gyroRollRate = NAN;                  // one bad reading must not stick
     runAngleControlISR();
@@ -1902,7 +1946,6 @@ static bool test_shake_filter() {
     sim::inject_rx("#DISARM\n");
     step_world(10, 0.0f);
     wobbleFilterEnabled = n0;
-    shakeFilterEnabled = false;
     return true;
 }
 
@@ -1947,6 +1990,7 @@ int main() {
     RUN_TEST(test_wheel_match_learns_drag_difference);
     RUN_TEST(test_wheel_match_firmware_polarity_keys_and_save);
     RUN_TEST(test_recorder_follows_arming_and_downloads);
+    RUN_TEST(test_position_hold_nudges_loose_without_winding_up);
     RUN_TEST(test_recorder_wraps_and_hold_survives_rearm);
     RUN_TEST(test_recorder_captures_tipover_and_pauses_download_when_armed);
     RUN_TEST(test_recorder_survives_closed_gui_and_reports_unrecorded_runs);

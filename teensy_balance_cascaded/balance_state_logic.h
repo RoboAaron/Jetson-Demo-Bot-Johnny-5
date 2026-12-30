@@ -925,11 +925,23 @@ static inline void wheel_match_update(WheelMatchState* s, float left_mps, float 
 #define POS_HOLD_KI 0.1f            /* deg per second per metre: learns slope and setpoint error */
 #define POS_HOLD_TOLERANCE_M 0.012f /* two wheel-sensor steps: do not hunt inside this */
 #define POS_HOLD_LEASH_M 1.5f       /* carried or shoved further than this: the spot follows */
+/* Wheel friction can hold the robot away from its spot. Letting trim grow until it broke loose sent
+ * it rolling past the spot (2026-12-29 floor test). While stuck, trim is now frozen and a separate
+ * nudge grows instead. Once it moves the nudge is dropped, except the part beyond ordinary
+ * friction, which is lean a slope really needs. */
+#define POS_HOLD_STUCK_S 0.4f         /* no wheel movement for this long counts as stuck */
+#define POS_HOLD_NUDGE_ZONE_M 0.10f   /* closer than this: leave it standing still */
+#define POS_HOLD_NUDGE_RATE 0.3f      /* deg per second */
+#define POS_HOLD_NUDGE_MAX 1.0f       /* deg: limits the lurch if something was blocking the wheels */
+#define POS_HOLD_NUDGE_FRICTION 0.4f  /* deg of nudge blamed on friction and thrown away */
 
 typedef struct {
     float target_m;
     float trim_deg;
     float error_m;   /* for telemetry */
+    float nudge_deg; /* extra lean while stuck */
+    float still_at_m;
+    float still_s;
 } PositionHold;
 
 static inline float pos_hold_clamp(float v, float limit) {
@@ -941,6 +953,16 @@ static inline void pos_hold_reset(PositionHold* h, float position_m) {
     h->target_m = position_m;
     h->trim_deg = 0.0f;
     h->error_m = 0.0f;
+    h->nudge_deg = 0.0f;
+    h->still_at_m = position_m;
+    h->still_s = 0.0f;
+}
+
+/* The lean this floor needs: trim, plus any nudge too big to be ordinary friction. */
+static inline float pos_hold_learned(const PositionHold* h, float limit_deg) {
+    const float keep = fabsf(h->nudge_deg) - POS_HOLD_NUDGE_FRICTION;
+    if (!(keep > 0.0f)) return h->trim_deg;
+    return pos_hold_clamp(h->trim_deg + (h->nudge_deg > 0.0f ? keep : -keep), limit_deg);
 }
 
 static inline float pos_hold_step(PositionHold* h, float position_m, float speed_cmd_mps, float speed_mps,
@@ -958,10 +980,27 @@ static inline float pos_hold_step(PositionHold* h, float position_m, float speed
     const float raw = kv * (speed_cmd_mps - speed_mps) - POS_HOLD_KP * outside + h->trim_deg;
     /* Do not wind up while already leaning as far as allowed in the same direction. */
     const bool saturated = fabsf(raw) > limit_deg && raw * outside < 0.0f;
-    if (!saturated) {
-        h->trim_deg = pos_hold_clamp(h->trim_deg - POS_HOLD_KI * outside * dt_s, limit_deg);
+    if (fabsf(position_m - h->still_at_m) > POS_HOLD_TOLERANCE_M || speed_cmd_mps != 0.0f) {
+        h->still_at_m = position_m;
+        h->still_s = 0.0f;
+    } else if (h->still_s <= POS_HOLD_STUCK_S) {
+        h->still_s += dt_s;
     }
-    return pos_hold_clamp(raw, limit_deg);
+    if (h->still_s > POS_HOLD_STUCK_S) {
+        if (fabsf(e) > POS_HOLD_NUDGE_ZONE_M) {
+            const float step = POS_HOLD_NUDGE_RATE * dt_s;
+            h->nudge_deg = pos_hold_clamp(h->nudge_deg + (e > 0.0f ? -step : step), POS_HOLD_NUDGE_MAX);
+        } else {
+            h->nudge_deg = 0.0f;
+        }
+    } else {
+        h->trim_deg = pos_hold_learned(h, limit_deg);
+        h->nudge_deg = 0.0f;
+        if (!saturated) {
+            h->trim_deg = pos_hold_clamp(h->trim_deg - POS_HOLD_KI * outside * dt_s, limit_deg);
+        }
+    }
+    return pos_hold_clamp(raw + h->nudge_deg, limit_deg);
 }
 
 /* One wheel's distance from the controller's step counter (6 steps per electrical turn).
@@ -1044,7 +1083,7 @@ static inline float limit_turn_current(float turn_a, float balance_a, float extr
 
 /* Keys that change a balance, speed or heading gain, or a filter. Blocked while armed. */
 static inline bool is_gain_key(char c) {
-    return c != '\0' && strchr("pPiIjJDaAnqwWeEyYuUhH", c) != NULL;
+    return c != '\0' && strchr("pPiIjJDaAnwWeEyYuUhH", c) != NULL;
 }
 
 /* A tilt filter near 0 would freeze the angle the balance loop sees. */

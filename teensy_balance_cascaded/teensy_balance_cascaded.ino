@@ -455,9 +455,12 @@ static volatile bool wobbleFilterEnabled = true;  // key 'n'; not saved, always 
 static NotchFilter wobbleFilter = {};
 
 // Shake filter: a gentle low-pass on the damping signal, after the wobble filter. It lowers the
-// loop gain near 50 Hz, where Kd 0.150 burst into shaking. It adds about 4 ms of delay to damping.
-static const float SHAKE_FILTER_HZ = 40.0f;
-static volatile bool shakeFilterEnabled = false;  // key 'q'; not saved, OFF at boot until compared on the floor
+// loop gain near 50 Hz, where Kd 0.150 burst into shaking. It adds about 6 ms of delay to damping.
+// Always on, with no switch: without it, on 2026-12-29, a push set off 53 Hz shaking at the 3 A limit
+// that lasted until disarm (fast_20261229_194202). With it at 40 Hz the shaking did not appear (194342).
+// 25 Hz instead of 40: simulated Kd margin before shaking goes from about 1.25x to 1.5x
+// (tests/firmware/measured_robot/check.py). Not yet floor tested.
+static const float SHAKE_FILTER_HZ = 25.0f;
 static float shakeFilterAlpha = 0.0f, shakeFilterState = 0.0f;
 
 float applyDither(float cmdA) {
@@ -623,7 +626,7 @@ void runAngleControlISR() {
     pidAngleSetpoint = angleSetpoint;
     balancePID.Compute();
     {
-      const float rollRateDegS = shakeFilterEnabled ? shakeFilterState : rollRateFiltered;
+      const float rollRateDegS = shakeFilterState;
       // Compute() skips a step that lands under 2 ms after the last one and leaves its output alone.
       // Damping starts from that output each time, so a skipped step cannot apply it twice.
       pidMotorCurrent = pidAngleOutput - Kd * (double)rollRateDegS;
@@ -712,7 +715,7 @@ static void recordFastSample() {
   s.flags = (motorOutputEnabled ? REC_FLAG_ARMED : 0u) | (useVelocityLoop ? REC_FLAG_VEL_LOOP : 0u) |
             (yawControlEnabled ? REC_FLAG_YAW : 0u) | (wheelMatchEnabled ? REC_FLAG_MATCH : 0u) |
             (ditherEnabled ? REC_FLAG_DITHER : 0u) | (wobbleFilterEnabled ? REC_FLAG_NOTCH : 0u) |
-            (positionHoldEnabled ? REC_FLAG_POS_HOLD : 0u) | (shakeFilterEnabled ? REC_FLAG_SHAKE : 0u);
+            (positionHoldEnabled ? REC_FLAG_POS_HOLD : 0u) | REC_FLAG_SHAKE;
   s.reserved = 0;
   rec_push(&recorder, recBuffer, &s);
 }
@@ -729,7 +732,7 @@ static void captureRecInfo() {
            "yaw=%d,yawKp=%.2f,dither=%d,notch=%d,shake=%d,posHold=%d,match=%d,trim=%.3f,imuKhz=%lu,fault=0x%lX",
            REC_FORMAT_VERSION, REC_RATE_HZ, Kp, Ki, Kd, baseSetpoint, maxCurrent, angleFilterAlpha,
            useVelocityLoop ? 1 : 0, Kp_vel, Ki_vel, yawControlEnabled ? 1 : 0, Kp_yaw,
-           ditherEnabled ? 1 : 0, wobbleFilterEnabled ? 1 : 0, shakeFilterEnabled ? 1 : 0, positionHoldEnabled ? 1 : 0, wheelMatchEnabled ? 1 : 0, wheelMatch.trim_a,
+           ditherEnabled ? 1 : 0, wobbleFilterEnabled ? 1 : 0, 1 /* shake filter */, positionHoldEnabled ? 1 : 0, wheelMatchEnabled ? 1 : 0, wheelMatch.trim_a,
            (unsigned long)(imuBusClockHz / 1000), (unsigned long)faultLatchState.active_faults);
 }
 
@@ -984,7 +987,7 @@ static void printVescDiagLine(unsigned long nowMs) {
 static void handOverPositionHold() {
   const double lean = angleSetpointFromVel;
   velocityInput = velocitySetpoint;
-  angleSetpointFromVel = positionHold.trim_deg;  // PID_v1 starts its integrator from its output
+  angleSetpointFromVel = pos_hold_learned(&positionHold, VELOCITY_OUTPUT_MAX);  // PID_v1 starts its integrator from its output
   velocityPID.SetMode(MANUAL);
   velocityPID.SetMode(AUTOMATIC);
   angleSetpointFromVel = lean;                   // the slew limit eases from here
@@ -2284,7 +2287,7 @@ void loop() {
           lastGainsPrint = millis();
           Serial.printf("GAINS:Kp=%.2f,Ki=%.2f,Kd=%.3f,Dsrc=gyro,Setpt:%.2f,MaxI=%.1f,Filt=%.2f,VelLoop=%d,Notch=%d,Shake=%d,Dither=%.2f@%.0fHz\n",
                         Kp, Ki, Kd, baseSetpoint, maxCurrent, angleFilterAlpha,
-                        useVelocityLoop ? 1 : 0, wobbleFilterEnabled ? 1 : 0, shakeFilterEnabled ? 1 : 0, ditherEnabled ? DITHER_AMPLITUDE : 0.0f, DITHER_FREQ_HZ);
+                        useVelocityLoop ? 1 : 0, wobbleFilterEnabled ? 1 : 0, 1 /* shake filter */, ditherEnabled ? DITHER_AMPLITUDE : 0.0f, DITHER_FREQ_HZ);
         }
       } else {
         telemetrySkipCount++;
@@ -2801,9 +2804,7 @@ void handleCommand(char cmd) {
       break;
 
     case 'q':
-      shakeFilterEnabled = !shakeFilterEnabled;
-      Serial.printf("Shake Filter: %s (%.0f Hz, damping only)\n",
-                    shakeFilterEnabled ? "ON" : "OFF", SHAKE_FILTER_HZ);
+      Serial.printf("Shake Filter: always ON (%.0f Hz, damping only)\n", SHAKE_FILTER_HZ);
       break;
 
     case 'n':

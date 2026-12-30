@@ -74,7 +74,7 @@ previous firmware.
 | 7 | Position hold | Done 2026-12-29 | Set C came to rest 3, 29 and 5 cm from its spot after three pushes in one 69 s run (`robot_log_20261229_155749`, `fast_20261229_160015`) |
 | - | Wheel match | Skipped | The faster side changes between runs, so one learned correction is wrong. Heading hold covers it |
 | 8 | Dither | GUI `Toggle (7)` | Whether dither starts the buzz or helps the robot start moving |
-| 8b | Safety and margin patch (**next**) | Set C on flat floor with the shake filter off, then on. Three light pushes each | 42-58 Hz gyro shake no higher than before, and it still returns to its spot |
+| 8b | Safety and margin patch | Done 2026-12-29 | Shake filter off: 53 Hz shaking at the 3 A limit until disarm. On: none seen, rested about 24, 19 and 34 cm away. **Filter is now always on** |
 | 9 | Slope trim | Set C facing uphill, then downhill | Whether it returns to within about 0.3 m with the setpoint left at 0.80 |
 
 **Why Kd goes up, not down:** in `fast_20261229_142610.csv` the robot rocked about 0.9 times a second between -1.1 and

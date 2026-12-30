@@ -125,7 +125,10 @@ wireless stop that works without them, plus a kickstand or bumpers for when it t
 
 ### Option: drive without the Jetson (ESP32 wired to the Teensy)
 
-**Status: an option, not chosen and not built.** The Jetson route above is still the main plan.
+**Update 2026-12-29:** now proposed as the first way to drive, from a phone. See the [wireless driving plan](WIRELESS_DRIVING_PLAN.md). The
+wiring and power notes below still apply.
+
+**Status: not built.** The Jetson route above is still the plan for navigation and demos.
 
 **Choose this if** driving with the Jetson off, removed or crashed becomes a real need. The controller then works the same
 way with or without the Jetson. The cost is one more board, new Teensy code and a separate power supply.
@@ -145,7 +148,7 @@ Bluetooth stays off the Teensy, so a pairing or radio problem cannot hold up a b
 | GPIO 16 (RX2) | Pin 29 (TX7) | Status back to the ESP32 (optional) |
 | GND | GND | Shared reference |
 
-- Both boards use 3.3 V signals, so no level shifter is needed. The firmware does not use pins 28 and 29 today.
+- Both boards use 3.3 V signals, so no level shifter is needed. The firmware already sends a battery message once a second on `Serial7` (pins 28 and 29); driving shares that port.
 - Do not use the ESP32's USB serial pins (GPIO 1 and 3). They print startup text.
 - It must be an original ESP32, such as the WROOM. The S3 and C3 lack the Bluetooth Classic that PS3 controllers use.
 - Do not power the ESP32 from the Teensy's 3.3 V pin. It is limited to 250 mA and also feeds the IMU.
