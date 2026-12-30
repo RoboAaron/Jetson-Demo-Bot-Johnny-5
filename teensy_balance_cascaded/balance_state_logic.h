@@ -933,7 +933,10 @@ static inline void wheel_match_update(WheelMatchState* s, float left_mps, float 
 #define POS_HOLD_NUDGE_ZONE_M 0.10f   /* closer than this: leave it standing still */
 #define POS_HOLD_NUDGE_RATE 0.3f      /* deg per second */
 #define POS_HOLD_NUDGE_MAX 1.0f       /* deg: limits the lurch if something was blocking the wheels */
-#define POS_HOLD_NUDGE_FRICTION 0.4f  /* deg of nudge blamed on friction and thrown away */
+/* deg of nudge blamed on friction and thrown away. Was 0.4: Johnny-5 breaks loose at about 1 deg of
+ * command both ways on level floor, so 0.4 learned friction as slope and it rolled through its spot
+ * for 1-2 minutes (2026-12-29 23:26 test; tests/firmware/measured_robot/settle.py). */
+#define POS_HOLD_NUDGE_FRICTION 0.7f
 
 typedef struct {
     float target_m;
@@ -980,7 +983,10 @@ static inline float pos_hold_step(PositionHold* h, float position_m, float speed
     const float raw = kv * (speed_cmd_mps - speed_mps) - POS_HOLD_KP * outside + h->trim_deg;
     /* Do not wind up while already leaning as far as allowed in the same direction. */
     const bool saturated = fabsf(raw) > limit_deg && raw * outside < 0.0f;
-    if (fabsf(position_m - h->still_at_m) > POS_HOLD_TOLERANCE_M || speed_cmd_mps != 0.0f) {
+    const float moved = position_m - h->still_at_m;
+    if (fabsf(moved) > POS_HOLD_TOLERANCE_M || speed_cmd_mps != 0.0f) {
+        /* Moved against the nudge: a push freed the wheels, so the nudge taught us nothing. */
+        if (fabsf(moved) > POS_HOLD_TOLERANCE_M && moved * h->nudge_deg < 0.0f) h->nudge_deg = 0.0f;
         h->still_at_m = position_m;
         h->still_s = 0.0f;
     } else if (h->still_s <= POS_HOLD_STUCK_S) {

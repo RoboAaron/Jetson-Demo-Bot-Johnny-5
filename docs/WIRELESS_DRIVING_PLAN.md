@@ -1,6 +1,6 @@
 # Plan: wireless driving, phone first
 
-_Proposed 2026-12-29, revised the same day after [both reviews](reviews/wireless_reviews_20261229.md). Nothing here is built. No driving code is written until the gate below passes._
+_Proposed 2026-12-29, revised the same day after [both reviews](reviews/wireless_reviews_20261229.md). Step 1 (phone page and ESP32 sketch) is written, tested on the computer and compiled for the SparkFun board, not yet flashed. The Teensy part is not built._
 
 **Goal:** drive and steer Johnny-5 from a phone, without the Jetson, while the Teensy keeps it balanced. The PS3 controller later
 replaces only the phone part.
@@ -85,3 +85,25 @@ tested step.
 | 5b | Blocked wheels: a 2x4 in front of both tires, hold forward 5 s, let go, wait 0.5 s, pull the board away | Rolls 0.2 m or less, no catches |
 | 6 | Floor driving at 0.1 m/s, then 0.2 m/s. Spotter, laptop logging | 10 minutes with no catches. Rolls 0.35 m or less after release at 0.1 m/s, 0.65 m at 0.2 m/s. Turns 90 deg each way |
 | 7 | More lean, then 0.5 m/s. PS3 controller | Same tests again |
+
+## Step 1: phone page on the bench
+
+Code: [`esp32/phone_drive`](../esp32/phone_drive/phone_drive.ino). Needs the SparkFun Thing Plus ESP32 WROOM (USB-C, WRL-20168) and a USB cable. **Do not wire it to the robot.**
+
+1. Flash `phone_drive.ino` (board "SparkFun ESP32 Thing Plus C") and open the Serial Monitor at 115200. It prints the Wi-Fi name, password and address.
+2. Join that Wi-Fi on the phone. Stay connected if it warns there is no internet. Open `http://192.168.4.1`.
+3. Hold each button and read the `DRV,session,count,speed,turn` lines.
+
+| Do this | Expect |
+|---|---|
+| Hold Forward / Back | Speed 100 / -100 |
+| Hold Turn left / Turn right | Turn 500 / -500 |
+| Let go, or slide off the button | 0,0 at once. Sliding back on does nothing until pressed again |
+| While holding: lock the phone, switch apps, close the page, turn off Wi-Fi | `# phone quiet` within 0.5 s, no more lines |
+| Open the page on a second phone | "Someone else is driving" |
+| Tap, then hold the red button | Tap: nothing. Hold: three `KILL` lines |
+
+Try it on an iPhone and an Android phone if you can. The computer tests use Chrome with simulated fingers.
+
+**For step 2, the Teensy must** check the checksum, treat 250 ms without a new count or release as a release, then want a release and a fresh
+press, and refuse a count that goes backwards within a session.

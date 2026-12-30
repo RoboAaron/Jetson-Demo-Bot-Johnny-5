@@ -29,6 +29,10 @@ target_include_directories(ino_simulation_tests PRIVATE
     ../../teensy_balance_cascaded
 )
 
+add_executable(phone_link_tests
+    test_phone_link.cpp
+)
+
 # Link math library
 target_link_libraries(firmware_tests m)
 target_link_libraries(safety_containment_tests m)
@@ -41,3 +45,4 @@ add_test(NAME firmware_tests COMMAND firmware_tests)
 add_test(NAME safety_containment_tests COMMAND safety_containment_tests)
 add_test(NAME tilt_upright_repro_test COMMAND tilt_upright_repro_test)
 add_test(NAME ino_simulation_tests COMMAND ino_simulation_tests)
+add_test(NAME phone_link_tests COMMAND phone_link_tests)

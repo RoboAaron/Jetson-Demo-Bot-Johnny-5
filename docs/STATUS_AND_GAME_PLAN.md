@@ -1,9 +1,9 @@
 # Johnny-5: current state and game plan
 
-_As of 2026-12-29, after the 21:20 floor test and the fix it led to. Update this page after each session._
+_As of 2026-12-30. The settling fix and the phone page are built but not yet tried on hardware. Update this page after each session._
 
 **In one line:** it balances, holds its heading and **comes back toward its spot after a push**. It rested
-3-29 cm away in the first run and about 19-34 cm away in the second. It has not been tested on a slope, and it cannot steer or drive yet.
+within 9 cm of its spot after all four pushes in the latest run, but took 47-122 s to settle. It has not been tested on a slope, and it cannot steer or drive yet.
 
 Details: [goals](PROJECT_GOALS_AND_ROADMAP.md), [tuning method and results](delivery/4/BALANCE_TUNING_ROADMAP.md),
 [later control work](CONTROL_PLANS.md), [outside-review prompt](reviews/external_review_prompt_20261229.md).
@@ -21,7 +21,7 @@ Details: [goals](PROJECT_GOALS_AND_ROADMAP.md), [tuning method and results](deli
 | Setpoint | Solved | By hand 0.75 and 0.9 deg facing opposite ways on one spot. Use 0.80 |
 | Slopes | Untested | Lean correction is limited to 1.5 deg, about enough for a 1-2 deg floor (estimate) |
 | Safety | Partly done | Tilt, overspeed, sensor and motor-link cutoffs work, but every cutoff makes the robot fall. No wireless stop |
-| Steering and driving | Not built | `STEER=` is parsed but ignored |
+| Steering and driving | Phone page built, not flashed | `esp32/phone_drive`, bench only. The Teensy does not read it yet, and `STEER=` is parsed but ignored |
 | Physical measurements | Started | [Measured](PROJECT_GOALS_AND_ROADMAP.md#6-measurements-needed): 8.85 kg, balance moment 0.76 kg m, wheels, track. Motor strength is from a 2025 config for one motor |
 
 ## Settings in use
@@ -34,6 +34,29 @@ Details: [goals](PROJECT_GOALS_AND_ROADMAP.md), [tuning method and results](deli
 | **Set C outer loop (in use)** | Vel Kp 4.0, position 1.0 deg/m, position integral 0.1 deg/s/m, same lean limit |
 | Heading hold | Kp 0.05 A/deg, no Ki or Kd, limited to 30% of the current limit |
 | Off | Wheel match |
+
+## Slow settling: cause and fix (2026-12-30, simulated, not floor tested)
+
+- **Cause:** in the 23:26 log it broke loose at about +1.0 and -0.9 deg of command, so the floor was nearly level and it needed almost no
+  learned lean. The rule blamed only 0.4 deg on friction and kept about 0.6 deg as "slope". Rolling takes only 0.3-0.45 deg, so that was
+  enough to carry it through its spot and out the other side, over and over.
+- **Fix:** 0.7 deg is now blamed on friction (`POS_HOLD_NUDGE_FRICTION`). Nothing else about position hold changed.
+- **The simulation now sticks like Johnny-5.** With the old rule it reproduces the overshoot and the 1-2 minute settling.
+  Repeat it with `python3 tests/firmware/measured_robot/settle.py`.
+
+48 simulated robots not used to choose the setting, no falls:
+
+| Floor | Settled within 30 s, old / new | Rested within 0.15 m, old / new |
+|---|---|---|
+| Level | 40% / 88% | 65% / 100% |
+| 1 deg slope | 85-88% / 77-79% | 46-48% / 52-58% |
+| Setpoint off by 0.5 deg | 33% / 23% | 62% / 98% |
+
+**Still weak on slopes.** About half stop more than 0.15 m away on 1 deg, and it can be slower when the setpoint is off.
+Slopes probably need more lean than the 1.5 deg limit.
+
+**Floor test:** Set C, 0.80 deg, 3.0 A, level floor, ten gentle pushes, hands off, at least 60 s each. Pass: all ten within 0.15 m, most settled
+within 30 s.
 
 ## Position hold floor test (15:59, 69 s, Set C)
 
@@ -139,10 +162,30 @@ the old simulation, which was too heavy and left out the motors' push back on th
 Push recovery was the same with all four. **The firmware is now set to 25 Hz and stayed calm on the floor.** 20 Hz looks better here, but it sits next to the
 22 Hz wobble, which this simulation leaves out.
 
-## Fix for breaking loose and rolling past (built, not flashed or floor tested)
+## Stuck-wheel fix floor test (23:24-23:34, Set C, 3 A, firmware `e4006d3`)
+
+`robot_log_20261229_232607.txt`, one armed run, four gentle pushes, no cutoffs:
+
+| Push | User's tape | Robot's own reading | Farthest | Time to settle | Crossed its spot |
+|---|---|---|---|---|---|
+| 1 forward | +3.5 in | +0.09 m | 1.15 m | 47 s | 2 times |
+| 2 backward | -3 in | -0.07 m | 0.54 m | 122 s | 9 times |
+| 3 forward | under +2 in | +0.09 m | 0.56 m | 121 s | 9 times |
+| 4 backward | under +2 in | +0.07 m | 0.52 m | 95 s | 4 times |
+
+- **Rest position: passed**, four of four within 0.15 m. The plan asks for ten.
+- **Settling: too slow.** It sticks, nudges itself loose, overshoots and repeats. It broke loose at about 1.0 deg of lean both ways,
+  and the learned lean swung between about -0.5 and +0.7 deg. The cause is under [slow settling](#slow-settling-cause-and-fix-2026-12-30-simulated-not-floor-tested) above.
+- **Bug found in `robot_log_20261229_232309.txt`:** at 23:24:24 a forward push freed the wheels against a full backward nudge. The code credited
+  the nudge and cut the learned lean from 0.79 to 0.16 deg. The robot stopped 0.30 m behind its spot (tape: -21.25 in from where it had been standing).
+  Fixed: nothing is learned when the wheels move against the nudge. The new test fails on the old code and passes now. **Not flashed yet.**
+- In simulation that fix makes little difference overall (rests within 0.15 m: flat about the same, slopes from 2 points better to 6 worse across batches). It corrects a real error but is not a cure
+  for the slow settling. (An early try at counting more of the nudge as friction looked no better, because the simulated wheels did not stick like the real ones yet.)
+
+## Fix for breaking loose and rolling past (in `e4006d3`)
 
 While the wheels are stuck, the learned lean (trim) is now frozen. A separate nudge grows at 0.3 deg/s, up to 1.0 deg, until the robot
-moves. Then the nudge is dropped, except anything over 0.4 deg, which is kept as lean a slope needs. Within 0.10 m of its spot it stands still.
+moves. Then the nudge is dropped, except anything over 0.4 deg (0.7 since 2026-12-30), which is kept as lean a slope needs. Within 0.10 m of its spot it stands still.
 
 The simulation needed tires that grip the floor as well as motor friction before it got stuck and broke loose by itself like the robot did.
 Old and new firmware on 36 simulated robots, three 2-3 N pushes each:

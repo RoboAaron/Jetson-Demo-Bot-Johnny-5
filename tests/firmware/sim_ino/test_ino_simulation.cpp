@@ -1708,7 +1708,18 @@ static bool test_position_hold_nudges_loose_without_winding_up() {
         // Breaks loose: the friction part is dropped at once, the rest is kept as slope lean.
         pos_hold_step(&h, pos + side * 0.02f, 0.0f, side * 0.1f, 4.0f, dt, lim);
         CHECK(h.nudge_deg == 0.0f);
-        CHECK(std::fabs(h.trim_deg - side * 0.6f) < 0.03f);
+        CHECK(std::fabs(h.trim_deg - side * (POS_HOLD_NUDGE_MAX - POS_HOLD_NUDGE_FRICTION)) < 0.03f);
+        CHECK(std::fabs(h.trim_deg) < 0.35f);  // level floor needs almost none; 0.6 made it roll through its spot
+
+        // Pushed loose against a full nudge: the learned lean must survive (2026-12-29 23:24:24, 0.79 -> 0.16 deg).
+        pos_hold_reset(&h, 0.0f);
+        h.trim_deg = -side * 0.8f;
+        for (int i = 0; i < 200; ++i) pos_hold_step(&h, pos, 0.0f, 0.0f, 4.0f, dt, lim);
+        CHECK(std::fabs(h.nudge_deg - side * POS_HOLD_NUDGE_MAX) < 1e-4f);
+        const float before_push = h.trim_deg;
+        pos_hold_step(&h, pos - side * 0.02f, 0.0f, -side * 0.3f, 4.0f, dt, lim);
+        CHECK(h.nudge_deg == 0.0f);
+        CHECK(std::fabs(h.trim_deg - before_push) < 0.02f);
 
         // Loose after an ordinary amount of nudge: nothing is learned from friction.
         pos_hold_reset(&h, 0.0f);

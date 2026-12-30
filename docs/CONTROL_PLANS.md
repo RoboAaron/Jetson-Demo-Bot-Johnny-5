@@ -144,11 +144,13 @@ Bluetooth stays off the Teensy, so a pairing or radio problem cannot hold up a b
 
 | ESP32-WROOM | Teensy 4.1 | Purpose |
 |---|---|---|
-| GPIO 17 (TX2) | Pin 28 (RX7) | Controller data |
-| GPIO 16 (RX2) | Pin 29 (TX7) | Status back to the ESP32 (optional) |
+| GPIO 17 (TX2, printed TX on the SparkFun WRL-20168) | Pin 28 (RX7) | Controller data |
+| GPIO 16 (RX2, printed RX) | Pin 29 (TX7) | Status back to the ESP32 (optional) |
 | GND | GND | Shared reference |
 
 - Both boards use 3.3 V signals, so no level shifter is needed. The firmware already sends a battery message once a second on `Serial7` (pins 28 and 29); driving shares that port.
+- Put 1 kOhm in each signal wire, near the board that sends, for when only one board is powered.
+- The three boards can share the [printed stack](../hardware/electronics_stack/README.md).
 - Do not use the ESP32's USB serial pins (GPIO 1 and 3). They print startup text.
 - It must be an original ESP32, such as the WROOM. The S3 and C3 lack the Bluetooth Classic that PS3 controllers use.
 - Do not power the ESP32 from the Teensy's 3.3 V pin. It is limited to 250 mA and also feeds the IMU.
