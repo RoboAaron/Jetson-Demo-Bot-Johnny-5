@@ -937,6 +937,12 @@ static inline void wheel_match_update(WheelMatchState* s, float left_mps, float 
  * command both ways on level floor, so 0.4 learned friction as slope and it rolled through its spot
  * for 1-2 minutes (2026-12-29 23:26 test; tests/firmware/measured_robot/settle.py). */
 #define POS_HOLD_NUDGE_FRICTION 0.7f
+/* Driving. Blocked wheels must not store up travel, so the spot stays close ahead. */
+#define POS_DRIVE_LEAD_M 0.10f        /* the spot never gets further ahead than this */
+#define POS_DRIVE_ROLL_DEG 0.35f      /* lean that keeps the wheels rolling (0.30-0.45 in the 2026-12-29 logs) */
+#define POS_DRIVE_ROLL_FULL_MPS 0.04f /* that lean fades in up to this commanded speed */
+#define POS_DRIVE_STUCK_S 0.25f
+#define POS_DRIVE_NUDGE_RATE 0.8f     /* deg per second, to break loose after a press */
 
 typedef struct {
     float target_m;
@@ -961,6 +967,14 @@ static inline void pos_hold_reset(PositionHold* h, float position_m) {
     h->still_s = 0.0f;
 }
 
+/* The drive button was let go: stop here, and forget any push that was building. */
+static inline void pos_hold_stop_here(PositionHold* h, float position_m) {
+    h->target_m = position_m;
+    h->nudge_deg = 0.0f;
+    h->still_at_m = position_m;
+    h->still_s = 0.0f;
+}
+
 /* The lean this floor needs: trim, plus any nudge too big to be ordinary friction. */
 static inline float pos_hold_learned(const PositionHold* h, float limit_deg) {
     const float keep = fabsf(h->nudge_deg) - POS_HOLD_NUDGE_FRICTION;
@@ -970,7 +984,10 @@ static inline float pos_hold_learned(const PositionHold* h, float limit_deg) {
 
 static inline float pos_hold_step(PositionHold* h, float position_m, float speed_cmd_mps, float speed_mps,
                                   float kv, float dt_s, float limit_deg) {
+    const bool driving = speed_cmd_mps != 0.0f;
+    const float way = speed_cmd_mps > 0.0f ? 1.0f : -1.0f;
     h->target_m += speed_cmd_mps * dt_s;
+    if (driving && (h->target_m - position_m) * way > POS_DRIVE_LEAD_M) h->target_m = position_m + way * POS_DRIVE_LEAD_M;
     float e = position_m - h->target_m;
     if (!(e == e)) { pos_hold_reset(h, 0.0f); return 0.0f; }
     if (fabsf(e) > POS_HOLD_LEASH_M) {
@@ -980,19 +997,28 @@ static inline float pos_hold_step(PositionHold* h, float position_m, float speed
     h->error_m = e;
     const float outside = fabsf(e) <= POS_HOLD_TOLERANCE_M ? 0.0f
                         : (e > 0.0f ? e - POS_HOLD_TOLERANCE_M : e + POS_HOLD_TOLERANCE_M);
-    const float raw = kv * (speed_cmd_mps - speed_mps) - POS_HOLD_KP * outside + h->trim_deg;
+    float raw = kv * (speed_cmd_mps - speed_mps) - POS_HOLD_KP * outside + h->trim_deg;
+    if (driving) raw += POS_DRIVE_ROLL_DEG * pos_hold_clamp(speed_cmd_mps / POS_DRIVE_ROLL_FULL_MPS, 1.0f);
     /* Do not wind up while already leaning as far as allowed in the same direction. */
     const bool saturated = fabsf(raw) > limit_deg && raw * outside < 0.0f;
     const float moved = position_m - h->still_at_m;
-    if (fabsf(moved) > POS_HOLD_TOLERANCE_M || speed_cmd_mps != 0.0f) {
+    if (fabsf(moved) > POS_HOLD_TOLERANCE_M) {
         /* Moved against the nudge: a push freed the wheels, so the nudge taught us nothing. */
-        if (fabsf(moved) > POS_HOLD_TOLERANCE_M && moved * h->nudge_deg < 0.0f) h->nudge_deg = 0.0f;
+        if (moved * h->nudge_deg < 0.0f) h->nudge_deg = 0.0f;
         h->still_at_m = position_m;
         h->still_s = 0.0f;
     } else if (h->still_s <= POS_HOLD_STUCK_S) {
         h->still_s += dt_s;
     }
-    if (h->still_s > POS_HOLD_STUCK_S) {
+    if (driving) {
+        /* Lean harder until the wheels break loose. Nothing is learned from it: it may be a wall. */
+        if (h->still_s > POS_DRIVE_STUCK_S) {
+            h->nudge_deg = pos_hold_clamp(h->nudge_deg + way * POS_DRIVE_NUDGE_RATE * dt_s, POS_HOLD_NUDGE_MAX);
+        } else {
+            h->nudge_deg = 0.0f;
+            if (!saturated) h->trim_deg = pos_hold_clamp(h->trim_deg - POS_HOLD_KI * outside * dt_s, limit_deg);
+        }
+    } else if (h->still_s > POS_HOLD_STUCK_S) {
         if (fabsf(e) > POS_HOLD_NUDGE_ZONE_M) {
             const float step = POS_HOLD_NUDGE_RATE * dt_s;
             h->nudge_deg = pos_hold_clamp(h->nudge_deg + (e > 0.0f ? -step : step), POS_HOLD_NUDGE_MAX);
@@ -1077,6 +1103,13 @@ static inline bool wheel_odometer_update(WheelOdometer* o, int32_t count, float 
         o->check_start_ms = now_ms;
     }
     return o->disagree < WHEEL_COUNT_DISAGREE_MAX;
+}
+
+/* 30% of the limit, as before, but held at the floor-tested 0.9 A when the limit goes above 3 A. */
+#define TURN_CURRENT_MAX_A 0.9f
+static inline float turn_current_cap(float limit_a) {
+    const float cap = 0.3f * limit_a;
+    return cap > TURN_CURRENT_MAX_A ? TURN_CURRENT_MAX_A : cap;
 }
 
 /* Balancing gets the current first: turning only uses what is left under the limit. */

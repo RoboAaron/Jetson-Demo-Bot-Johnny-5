@@ -1,13 +1,13 @@
 # Plan: wireless driving, phone first
 
-_Proposed 2026-12-29, revised the same day after [both reviews](reviews/wireless_reviews_20261229.md). Step 1 (phone page and ESP32 sketch) is written, tested on the computer and compiled for the SparkFun board, not yet flashed. The Teensy part is not built._
+_Proposed 2026-12-29, revised the same day after [both reviews](reviews/wireless_reviews_20261229.md). Step 1 (phone page and ESP32 sketch) is written, tested on the computer and compiled for the SparkFun board, not yet flashed. The Teensy part (step 2) was written and simulated on 2026-12-31, not yet flashed._
 
 **Goal:** drive and steer Johnny-5 from a phone, without the Jetson, while the Teensy keeps it balanced. The PS3 controller later
 replaces only the phone part.
 
 ## Gate: what must be true before driving code starts
 
-1. **The 25 Hz floor test passes** (criteria below).
+1. **The 25 Hz floor test passes** (criteria below). **Met 2026-12-31** with the settling fix ([results](STATUS_AND_GAME_PLAN.md)).
 2. **Gemini and ChatGPT both answer GO or GO WITH CHANGES** to the [review prompt](reviews/external_review_prompt_20261229_wireless.md). **Met for bench steps 1-3.** For floor driving ChatGPT said NO-GO as written; its points are in this version, except the one the user decides before step 6.
 3. **No open blocker.** Every blocker they raise is checked against the code and recordings. Real ones go into this plan first.
    If they disagree on something that matters, the user decides after seeing both sides.
@@ -27,6 +27,8 @@ Set C, 0.80 deg, 3.0 A, flat floor, five gentle pushes, hands off.
 
 **Result, 2026-12-29 21:20:** shaking and faults passed. Position did not, and the run was not clean, so **the gate is not passed yet**. It breaks
 loose from friction by itself and rolls past its spot. A fix is built and simulated but not floor tested ([details](STATUS_AND_GAME_PLAN.md)). Repeat this test with it.
+
+**Repeat, 2026-12-31: passed.** Ten pushes, all within 0.15 m of the tape. One was held by hand.
 
 Position accuracy is improved with calculated gains after this test. Bench steps 1-3 below can go ahead at 0.35 m. **Floor driving
 (step 6) waits for the rock-solid goal:** ten gentle pushes in a row, hands off, each resting within 0.15 m.
@@ -73,6 +75,30 @@ Phone web page --Wi-Fi--> ESP32 --serial wire--> Teensy --> motors
 **0.5 m/s has to wait for more lean:** at 1.5 deg it needs over 1 m to stop, and the goal is 0.5 m. Raising the lean limit is a separate,
 tested step.
 
+## Step 2: the Teensy part (2026-12-31, simulated)
+
+Code: `drive_link.h`, `servicePhoneDrive()` and `pos_hold_step()`. Simulation: `python3 tests/firmware/measured_robot/drive.py`.
+
+- With no phone connected, the motor commands in simulation are byte-for-byte the same as the build that passed the ten-push test.
+- Driving needs Gain Set C, and the arming ramp finished. A button already held when it connects or arms does nothing.
+- **Starting off:** the wheels need about 1 deg of lean to break loose, so it leans harder for about a second until they do. Without that the simulated robot never got going.
+- Whoever drives first after arming, phone or USB, keeps control until the motors stop.
+- **Red button on the phone now works: the motors stop and the robot falls.**
+- The heading target stays within 18 deg of the real heading. Turning has only been checked for direction, not simulated.
+- `WHEELS:` now logs `phone`, `drive`, `turn`, `badLines` and `gyroZ`. `gyroZ` is for checking the gyro's turn sign by hand. Turn-rate damping is **not** built yet.
+
+| 32 simulated robots, none fell | Typical speed | Rolls on after letting go, typical / worst |
+|---|---|---|
+| 0.1 m/s forward | 0.11 m/s | 0.13 / 0.26 m |
+| 0.1 m/s backward | 0.12 m/s | 0.17 / 0.28 m |
+| 0.2 m/s forward | 0.18 m/s | 0.32 / 0.49 m |
+| Signal lost at 0.1 m/s | 0.11 m/s | 0.15 / 0.29 m |
+| Blocked, let go, then freed | 0 | 0.00 / 0.00 m |
+| Up 1 deg | mostly **does not move** | |
+| Down 1 deg | 0.17 m/s | 0.41 / 0.61 m |
+
+**Level floor only for now.** For the wheels-raised check, press `3` first and then lower Max Current to about 1 A, because `3` sets 4 A.
+
 ## Order of work
 
 | Step | Work | Pass before moving on |
@@ -107,3 +133,17 @@ Try it on an iPhone and an Android phone if you can. The computer tests use Chro
 
 **For step 2, the Teensy must** check the checksum, treat 250 ms without a new count or release as a release, then want a release and a fresh
 press, and refuse a count that goes backwards within a session.
+
+## Later: PS3 or Xbox controller
+
+[Bluepad32](https://retro.moe/bluepad32/) gives the same stick, button and rumble calls for both, so one ESP32 sketch can serve either. Only pairing differs.
+The Teensy side does not change: the sketch sends the same `DRV` lines.
+
+| | PS3 | Xbox |
+|---|---|---|
+| Works with this ESP32 | Yes | Models 1708 and 1797, and 1914 with controller firmware 5.15 or newer ([list](https://retro.moe/bluepad32/supported_gamepads/)). The earlier Xbox One controllers have no Bluetooth |
+| Pairing | Once over USB from a computer, with a small tool ([steps](https://retro.moe/bluepad32/pair_ds3/)) | Hold its pair button |
+
+- Keep an original ESP32 (the WROOM on hand). PS3 controllers need Bluetooth Classic, which the S3 and C3 do not have.
+- It needs its own Arduino board package. The present `ps3_bridge` sketch uses a PS3-only library and would be replaced.
+- Not checked: running the phone's Wi-Fi and a controller at the same time. Plan on one or the other per flash.

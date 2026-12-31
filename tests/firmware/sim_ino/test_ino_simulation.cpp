@@ -76,6 +76,7 @@ void runAngleControlISR();
 #define BENCH_LOCK_CONST
 #include "../../../teensy_balance_cascaded/teensy_balance_cascaded.ino"
 #include "../../../esp32/ps3_bridge/battery_link.h"
+#include "../../../esp32/phone_drive/phone_link.h"
 
 static int g_run = 0;
 static int g_failed = 0;
@@ -1732,10 +1733,16 @@ static bool test_position_hold_nudges_loose_without_winding_up() {
         pos_hold_reset(&h, 0.0f);
         for (int i = 0; i < 1000; ++i) pos_hold_step(&h, side * 0.09f, 0.0f, 0.0f, 4.0f, dt, lim);
         CHECK(h.nudge_deg == 0.0f && std::fabs(h.trim_deg) < 0.02f);
-        // A travel command is never treated as being stuck.
+        // Driving into a wall for 60 s: it leans harder the way it was told, up to the cap, but stores no
+        // travel and learns next to nothing. Letting go drops all of it, so taking the wall away is safe.
         pos_hold_reset(&h, 0.0f);
-        for (int i = 0; i < 100; ++i) pos_hold_step(&h, 0.0f, side * 0.2f, 0.0f, 4.0f, dt, lim);
-        CHECK(h.nudge_deg == 0.0f);
+        for (int i = 0; i < 1200; ++i) lean = pos_hold_step(&h, 0.0f, side * 0.2f, 0.0f, 4.0f, dt, lim);
+        CHECK(std::fabs(h.nudge_deg - side * POS_HOLD_NUDGE_MAX) < 1e-4f && std::fabs(lean) <= lim);
+        CHECK(std::fabs(h.target_m - side * POS_DRIVE_LEAD_M) < 1e-4f);
+        CHECK(std::fabs(h.trim_deg) < 0.03f);
+        pos_hold_stop_here(&h, 0.0f);
+        lean = pos_hold_step(&h, 0.0f, 0.0f, 0.0f, 4.0f, dt, lim);
+        CHECK(h.nudge_deg == 0.0f && std::fabs(lean) < 0.03f);
     }
     return true;
 }
@@ -1960,6 +1967,163 @@ static bool test_shake_filter() {
     return true;
 }
 
+// ── Driving from the phone ──
+static void phone_raw(const char* body) {
+    char line[64];
+    phone_link_line(line, sizeof(line), body);  // the ESP32's own checksum code
+    Serial7.inject_bytes(reinterpret_cast<const uint8_t*>(line), std::strlen(line));
+}
+static void phone_say(int session, unsigned count, int v, int w) {
+    char body[48];
+    std::snprintf(body, sizeof(body), "DRV,%d,%u,%d,%d", session, count, v, w);
+    phone_raw(body);
+}
+static void idle(int ms) { for (int i = 0; i < ms; i += 10) step_world(10, baseSetpoint); }
+static void hold(int session, unsigned* count, int v, int w, int ms) {
+    for (int i = 0; i < ms; i += 50) { phone_say(session, ++*count, v, w); idle(50); }
+}
+static void arm_set_c() {
+    boot_and_settle();
+    Serial7.reset_inst();
+    drive_link_init(&phoneDrive);
+    leftOdometer = {}; rightOdometer = {};
+    sim::inject_rx("3"); idle(20);
+    sim::inject_rx("#ARM\n"); idle(1000);
+}
+static bool leave_set_c() {
+    sim::inject_rx("#DISARM\n"); idle(20);
+    yawControlEnabled = false; positionHoldEnabled = false; useVelocityLoop = false; Kp_yaw = 0.0;
+    remote_kill_clear(&remoteKillState); fault_latch_clear(&faultLatchState);
+    Serial7.reset_inst();
+    return true;
+}
+
+static bool test_phone_needs_release_then_press_and_stops_when_let_go() {
+    arm_set_c();
+    CHECK(motorOutputEnabled && std::fabs(maxCurrent - 4.0f) < 1e-6f);
+    unsigned n = 10;
+    hold(5, &n, 100, 0, 300);                       // already held when it connected
+    CHECK(driveSpeed == 0.0f && velocitySetpoint == 0.0);
+    phone_say(5, n, 0, 0); idle(50);
+    hold(5, &n, 100, 0, 600);
+    CHECK(driveSpeed > 0.02f && driveSpeed < 0.07f); // ramps up
+    CHECK(angleSetpointFromVel > 0.0);              // leans forward to go forward
+    hold(5, &n, 100, 0, 1500);
+    CHECK(std::fabs(driveSpeed - 0.1f) < 1e-4f);
+    CHECK(positionHold.error_m >= -POS_DRIVE_LEAD_M - 1e-4f);  // wheels are not turning here: no travel stored up
+    phone_say(5, n, 0, 0); idle(60);
+    CHECK(driveSpeed == 0.0f && std::fabs(positionHold.error_m) < 1e-4f && positionHold.nudge_deg == 0.0f);
+    CHECK(motorOutputEnabled);
+    return leave_set_c();
+}
+
+static bool test_phone_silence_repeats_and_damage_stop_it() {
+    arm_set_c();
+    unsigned n = 0;
+    phone_say(9, n, 0, 0); idle(20);
+    hold(9, &n, -100, 0, 500);
+    CHECK(driveSpeed < -0.01f);
+    idle(200); CHECK(driveSpeed != 0.0f);
+    sim::clear_tx();
+    idle(110);                                      // over 250 ms of silence, plus one 50 ms step
+    CHECK(driveSpeed == 0.0f && tx_contains("signal lost"));
+    hold(9, &n, -100, 0, 300); CHECK(driveSpeed == 0.0f);  // still held after the gap
+    phone_say(9, n, 0, 0); idle(20);
+    hold(9, &n, 100, 0, 300); CHECK(driveSpeed > 0.0f);
+    for (int i = 0; i < 8; ++i) { phone_say(9, n, 100, 0); idle(50); }  // the same press repeated is not a press
+    CHECK(driveSpeed == 0.0f);
+
+    phone_say(9, ++n, 0, 0); idle(20);
+    const uint32_t bad = phoneDrive.bad_lines;
+    const char* junk[] = {"DRV,9,900,100,0*00\n", "DRV,9,901,100,0\n", "DRV,9,902,100\n", "*\n", "\n", "KILL*00\n", "KILL\n",
+                          "DRV,9,903,1e2,0*11\n", "DRV,9,904,100,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0*11\n"};
+    for (const char* j : junk) Serial7.inject_bytes(reinterpret_cast<const uint8_t*>(j), std::strlen(j));
+    phone_raw("DRV,9,905,201,0"); phone_raw("DRV,9,906,0,501"); phone_raw("DRV,9,907, 100,0"); phone_raw("DRV,9,908,,0"); phone_raw("KILLS");
+    idle(200);
+    CHECK(motorOutputEnabled && driveSpeed == 0.0f && velocitySetpoint == 0.0);
+    CHECK(phoneDrive.bad_lines == bad + 13);
+    // Random bytes, and more of them than one pass may read, must neither drive, kill nor stall it.
+    unsigned r = 12345;
+    for (int k = 0; k < 20000; ++k) { r = r * 1103515245u + 12345u; const uint8_t c = (uint8_t)(r >> 16); Serial7.inject_bytes(&c, 1); }
+    idle(3500);
+    CHECK(Serial7.available() == 0 && motorOutputEnabled && driveSpeed == 0.0f);
+    const uint8_t end = '\n'; Serial7.inject_bytes(&end, 1); idle(10);
+    phone_say(10, 1, 0, 0); idle(10);
+    n = 1; hold(10, &n, 100, 0, 300); CHECK(driveSpeed > 0.0f);  // and it still listens afterwards
+    return leave_set_c();
+}
+
+static bool test_phone_and_usb_never_mix_and_arming_starts_clean() {
+    arm_set_c();
+    unsigned n = 0;
+    phone_say(3, n, 0, 0); idle(20);
+    sim::inject_rx("#VEL=0.0,STEER=0\n"); idle(20);  // USB asking for nothing does not take the wheel
+    hold(3, &n, 100, 0, 300);
+    CHECK(driveOwner == DRIVER_PHONE);
+    sim::inject_rx("#VEL=-0.5,STEER=0\n"); hold(3, &n, 100, 0, 100);
+    CHECK(std::fabs(velocitySetpoint - 0.1) < 1e-6);
+    phone_say(3, n, 0, 0); idle(60);
+    sim::inject_rx("#VEL=-0.5,STEER=0\n"); idle(60);
+    CHECK(velocitySetpoint == 0.0 && driveSpeed == 0.0f);  // letting go does not hand over
+    sim::inject_rx("6V"); idle(60);
+    CHECK(velocitySetpoint == 0.0);
+
+    hold(3, &n, 100, 0, 300);
+    sim::inject_rx("#DISARM\n"); idle(20);
+    CHECK(driveSpeed == 0.0f && driveOwner == DRIVER_NONE);
+    hold(3, &n, 100, 0, 200);
+    sim::inject_rx("#ARM\n"); hold(3, &n, 100, 0, 1500);   // held right through arming
+    CHECK(motorOutputEnabled && driveSpeed == 0.0f && velocitySetpoint == 0.0);
+    sim::inject_rx("#VEL=0.2,STEER=0\n"); idle(60);
+    CHECK(driveOwner == DRIVER_USB && velocitySetpoint > 0.19);
+    phone_say(3, n, 0, 0); hold(3, &n, -100, 0, 100);
+    CHECK(velocitySetpoint >= 0.0 && phoneDrive.v_mps == 0.0f);
+    idle(300); CHECK(velocitySetpoint == 0.0);            // the USB timeout still works
+
+    phone_raw("KILL"); idle(10);
+    CHECK(!motorOutputEnabled && remoteKillState.kill_active);
+    CHECK((faultLatchState.active_faults & FAULT_REMOTE_KILL) != 0);
+    CHECK(vescLeft.last_current() == 0.0f && vescRight.last_current() == 0.0f);
+    return leave_set_c();
+}
+
+static bool test_phone_turns_the_right_way_and_only_with_set_c() {
+    arm_set_c();
+    unsigned n = 0;
+    const float yaw0 = yaw;
+    phone_say(4, n, 0, 0); idle(20);
+    hold(4, &n, 0, 500, 400);
+    // Left turn: heading target rises, right wheel is driven forward relative to the left one.
+    float lead = drive_wrap_deg((float)yawSetpoint - yaw0);
+    CHECK(lead > 6.0f && lead < 14.0f);
+    CHECK(yawOutput > 0.2);
+    hold(4, &n, 0, 500, 3000);                            // wheels held: the target waits for the robot
+    lead = drive_wrap_deg((float)yawSetpoint - yaw0);
+    CHECK(std::fabs(lead - DRIVE_TURN_LEAD_DEG) < 0.1f);
+    CHECK(yawOutput <= TURN_CURRENT_MAX_A + 1e-4 && driveSpeed == 0.0f);
+    phone_say(4, n, 0, 0); idle(60);
+    CHECK(std::fabs(drive_wrap_deg((float)yawSetpoint - yaw)) < 1e-3f);
+    hold(4, &n, 0, -500, 400);
+    CHECK(drive_wrap_deg((float)yawSetpoint - yaw) < -6.0f);
+    phone_say(4, n, 0, 0); idle(20);
+    positionHoldEnabled = false;                          // what a failed wheel counter does
+    hold(4, &n, 100, 500, 300);
+    CHECK(velocitySetpoint == 0.0 && driveTurnRate == 0.0f && motorOutputEnabled);
+    CHECK(std::fabs(drive_turn_target(170.0f, 175.0f, 0.5f, 1.0f) - (-161.35f)) < 6.0f);  // across +/-180
+    return leave_set_c();
+}
+
+static bool test_drive_ramp_reverses_only_after_stopping() {
+    CHECK(drive_ramp(0.0f, 0.1f, 0.0f, 0.05f) > 0.0f && drive_ramp(0.0f, 0.1f, 0.0f, 0.05f) < 0.005f);
+    CHECK(drive_ramp(0.1f, 0.0f, 0.1f, 0.05f) == 0.0f);
+    CHECK(drive_ramp(0.1f, -0.1f, 0.1f, 0.05f) == 0.0f);
+    CHECK(drive_ramp(0.0f, -0.1f, 0.1f, 0.05f) == 0.0f);   // still rolling forward
+    CHECK(drive_ramp(0.0f, -0.1f, 0.01f, 0.05f) < 0.0f);
+    CHECK(drive_ramp(0.1f, 0.05f, 0.1f, 0.05f) == 0.05f);
+    CHECK(drive_ramp(0.05f, NAN, 0.0f, 0.05f) == 0.0f);
+    return true;
+}
+
 int main() {
     std::printf("=== PC .ino Simulation Tests ===\n\n");
     RUN_TEST(test_boot_clean_no_false_fault);
@@ -2010,6 +2174,11 @@ int main() {
     RUN_TEST(test_low_battery_warns_and_blocks_arming_but_never_disarms);
     RUN_TEST(test_battery_status_reaches_esp32_and_rumbles);
     RUN_TEST(test_heading_error_wraps_in_telemetry);
+    RUN_TEST(test_phone_needs_release_then_press_and_stops_when_let_go);
+    RUN_TEST(test_phone_silence_repeats_and_damage_stop_it);
+    RUN_TEST(test_phone_and_usb_never_mix_and_arming_starts_clean);
+    RUN_TEST(test_phone_turns_the_right_way_and_only_with_set_c);
+    RUN_TEST(test_drive_ramp_reverses_only_after_stopping);
 
     std::printf("\nResults: Total=%d Passed=%d Failed=%d\n",
                 g_run, g_run - g_failed, g_failed);

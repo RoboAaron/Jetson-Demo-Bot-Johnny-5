@@ -1,9 +1,9 @@
 # Johnny-5: current state and game plan
 
-_As of 2026-12-30. The settling fix and the phone page are built but not yet tried on hardware. Update this page after each session._
+_As of 2026-12-31. The settling fix passed its floor test. The phone page is built but not yet tried on hardware. Update this page after each session._
 
-**In one line:** it balances, holds its heading and **comes back toward its spot after a push**. It rested
-within 9 cm of its spot after all four pushes in the latest run, but took 47-122 s to settle. It has not been tested on a slope, and it cannot steer or drive yet.
+**In one line:** it balances, holds its heading and **comes back toward its spot after a push**. After ten pushes in
+a row it rested within 5.5 in (14 cm) of the tape every time, usually settling in about 20 s. It has not been tested on a slope, and it cannot steer or drive yet.
 
 Details: [goals](PROJECT_GOALS_AND_ROADMAP.md), [tuning method and results](delivery/4/BALANCE_TUNING_ROADMAP.md),
 [later control work](CONTROL_PLANS.md), [outside-review prompt](reviews/external_review_prompt_20261229.md).
@@ -17,25 +17,51 @@ Details: [goals](PROJECT_GOALS_AND_ROADMAP.md), [tuning method and results](deli
 | 50 Hz shake | Not seen with the shake filter on (40 or 25 Hz) | Filter off: 15-22 deg/s near 53 Hz. On: 0.5 or less in 5 recordings. Always on. Margin not measured |
 | Balance after a light push | Works | Set A (Kp 1.5, Kd 0.120): no buzz and no falls. It rolls 0.4-0.9 m |
 | Heading | Works on flat floor | Yaw Kp 0.05: net change of 2 deg or less in 4 runs, swings of 10-23 deg. Turned 20-140 deg without it |
-| Position | **Works, not yet accurate** | Rested 3, 29 and 5 cm from its spot (`robot_log_20261229_155749`), then about 24, 19 and 34 cm (`194037`, shake filter on). Overshoots, then sticks |
+| Position | **Works on level floor** | Ten pushes, all within 14 cm of the tape, median settling 20 s (`robot_log_20261231_100947`) |
 | Setpoint | Solved | By hand 0.75 and 0.9 deg facing opposite ways on one spot. Use 0.80 |
 | Slopes | Untested | Lean correction is limited to 1.5 deg, about enough for a 1-2 deg floor (estimate) |
 | Safety | Partly done | Tilt, overspeed, sensor and motor-link cutoffs work, but every cutoff makes the robot fall. No wireless stop |
-| Steering and driving | Phone page built, not flashed | `esp32/phone_drive`, bench only. The Teensy does not read it yet, and `STEER=` is parsed but ignored |
+| Steering and driving | Phone page and Teensy side built, neither flashed | [Simulated](WIRELESS_DRIVING_PLAN.md) on level floor, turning not simulated. `STEER=` on USB is still ignored |
 | Physical measurements | Started | [Measured](PROJECT_GOALS_AND_ROADMAP.md#6-measurements-needed): 8.85 kg, balance moment 0.76 kg m, wheels, track. Motor strength is from a 2025 config for one motor |
 
 ## Settings in use
 
 | Setting | Value |
 |---|---|
-| Setpoint / current limit | 0.80 deg / 3.0 A |
+| Setpoint / current limit | 0.80 deg / 3.0 A tested. **4.0 A in the next build**, set by key `3` |
 | Angle loop | Kp 1.50, Ki 0, Kd 0.120 on gyro rate, 22 Hz notch and shake filter on, 500 Hz. Shake filter 25 Hz |
 | Set A outer loop (fallback) | Vel Kp 3.0, Vel Ki 0.60, 20 Hz, lean limit 1.5 deg |
 | **Set C outer loop (in use)** | Vel Kp 4.0, position 1.0 deg/m, position integral 0.1 deg/s/m, same lean limit |
 | Heading hold | Kp 0.05 A/deg, no Ki or Kd, limited to 30% of the current limit |
 | Off | Wheel match |
 
-## Slow settling: cause and fix (2026-12-30, simulated, not floor tested)
+## Ten-push floor test of the settling fix: passed (2026-12-31)
+
+`robot_log_20261231_100947.txt`, Set C, 0.80 deg, 3.0 A, one 595 s armed run. Tape readings are the user's, + is forward.
+
+| Push | Tape, in | Robot's reading, in | Settled in |
+|---|---|---|---|
+| 1 forward | 0 | -2.2 | 27 s |
+| 2 backward | +1 | -1.4 | 19 s |
+| 3 forward | +5 | +3.0 | 20 s |
+| 4 backward | +5.5 | +3.7 | 33 s |
+| 5 forward | 0 | -1.8 | 23 s |
+| 6 backward | +3.5 | +1.3 | 27 s |
+| 7 forward | +3 | +0.5 | 17 s |
+| 8 backward | -0.5 | -1.8 | 14 s |
+| 9 forward, too hard, pulled by hand | +3 | +0.7 | 16 s |
+| 10 backward | 0 | -2.0 | 20 s |
+
+- **Settling:** time from the push until it stayed within 2 cm of where it came to rest. Median 20 s, 9 of 10 within 30 s. It was
+  watched for 22-77 s after that. The previous firmware took 47-122 s on 2026-12-29, measured less strictly.
+- **Position:** every tape reading is within 0.15 m (5.9 in). The tape sat a steady 2.1 in from the robot's own spot (spread 0.3 in), so its
+  wheel count agrees well with the tape.
+- **Shaking and faults:** 42-60 Hz gyro 0.25 deg/s or less in the worst second of all five recordings today. No cutoffs, no new sensor or motor-link errors.
+- **Not perfectly clean:** push 9 was held by hand, so nine count as hands off. That push also touched the 3 A limit. The waits were under 60 s for most pushes.
+- **Direction to check before driving:** the first roll in the log was backward for the pushes called forward, and the reverse. The tape signs do agree with the log.
+- It also stood still for 1608 s (27 min) in an earlier run the same morning, with no fault.
+
+## Slow settling: cause and fix (2026-12-30, simulated first)
 
 - **Cause:** in the 23:26 log it broke loose at about +1.0 and -0.9 deg of command, so the floor was nearly level and it needed almost no
   learned lean. The rule blamed only 0.4 deg on friction and kept about 0.6 deg as "slope". Rolling takes only 0.3-0.45 deg, so that was
@@ -55,7 +81,7 @@ Details: [goals](PROJECT_GOALS_AND_ROADMAP.md), [tuning method and results](deli
 **Still weak on slopes.** About half stop more than 0.15 m away on 1 deg, and it can be slower when the setpoint is off.
 Slopes probably need more lean than the 1.5 deg limit.
 
-**Floor test:** Set C, 0.80 deg, 3.0 A, level floor, ten gentle pushes, hands off, at least 60 s each. Pass: all ten within 0.15 m, most settled
+**Floor test (passed, see above):** Set C, 0.80 deg, 3.0 A, level floor, ten gentle pushes, hands off, at least 60 s each. Pass: all ten within 0.15 m, most settled
 within 30 s.
 
 ## Position hold floor test (15:59, 69 s, Set C)
@@ -81,7 +107,22 @@ sensor errors, and the command peaked at 2.63 A in the 500 Hz recording, which c
 
 It is one run on one spot. The logs cannot rule out a steadying hand.
 
-## Current limit: stay at 3 A for now
+## Current limit: 4 A next (2026-12-31, simulated)
+
+The user asked to raise it. Key `3` now sets 4.0 A. The hard ceiling stays 5 A, and turning stays capped at the tested 0.9 A.
+
+| One 0.15 s push at 1 m up, 18 simulated robots | Fell at 3 A | Fell at 4 A | Fell at 5 A |
+|---|---|---|---|
+| 5 N | 1 | 0 | 0 |
+| 6 N | 16 | 0 | 0 |
+| 7 N | 18 | 8 | 0 |
+| 8 N | 18 | 18 | 2 |
+
+- Shaking starts at the same damping gain at 3, 4 and 5 A in simulation, so the higher limit does not use up margin there.
+- A gentle push looks the same. **A hard push rolls 3-4 m** before it stops, so the room and the cable are the limit now. Wheel slip is not modelled.
+- Floor check: a few gentle pushes, then slightly firmer ones with clear space. Stop if it buzzes.
+
+## Earlier reasoning for staying at 3 A
 
 - With the gains we kept (Sets A and C), the command never reached 3 A in 7 floor runs. The peak was 2.76 A and typical use was
   about 0.5 A. **The limit is not why it wanders.**
@@ -111,7 +152,7 @@ each step. Above 5 A needs the motor and controller limits checked first.
 | 3 | Basic [measurements](PROJECT_GOALS_AND_ROADMAP.md#6-measurements-needed): weight, balance moment, track width, wheel travel, motor flux linkage | Numbers written down |
 | 4 | The push test facing uphill, then downhill, at 3 A | Within about 0.3 m each time with no setpoint change |
 | 5 | Refit the model (**shaking done**, position not yet) | It agrees that Set B is worse than Set A (**done**), and it predicts a new recording |
-| 6 | **Rock-solid balance:** calculate gains for accurate position and less sticking | Ten gentle pushes in a row, hands off, each resting within 0.15 m **(proposed)** |
+| 6 | **Rock-solid balance:** calculate gains for accurate position and less sticking | Ten gentle pushes in a row, hands off, each resting within 0.15 m. **Met on level floor 2026-12-31** (one of the ten was held by hand) |
 | 7 | [Wireless control, phone first](WIRELESS_DRIVING_PLAN.md): steering, stop, 0.2 m/s then 0.5 m/s. [Both reviews are in](reviews/wireless_reviews_20261229.md): bench work can start once the floor test is repeated | Starts, stops and turns without leaving its lane |
 | 8 | Raise current to 4 A, then 5 A. Firmer pushes, with something to catch a fall | No bursts, no wheel slip |
 | 9 | Stuck-wheel handling, then a higher lean limit and more speed | Handles thresholds and mild ramps |

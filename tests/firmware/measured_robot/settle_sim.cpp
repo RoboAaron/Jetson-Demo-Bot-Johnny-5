@@ -13,6 +13,9 @@ int main(int ac,char**av){
   std::mt19937 g(seed); std::normal_distribution<double> nz(0,1); const double th0=.8+bias; double th=th0,w=0,v=0,x=0,vf=0,I=0;
   double tq[16],wq[16]; for(int i=0;i<16;i++){tq[i]=th;wq[i]=0;} double cq[256]={0};
   if(set=='C') sim::inject_rx("3"); else sim::inject_rx("1"); loop();
+  if(ev("LIMIT",0)>0){maxCurrent=ev("LIMIT",0); balancePID.SetOutputLimits(-maxCurrent,maxCurrent); yawPID.SetOutputLimits(-maxCurrent,maxCurrent);}
+  // Phone: hold DV mm/s from DT for DD s. DL=1: go silent instead of letting go. Sent 20 times a second.
+  const int DV=(int)ev("DV",0); const double DT=ev("DT",15),DD=ev("DD",5); const bool DL=ev("DL",0)>0; unsigned pc=1;
   if(set=='B'){Kp=2;Kd=.15;Kp_vel=4;Ki_vel=1;applyBalanceTunings();velocityPID.SetTunings(4,1,0);}
 #ifdef NEWFW
   if(!sh) shakeFilterAlpha=1.0f;
@@ -23,6 +26,7 @@ int main(int ac,char**av){
   for(int i=0;i<2*1000*TT;i++){ const double t=i*.0005-1; sim::advance_us(500); if(i==2000) sim::inject_rx("#ARM\n");
     tq[i%16]=th; wq[i%16]=w+yd;
     if(i%10==0){int j=(i-7+16*1000)%16; g_ts_us+=5000; bno08x.push_rv_roll_deg((float)-(tq[j]+.01*nz(g)),g_ts_us); g_ts_us+=1; bno08x.push_gyro((float)-((wq[j]+.05*nz(g))*D),0,0,g_ts_us); sim::pin_state[BNO085_INT_PIN]=LOW;}
+    if(DV&&i%100==0&&!(DL&&t>=DT+DD)){ const bool on=t>=DT&&t<DT+DD; if(on)pc++; char b[48],l[56]; snprintf(b,48,"DRV,7,%u,%d,0",pc,on?DV:0); unsigned char s=0; for(char*c=b;*c;c++)s^=*c; int n=snprintf(l,56,"%s*%02X\n",b,s); Serial7.inject_bytes((const uint8_t*)l,n); }
     vf+=(v-vf)*.0005/.025;                                  // controller speed estimate lag
     if(i%40==0){ int32_t c=1000+(int32_t)std::floor(x/cm); int32_t e=(int32_t)std::lround(vf/RPM_TO_MPS*POLE_PAIRS); if(std::fabs(vf)<.01)e=0; inject_vesc_get_values(Serial1,e,0,0,c); inject_vesc_get_values(Serial2,e,0,0,c);}
     if(i%4==0) anglePIDTimer.tick(); loop();

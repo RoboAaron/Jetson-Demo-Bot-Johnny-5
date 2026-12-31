@@ -32,6 +32,7 @@
 #include <EEPROM.h>
 #include "balance_state_logic.h"
 #include "fast_recorder.h"
+#include "drive_link.h"
 
 // Never auto-pulse RST on timeout; capture passive state after motor stop.
 #define IMU_DIAG_PULSE_RST_ON_TIMEOUT 0
@@ -59,6 +60,7 @@ float pitch = 0.0;
 volatile float yaw = 0.0f;
 volatile float roll = 0.0f;
 volatile bool newImuData = false;
+volatile float gyroYawRaw = 0.0f;     // rad/s, straight from the sensor. Logged to check its sign, not used for control
 volatile float gyroRollRate = 0.0f;   // rad/s, same sign as increasing roll (angle-loop D)
 // Gyro X = sensor-frame roll axis (matches quaternion roll). Upside-down mount
 // adds +180° to roll (offset only) and negates pitch/gyro Y; it does not flip gyro X.
@@ -212,8 +214,16 @@ static BatteryState battery = {};
 const int8_t BUZZER_PIN = 30;
 const uint8_t BUZZER_ON = HIGH;  // LOW for modules marked "low level trigger"
 const uint8_t BUZZER_OFF = (BUZZER_ON == HIGH) ? LOW : HIGH;
-// Battery status to the ESP32: Teensy pin 29 (TX7) -> ESP32 GPIO 16. Harmless with nothing connected.
+// Serial7 to the ESP32. Battery status out: Teensy pin 29 (TX7) -> ESP32 GPIO 16 (RX).
+// Phone driving in: ESP32 GPIO 17 (TX) -> Teensy pin 28 (RX7), see drive_link.h. Harmless with nothing connected.
 #define BATTERY_LINK_SERIAL Serial7
+static uint8_t phoneRxMem[256];
+static DriveLink phoneDrive = {};
+// Whoever drives first after arming keeps the wheel until the motors stop, so the phone and USB #VEL never mix.
+enum DriveOwner : uint8_t { DRIVER_NONE = 0, DRIVER_PHONE, DRIVER_USB };
+static DriveOwner driveOwner = DRIVER_NONE;
+static float driveSpeed = 0.0f;     // m/s asked of position hold right now, after the ramp
+static float driveTurnRate = 0.0f;  // rad/s, + left. Phone only: STEER= on USB is still ignored
 static uint8_t vescLeftRxMem[256];
 static uint8_t vescRightRxMem[256];
 static VescPollState vescLeftPoll = {}, vescRightPoll = {};
@@ -251,7 +261,7 @@ const float VELOCITY_STEP_FINE = 0.02;
 const float VELOCITY_MAX = 1.0;  // Maximum velocity setpoint (m/s) for safety
 
 // Velocity PID tuning steps
-const float KP_YAW_STEP_COARSE = 0.05;  // A per deg of heading error (output clamped to 0.3 * maxCurrent)
+const float KP_YAW_STEP_COARSE = 0.05;  // A per deg of heading error (output clamped by turn_current_cap)
 const float KP_YAW_STEP_FINE = 0.01;
 const float KP_VEL_STEP_COARSE = 0.05;
 const float KP_VEL_STEP_FINE = 0.01;
@@ -535,6 +545,9 @@ static void forceImmediateMotorStop(uint32_t faultReason) {
   lastAngleSetpointFromVel = 0.0f;
   yawSetpoint = yaw;
   cmd_timeout_init(&cmdTimeoutState);
+  drive_link_stop(&phoneDrive);
+  driveOwner = DRIVER_NONE;
+  driveSpeed = driveTurnRate = 0.0f;
   noInterrupts();
   leftMotorCurrent = 0.0f;
   rightMotorCurrent = 0.0f;
@@ -573,6 +586,7 @@ static inline void rearmVelocityPID() {
   angleSetpointFromVel = 0.0;
   lastAngleSetpointFromVel = 0.0f;
   pos_hold_reset(&positionHold, robotPositionM());
+  driveSpeed = 0.0f;
   velocityInput = velocitySetpoint;
   // PID_v1 only re-initializes its integrator on a MANUAL -> AUTOMATIC transition.
   velocityPID.SetMode(MANUAL);
@@ -650,7 +664,7 @@ void runAngleControlISR() {
     yawPID.Compute();
     yawCorr = (float)yawOutput;
     if (isnan(yawCorr) || isinf(yawCorr)) yawCorr = 0.0f;
-    float maxYawOutput = maxCurrent * 0.3f;
+    float maxYawOutput = turn_current_cap(maxCurrent);
     yawCorr = constrain(yawCorr, -maxYawOutput, maxYawOutput);
     yawOutput = yawCorr;
   } else {
@@ -1231,6 +1245,8 @@ void setup() {
   delay(80);
   digitalWrite(BUZZER_PIN, BUZZER_OFF);
   BATTERY_LINK_SERIAL.begin(115200);
+  BATTERY_LINK_SERIAL.addMemoryForRead(phoneRxMem, sizeof(phoneRxMem));
+  drive_link_init(&phoneDrive);
 
   Serial.println("╔════════════════════════════════════════════════════╗");
   Serial.println("║  BALANCE ROBOT - CASCADED VELOCITY CONTROL       ║");
@@ -1619,6 +1635,8 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
       if (!motorOutputEnabled) {
         break;  // Ignore remote travel requests while disarmed
       }
+      if (driveOwner == DRIVER_PHONE) break;  // the phone drove first in this run
+      if (driveOwner == DRIVER_NONE && parsed.vel_mps != 0.0f) driveOwner = DRIVER_USB;
       cmd_timeout_feed(&cmdTimeoutState, nowMs);
       velocitySetpoint = constrain(parsed.vel_mps, -VELOCITY_MAX, VELOCITY_MAX);
       break;
@@ -1635,6 +1653,45 @@ static void handleLineCommand(const ParsedLineCommand& parsed) {
 
     default:
       break;
+  }
+}
+
+// Driving needs the whole of Gain Set C: position hold to move the spot, heading hold to turn, and the arming ramp finished.
+static bool phoneMayDrive() {
+  return motorOutputEnabled && !safetyCutoffActive && useVelocityLoop && positionHoldEnabled && yawControlEnabled &&
+         driveOwner != DRIVER_USB && millis() - motorArmStartTime >= MOTOR_ARM_RAMP_MS;
+}
+
+static void phoneNote(const char* text) {
+  if (Serial.availableForWrite() >= 120) Serial.println(text);
+}
+
+// Bounded: at most 64 bytes a pass, and it never waits.
+static void servicePhoneDrive() {
+  int budget = 64;
+  while (budget-- > 0 && BATTERY_LINK_SERIAL.available()) {
+    if (drive_link_feed(&phoneDrive, (char)BATTERY_LINK_SERIAL.read(), millis(), phoneMayDrive()) == DRIVE_KILL) {
+      ParsedLineCommand kill = {};
+      kill.type = LINE_CMD_KILL;
+      handleLineCommand(kill);
+      phoneNote("PHONE: motors off");
+    }
+  }
+  drive_link_tick(&phoneDrive, millis(), phoneMayDrive());
+
+  static bool wasDriving = false;
+  const bool driving = phoneDrive.v_mps != 0.0f || phoneDrive.w_radps != 0.0f;
+  if (driving) driveOwner = DRIVER_PHONE;
+  if (driveOwner == DRIVER_PHONE) velocitySetpoint = phoneDrive.v_mps;
+  if (driveTurnRate != 0.0f && phoneDrive.w_radps == 0.0f) {
+    noInterrupts();
+    yawSetpoint = yaw;  // let go: hold the heading it has now
+    interrupts();
+  }
+  driveTurnRate = phoneDrive.w_radps;
+  if (driving != wasDriving) {
+    wasDriving = driving;
+    phoneNote(driving ? "PHONE: driving" : (phoneDrive.lost ? "PHONE: signal lost, stopping" : "PHONE: stopping"));
   }
 }
 
@@ -1679,12 +1736,13 @@ void loop() {
     }
   }
   if (cmd_timeout_update(&cmdTimeoutState, millis(), motorOutputEnabled)) {
-    if (cmd_timeout_should_zero_setpoints(&cmdTimeoutState)) {
+    if (driveOwner != DRIVER_PHONE && cmd_timeout_should_zero_setpoints(&cmdTimeoutState)) {
       velocitySetpoint = 0.0;
       yawSetpoint = yaw;
       Serial.println("⚠️  COMMAND TIMEOUT: No #VEL for 250ms, zeroing travel setpoints (balance preserved)");
     }
   }
+  servicePhoneDrive();
   bool velocityLoopActive = useVelocityLoop && !FORCE_SINGLE_LOOP_MODE;
   
   // Get IMU data with failure tracking
@@ -1824,6 +1882,7 @@ void loop() {
           }
 
           gyroRollRate = gx * IMU_MOUNT_YAW180_SIGN;
+          gyroYawRaw = gz;
           imuBusStats.gyro++;
           recGyroSeq = recGyroSeq + 1;
 
@@ -2037,7 +2096,10 @@ void loop() {
       // caused creep -> catch -> zero trim -> creep.)
       velocityInput = inDeadband ? velocitySetpoint : (double)velocityFeedback;
       if (positionHoldEnabled) {
-        angleSetpointFromVel = pos_hold_step(&positionHold, robotPositionM(), (float)velocitySetpoint,
+        const float before = driveSpeed;
+        driveSpeed = drive_ramp(driveSpeed, (float)velocitySetpoint, velocityFeedback, VELOCITY_PID_SAMPLE_TIME_MS / 1000.0f);
+        if (before != 0.0f && driveSpeed == 0.0f) pos_hold_stop_here(&positionHold, robotPositionM());
+        angleSetpointFromVel = pos_hold_step(&positionHold, robotPositionM(), driveSpeed,
                                              (float)velocityInput, (float)Kp_vel,
                                              VELOCITY_PID_SAMPLE_TIME_MS / 1000.0f, VELOCITY_OUTPUT_MAX);
       } else {
@@ -2049,6 +2111,12 @@ void loop() {
         angleSetpointFromVel = lastAngleSetpointFromVel + copysign(VELOCITY_SLEW_RATE, desiredChange);
       }
       lastAngleSetpointFromVel = angleSetpointFromVel;
+      if (driveTurnRate != 0.0f && yawControlEnabled) {
+        const float target = drive_turn_target((float)yawSetpoint, yaw, driveTurnRate, VELOCITY_PID_SAMPLE_TIME_MS / 1000.0f);
+        noInterrupts();
+        yawSetpoint = target;
+        interrupts();
+      }
     }
 
     // Debug at ~4 Hz only when stream is off (avoid starving USB CDC / GUI R: lines)
@@ -2357,14 +2425,16 @@ void loop() {
   // Wheel feedback, wheel match and outer-loop gains at 1 Hz while streaming.
   static unsigned long lastWheelsLinePrint = 0;
   const unsigned long wheelsWindowMs = millis() - lastWheelsLinePrint;
-  if (streamData && wheelsWindowMs >= 1000 && Serial.availableForWrite() >= 200) {
+  if (streamData && wheelsWindowMs >= 1000 && Serial.availableForWrite() >= 280) {
     lastWheelsLinePrint = millis();
     const float perSec = 1000.0f / (float)wheelsWindowMs;
-    Serial.printf("WHEELS:hzL=%.0f,hzR=%.0f,match=%d,trim=%.3f,diff=%.3f,velKp=%.2f,velKi=%.2f,yawKp=%.2f,hold=%d,pos=%.3f,posErr=%.3f,posTrim=%.2f\n",
+    Serial.printf("WHEELS:hzL=%.0f,hzR=%.0f,match=%d,trim=%.3f,diff=%.3f,velKp=%.2f,velKi=%.2f,yawKp=%.2f,hold=%d,pos=%.3f,posErr=%.3f,posTrim=%.2f,phone=%d,drive=%.3f,turn=%.2f,badLines=%lu,gyroZ=%.1f\n",
                   vescLeftReplies * perSec, vescRightReplies * perSec,
                   wheelMatchEnabled ? 1 : 0, wheelMatch.trim_a, wheelMatch.diff_a,
                   Kp_vel, Ki_vel, Kp_yaw, positionHoldEnabled ? 1 : 0, robotPositionM(),
-                  positionHoldEnabled ? positionHold.error_m : 0.0f, positionHoldEnabled ? positionHold.trim_deg : 0.0f);
+                  positionHoldEnabled ? positionHold.error_m : 0.0f, positionHoldEnabled ? positionHold.trim_deg : 0.0f,
+                  drive_link_present(&phoneDrive, millis()) ? 1 : 0, driveSpeed, driveTurnRate,
+                  (unsigned long)phoneDrive.bad_lines, gyroYawRaw * (float)(180.0 / PI));
     vescLeftReplies = vescRightReplies = 0;
   }
 
@@ -2397,7 +2467,7 @@ void loop() {
   }
 }
 
-// Loads a complete set of balance gains in one step. Setpoint, current limit and yaw stay as they are.
+// Loads a complete set of balance gains in one step. Setpoint, current limit and yaw stay as they are (key '3' then sets the last two).
 static void loadGainSet(const char* name, double kp, double kd, double kpVel, double kiVel) {
   if (motorOutputEnabled) {
     Serial.printf("⚠️  Gain Set %s REJECTED while armed — disarm first\n", name);
@@ -2421,6 +2491,11 @@ static void loadGainSet(const char* name, double kp, double kd, double kpVel, do
 void handleCommand(char cmd) {
   if (motorOutputEnabled && is_gain_key(cmd)) {
     Serial.printf("⚠️  Gain or filter change ('%c') REJECTED while armed — disarm first\n", cmd);
+    return;
+  }
+  if (motorOutputEnabled && (cmd == '6' || cmd == 'V')) {
+    // These had no timeout: the robot kept driving if the cable came out.
+    Serial.println("⚠️  Speed keys ('6', 'V') REJECTED while armed — use the phone or #VEL");
     return;
   }
   switch (cmd) {
@@ -2541,6 +2616,7 @@ void handleCommand(char cmd) {
 
     case '0':
       velocitySetpoint = 0.0;
+      drive_link_stop(&phoneDrive);
       Serial.println("Velocity Setpoint = 0.000 m/s (stop and balance)");
       break;
 
@@ -2790,7 +2866,11 @@ void handleCommand(char cmd) {
       yawControlEnabled = true;
       rearmYawPID();
       positionHoldEnabled = true;
-      Serial.println("Gain Set C: position hold ON, heading hold ON (Yaw Kp=0.05)");
+      // 3 A could not catch a firm push. Simulated with these gains, 4 A survives harder ones and shakes no more easily.
+      maxCurrent = constrain(4.0f, 0.0f, BENCH_HARD_CURRENT_CEILING_A);
+      balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
+      yawPID.SetOutputLimits(-maxCurrent, maxCurrent);
+      Serial.printf("Gain Set C: position hold ON, heading hold ON (Yaw Kp=0.05), max current %.1f A\n", maxCurrent);
       break;
 
     case '4':

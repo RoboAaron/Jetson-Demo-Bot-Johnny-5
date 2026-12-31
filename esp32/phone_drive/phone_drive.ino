@@ -1,4 +1,4 @@
-/* phone_drive.ino: drive Johnny-5 from a phone's web browser. BENCH VERSION: the Teensy does not read these lines yet.
+/* phone_drive.ino: drive Johnny-5 from a phone's web browser. The Teensy reads these lines (drive_link.h), but driving is not floor tested.
  *
  * Board: "SparkFun ESP32 Thing Plus C" (WRL-20168). Pin 13 is its blue light. No extra libraries. Plan: docs/WIRELESS_DRIVING_PLAN.md
  * 1. Flash it and open the Serial Monitor at 115200. It prints the Wi-Fi name and password.
@@ -6,7 +6,7 @@
  * 3. Open http://192.168.4.1
  * Everything meant for the Teensy is also printed here, so it can be checked with nothing wired.
  *
- * Wiring, later: ESP32 GPIO 17 to Teensy 28, ESP32 GPIO 16 to Teensy 29, GND to GND.
+ * Wiring, only after the bench test: ESP32 GPIO 17 to Teensy 28, ESP32 GPIO 16 to Teensy 29, GND to GND.
  * The password is made on first start and kept in the ESP32. It is never in this repository. */
 #include <Preferences.h>
 #include <WiFi.h>
