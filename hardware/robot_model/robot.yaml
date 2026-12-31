@@ -1,0 +1,56 @@
+# Johnny-5 robot model: every size and position, with where it came from. Edit this file, then run build.py.
+# Units mm. Origin is the middle of the wheel axle. x = forward, y = left, z = up (same as the ROS model).
+#
+# size / place status:
+#   measured  = measured on the robot
+#   datasheet = maker's drawing or CAD
+#   design    = our own choice, or our own printed part
+#   estimate  = guess, must be measured before drilling
+#   unknown   = no usable size yet, so it is not drawn
+
+plates:   # x, y are the plate's size. top = height of the top surface
+  lower:  {x: 203.2, y: 203.2, t: 3.0, top: -20.0, material: "3 mm aluminum", material_status: decided, place: estimate, note: "Batteries. Height is a guess that puts the batteries at axle height"}
+  middle: {x: 203.2, y: 203.2, t: 3.0, top: 120.0, material: "3 mm aluminum", material_status: not decided, place: estimate, note: "Jetson and Teensy stack. Height is a guess"}
+  upper:  {x: 203.2, y: 203.2, t: 6.0, top: 241.3, material: "6 mm Lexan", material_status: not decided, place: measured, note: "Mast and sensors. The notes allow 6 mm Lexan or 3 mm aluminum. Top is 9.5 in above the axle"}
+
+# Holes to drill. pattern = are the hole sizes and spacing trusted, place = is the position on the plate trusted
+holes:
+  - {plate: [lower, middle, upper], for: threaded rods, d: 6.5, at: [[89, 89], [89, -89], [-89, 89], [-89, -89]], pattern: estimate, place: estimate}
+  - {plate: [middle], for: Teensy stack, d: 4.0, from: stack, pattern: design, place: estimate}
+  - {plate: [upper], for: LiDAR, d: 2.8, from: lidar, pattern: datasheet, place: estimate}
+  - {plate: [lower], for: IMU, d: 2.8, from: imu, pattern: datasheet, place: estimate}
+
+# Hole patterns still missing. A plate cannot have a final drill template while it is listed here
+missing:
+  lower: [motor axle clamps, battery straps, bus bars, power switch, fuses, cable pass-throughs]
+  middle: [Jetson, motor controller, buck converter, cable pass-throughs]
+  upper: [mast clamp, ReSpeaker, cable pass-throughs]
+
+parts:
+  wheel_left:  {name: "6.5 in hub motor, left",  kind: wheel, d: 166, w: 50, at: [0, 139.7, 0],  size: measured, place: measured, g: 1776, note: "Radius 83 and track 11 in measured. Tire width is a guess"}
+  wheel_right: {name: "6.5 in hub motor, right", kind: wheel, d: 166, w: 50, at: [0, -139.7, 0], size: measured, place: measured, g: 1776, note: "Same"}
+  battery_left:  {name: "HRB 5S 5000 mAh battery A", kind: box, box: [155, 48, 40], at: [0, 25, 0],  size: estimate, place: estimate, g: 616, note: "Size from a shop listing for a similar HRB pack"}
+  battery_right: {name: "HRB 5S 5000 mAh battery B", kind: box, box: [155, 48, 40], at: [0, -25, 0], size: estimate, place: estimate, g: 616, note: "Same"}
+  esc: {name: "Flipsky Dual Mini FSESC6.7", kind: box, box: [79.8, 66.8, 17.8], at: [20, 0, 100], size: datasheet, place: estimate, g: 179, note: "Under the deck that holds the Teensy. Screw holes not known"}
+  jetson: {name: "Jetson AGX Orin dev kit", kind: box, box: [110, 110, 71.65], at: [-35, 0, 155.825], size: datasheet, place: estimate, note: "Outer size only. NVIDIA has a STEP file, see README"}
+  stack: {name: "Printed electronics stack", kind: stack, at: [50, 0, 120], turn: -90, size: design, place: estimate, note: "Imported from ../electronics_stack, includes Teensy, isolators and ESP32"}
+  imu: {name: "Adafruit BNO085", kind: imu, at: [0, 0, -26], size: datasheet, place: estimate, note: "Upside down, under the chassis"}
+  mast: {name: "LS2015 carbon pole, 3 sections", kind: rod, d: 32, h: 1350, at: [-50, 70, 241.3], size: datasheet, place: estimate, note: "Clamp not drawn"}
+  camera: {name: "Luxonis OAK-D Pro", kind: camera, at: [-34, 70, 1610], size: datasheet, place: estimate, g: 89, note: "Off the robot for now. Bracket not drawn"}
+  lidar: {name: "LDROBOT STL-19P LiDAR", kind: lidar, at: [55, 0, 241.3], size: datasheet, place: estimate, g: 45, note: "Position undecided"}
+
+rods: {d: 6, size: estimate, place: estimate, note: "Four threaded rods. Thread and corner position not measured"}
+
+not_drawn:   # planned or fitted, but no usable size yet
+  - {name: Motor axle clamps with bolts (2), g: 342, need: "Outer size, hole spacing and hole size"}
+  - {name: "Buck converter 30-60 V to 19 V, 10 A", g: 224, need: Outer size and screw holes}
+  - {name: RECOIL bus bars (BPG4 and DS21-516), need: Outer size and screw holes}
+  - {name: Nilight 90015A power switch, need: Outer size and panel hole}
+  - {name: Fuse holders (60 A and 10 A), g: 81, need: Outer size}
+  - {name: XT90-S anti-spark connector, g: 8, need: Position}
+  - {name: Mast clamp, need: Outer size and screw holes}
+  - {name: ReSpeaker microphone, need: Which model}
+  - {name: Battery straps, need: Where they pass through the plate}
+  - {name: Low-battery buzzer, need: Which module}
+  - {name: "Main fuse, emergency stop, 5 V converter", need: Not bought or chosen yet}
+  - {name: Bumpers, need: Design after the plates are settled}

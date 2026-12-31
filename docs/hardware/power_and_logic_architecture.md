@@ -12,6 +12,13 @@
 
 ---
 
+> [!NOTE]
+> **Update 2026-12-31.** This page was written on 2026-12-26. Since then, two `ADuM1201` isolators were fitted (2026-12-28) and the direct Teensy-FSESC ground wire is gone.
+> The controller is confirmed as a Dual Mini FSESC6.7 with a 100 ms command timeout. Where text below calls the isolators "planned" or "optional", it is out of date.
+> The [wiring diagram](current_wiring_diagram.png) is current. To change it, edit and run [`wiring_diagram.py`](wiring_diagram.py).
+
+---
+
 ## 1. System Overview & Physical Deck Layout
 
 | Deck | Components | Role & EMI Notes |
@@ -206,20 +213,20 @@ flowchart TD
                                    Teensy 3.3V ───┼┼─┼┼───┼──┐
                                                   ││ ││   │  │
                      ┌────────────────────────────┴┴─┴┴───┴──┴────────────────────────────┐
-                     │          PLANNED GALVANIC ISOLATION BARRIER (not yet installed)    │
-                     │          (remove direct 16 AWG GND wire if installing!)            │
+                     │          GALVANIC ISOLATION BARRIER (installed 2026-12-28)         │
+                     │          (direct 16 AWG GND wire removed)                          │
                      │                                                                    │
                      │   Side 1 (Teensy Domain)      ║   Side 2 (FSESC Domain)            │
                      │   VDD1 = Teensy 3.3V          ║   VDD2 = FSESC COMM 3.3V (verify!) │
                      │   GND1 = Teensy GND           ║   GND2 = FSESC COMM GND            │
                      │                               ║                                    │
                      │   [ADuM1201 #1] (Left VESC)   ║                                    │
-                     │     Pin 1 TX1 ──► VIA ────────╫───► VOA ──► Left FSESC RX          │
-                     │     Pin 0 RX1 ◄── VOB ────────╫───◄ VIB ◄── Left FSESC TX          │
+                     │     Pin 1 TX1 ──► VIB ────────╫───► VOB ──► Left FSESC RX          │
+                     │     Pin 0 RX1 ◄── VOA ────────╫───◄ VIA ◄── Left FSESC TX          │
                      │                               ║                                    │
                      │   [ADuM1201 #2] (Right VESC)  ║                                    │
-                     │     Pin 8 TX2 ──► VIA ────────╫───► VOA ──► Right FSESC RX         │
-                     │     Pin 7 RX2 ◄── VOB ────────╫───◄ VIB ◄── Right FSESC TX         │
+                     │     Pin 8 TX2 ──► VIB ────────╫───► VOB ──► Right FSESC RX         │
+                     │     Pin 7 RX2 ◄── VOA ────────╫───◄ VIA ◄── Right FSESC TX         │
                      │                               ║                                    │
                      │   (Alternative: single 4-ch ISO7742 / ADuM1402 for both VESCs)     │
                      └───────────────────────────────╫────────────────────────────────────┘
@@ -254,10 +261,10 @@ If testing before deciding on digital isolators, this blocks FSESC `TX` from bac
 
 | Teensy Pin | Signal / Constant | Direction | Connects To | Notes |
 |------------|-------------------|-----------|-------------|-------|
-| `Pin 0` | `Serial1 RX1` | IN | Left FSESC `TX` (direct now; via isolator if added) | 115,200 baud |
-| `Pin 1` | `Serial1 TX1` | OUT | Left FSESC `RX` (direct now; via isolator if added) | 115,200 baud |
-| `Pin 7` | `Serial2 RX2` | IN | Right FSESC `TX` (direct now; via isolator if added) | 115,200 baud |
-| `Pin 8` | `Serial2 TX2` | OUT | Right FSESC `RX` (direct now; via isolator if added) | 115,200 baud |
+| `Pin 0` | `Serial1 RX1` | IN | Left FSESC `TX` (through ADuM1201 isolator) | 115,200 baud |
+| `Pin 1` | `Serial1 TX1` | OUT | Left FSESC `RX` (through ADuM1201 isolator) | 115,200 baud |
+| `Pin 7` | `Serial2 RX2` | IN | Right FSESC `TX` (through ADuM1201 isolator) | 115,200 baud |
+| `Pin 8` | `Serial2 TX2` | OUT | Right FSESC `RX` (through ADuM1201 isolator) | 115,200 baud |
 | `Pin 13` | `LED_BUILTIN` | OUT | Onboard LED | Driven solid `HIGH` in `setup()` |
 | `Pin 15` | Unused | IN_PULLUP | — | Pulled up in `setup()` to reduce coupling near I2C |
 | `Pin 16` | Former `BNO085_INT_PIN` | Unused (laptop) | — | Treedix screw-terminal latch broke (**pin itself intact**); **GitHub `main` still lists Pin 16** until laptop FW change is committed separately |
@@ -265,8 +272,11 @@ If testing before deciding on digital isolators, this blocks FSESC `TX` from bac
 | `Pin 18` | `Wire SDA0` | BIDIR | Adafruit BNO085 `SDA` | 400 kHz I2C; keep short and twisted with GND |
 | `Pin 19` | `Wire SCL0` | BIDIR | Adafruit BNO085 `SCL` | 400 kHz I2C; keep short and twisted with GND |
 | `Pin 20` | `BNO085_INT_PIN` (laptop FW) | IN | Adafruit BNO085 `H_INTN` | Active-low, external 10 kΩ pull-up (**measured `9.88–9.95 kΩ`** to `3.3 V`); moved on laptop FW after Pin 16 screw latch broke (`main` still has Pin 16) |
+| `Pin 28` | `Serial7 RX7` | IN | ESP32 `GPIO 17` | Planned: phone driving. Not wired |
+| `Pin 29` | `Serial7 TX7` | OUT | ESP32 `GPIO 16` | Planned: battery status. Not wired |
+| `Pin 30` | `BUZZER_PIN` | OUT | Active buzzer module | Planned: low battery. Not wired |
 | `3.3V` | Regulated out | OUT | Adafruit BNO085 `VIN` (check `3Vo` under load) | 250 mA max from Teensy TLV75733P LDO; Adafruit board has onboard `AP2112K-3.3` LDO |
-| `GND` | Logic ground | — | Adafruit BNO085 `GND` + FSESC `GND` (remove FSESC wire if isolated) | Currently direct-shared with FSESC |
+| `GND` | Logic ground | — | Adafruit BNO085 `GND` + isolator side 1 `GND` | Not connected to FSESC ground |
 | `USB` | CDC serial + 5 V | BIDIR | Jetson AGX Orin / Dev PC | 2,000,000 baud (`/dev/ttyACM0`) |
 
 *Historical IMU note:* Prior to 2026-12-26, a Teyleten Robot `GY-BNO085` clone (`0x4B`, SPI abandoned because `ADO` was not routed to MISO) was used; it was swapped for the **Adafruit BNO085 STEMMA QT** breakout (`0x4A`, SPI pins exposed) after repeated resets, and parts of the IMU harness were remade during the swap.
