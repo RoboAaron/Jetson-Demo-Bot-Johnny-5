@@ -30,8 +30,8 @@ Estimates assume 12-16 kg and scale from about 0.8 deg of lean measured on a flo
 
 | Obstacle | Needs (estimate) | Status on 2026-12-28 |
 |---|---|---|
-| Garage or sidewalk slope, 1-2 deg | 0.8-1.6 deg lean | Borderline: lean trim is limited to 1.5 deg |
-| Wheelchair ramp up to 1:12 (4.8 deg) | About 4 deg lean, about 1 A per wheel | Not possible with the 1.5 deg limit |
+| Garage or sidewalk slope, 1-2 deg | 0.8-1.6 deg lean | Set C now allows 2.5 deg of lean trim. Holds 1 deg in simulation, 2 deg only loosely. Floor untested |
+| Wheelchair ramp up to 1:12 (4.8 deg) | About 4 deg lean, about 1 A per wheel | Not possible with the 2.5 deg limit |
 | 1/4 in sharp edge | 2-5 A per wheel from a standstill | Needs some speed at the 3 A setting |
 | 1/2 in beveled threshold | 3-7 A and up to 25 deg lean from a standstill if hit like a sharp edge; the bevel helps | Not from a standstill (tilt cutoff is 25 deg) |
 | 1.25 in cable ramp | Depends on the ramp's slope | Not possible yet |
@@ -39,7 +39,7 @@ Estimates assume 12-16 kg and scale from about 0.8 deg of lean measured on a flo
 
 ### Changes needed (proposed)
 
-- Raise the lean limit in steps from 1.5 deg to about 6-8 deg.
+- Raise the lean limit in steps to about 6-8 deg. 2.5 deg passed a four-push test on level floor, slopes untested.
 - Allow short current bursts above 3 A after checking motor and controller limits.
 - Detect a stuck wheel, and stop the lean correction building up while it is stuck ([plan](CONTROL_PLANS.md#1-stuck-wheels)).
   Do this before raising the lean limit.

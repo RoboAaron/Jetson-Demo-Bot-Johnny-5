@@ -95,7 +95,7 @@ PID velocityPID(&velocityInput, &angleSetpointFromVel, &velocitySetpoint, Kp_vel
 float filteredVelocity = 0.0;           // EMA + moving-average filtered velocity (m/s)
 const float VELOCITY_FILTER_TAU_S = 0.04f; // Smoothing time constant; independent of the VESC reply rate
 const float VELOCITY_DEADBAND = 0.02;      // Standstill VESC signal is genuine zero
-const float VELOCITY_OUTPUT_MAX = 1.5;    // Maximum velocity PID output (±degrees)
+const float VELOCITY_OUTPUT_MAX = 1.5;    // Maximum velocity PID output (±degrees). Position hold uses POS_HOLD_LEAN_MAX_DEG
 const float VELOCITY_SLEW_RATE = 0.15;    // Maximum change per update (degrees)
 float lastAngleSetpointFromVel = 0.0;     // For slew rate limiting
 // Moving-average buffer (MA=1 eliminates extra phase lag now that VESC ERPM is isolated & clean)
@@ -303,8 +303,16 @@ struct SavedVelLoop {
 const int VEL_LOOP_EEPROM_ADDR = 288;
 const uint32_t VEL_LOOP_MAGIC = 0x56454C31;  // "VEL1"
 static_assert(WHEEL_MATCH_EEPROM_ADDR + sizeof(SavedWheelMatch) <= VEL_LOOP_EEPROM_ADDR, "EEPROM slots overlap");
+struct SavedPosHold {
+  uint32_t magic;
+  uint32_t enabled;
+};
+const int POS_HOLD_EEPROM_ADDR = 304;
+const uint32_t POS_HOLD_MAGIC = 0x504F5331;  // "POS1"
+static_assert(VEL_LOOP_EEPROM_ADDR + sizeof(SavedVelLoop) <= POS_HOLD_EEPROM_ADDR, "EEPROM slots overlap");
 static void setVelocityLoop(bool on);
 static bool loadVelocityLoopEnabled();
+static bool loadPositionHoldEnabled();
 static_assert(sizeof(SavedSettings) <= 256, "SavedSettings overlaps the wheel match slot");
 // Bump invalidates EEPROM so flash loads source defaults (not a prior MaxI=2.0 save).
 // SETTINGS_MAGIC now defined in balance_state_logic.h: 0xC45C4DF1 (Kp=1.5,Kd=0.06,base=-0.84,Filt=0.25,maxI=0.5 safe ramp)
@@ -1327,7 +1335,10 @@ void setup() {
   // Load saved settings (if available)
   if (loadSettings()) {
     useVelocityLoop = loadVelocityLoopEnabled();  // PID mode is set below, once its limits are
+    positionHoldEnabled = loadPositionHoldEnabled();
     Serial.println("💾 Loaded saved settings from EEPROM");
+    Serial.printf("💾 Start-up settings: Kp=%.2f Kd=%.3f, max current %.1f A, position hold %s, heading hold %s\n",
+                  Kp, Kd, maxCurrent, positionHoldEnabled ? "ON" : "OFF", yawControlEnabled ? "ON" : "OFF");
   } else {
     Serial.println("💾 No saved settings found (using defaults)");
     Serial.println("⚠️  EEPROM INVALID — running from SOURCE DEFAULTS. Press 'k' to save once tuned.");
@@ -2101,11 +2112,12 @@ void loop() {
         if (before != 0.0f && driveSpeed == 0.0f) pos_hold_stop_here(&positionHold, robotPositionM());
         angleSetpointFromVel = pos_hold_step(&positionHold, robotPositionM(), driveSpeed,
                                              (float)velocityInput, (float)Kp_vel,
-                                             VELOCITY_PID_SAMPLE_TIME_MS / 1000.0f, VELOCITY_OUTPUT_MAX);
+                                             VELOCITY_PID_SAMPLE_TIME_MS / 1000.0f, POS_HOLD_LEAN_MAX_DEG);
       } else {
         velocityPID.Compute();
       }
-      angleSetpointFromVel = constrain(angleSetpointFromVel, -VELOCITY_OUTPUT_MAX, VELOCITY_OUTPUT_MAX);
+      const float leanMax = positionHoldEnabled ? POS_HOLD_LEAN_MAX_DEG : VELOCITY_OUTPUT_MAX;
+      angleSetpointFromVel = constrain(angleSetpointFromVel, -leanMax, leanMax);
       float desiredChange = angleSetpointFromVel - lastAngleSetpointFromVel;
       if (fabs(desiredChange) > VELOCITY_SLEW_RATE) {
         angleSetpointFromVel = lastAngleSetpointFromVel + copysign(VELOCITY_SLEW_RATE, desiredChange);
@@ -2743,7 +2755,8 @@ void handleCommand(char cmd) {
         break;
       }
       saveSettings();
-      Serial.println("✅ Settings saved to EEPROM");
+      Serial.printf("✅ Settings saved to EEPROM (max current %.1f A, position hold %s, heading hold %s)\n", maxCurrent,
+                    positionHoldEnabled ? "ON" : "OFF", yawControlEnabled ? "ON" : "OFF");
       break;
     
     // LOAD SETTINGS
@@ -2755,7 +2768,7 @@ void handleCommand(char cmd) {
       }
       if (loadSettings()) {
         loadWheelMatch();
-        positionHoldEnabled = false;  // not part of the saved settings
+        positionHoldEnabled = loadPositionHoldEnabled();
         setVelocityLoop(loadVelocityLoopEnabled());
         applyBalanceTunings();
         balancePID.SetOutputLimits(-maxCurrent, maxCurrent);
@@ -2845,8 +2858,8 @@ void handleCommand(char cmd) {
       Serial.printf("Dither: %s\n", ditherEnabled ? "ON" : "OFF");
       break;
 
-    // Gain sets calculated together offline (see BALANCE_TUNING_ROADMAP.md). Loaded, not saved:
-    // 'g' or a power cycle brings back the saved gains.
+    // Gain sets calculated together offline (see BALANCE_TUNING_ROADMAP.md). Loading one does not save it:
+    // press 'k' afterwards to start up in it.
     case '1':
       loadGainSet("A", 1.5, 0.120, 3.0, 0.60);
       break;
@@ -2858,7 +2871,7 @@ void handleCommand(char cmd) {
         Serial.println("⚠️  Gain Set C REJECTED while armed — disarm first");
         break;
       }
-      loadGainSet("C", 1.5, 0.120, 4.0, 0.60);
+      loadGainSet("C", 1.5, 0.120, 6.0, 0.60);
       Kp_yaw = 0.05;
       Ki_yaw = 0.0;
       Kd_yaw = 0.0;
@@ -3005,7 +3018,8 @@ void printTuningValues() {
   Serial.printf("  Velocity Kp: %.3f  Velocity Ki: %.3f  Velocity Kd: %.3f (always 0)\n", Kp_vel, Ki_vel, Kd_vel);
   Serial.printf("  Velocity Setpoint: %.3f m/s  VESC Filt: %.3f m/s  VESC Raw: %.3f m/s\n",
                 velocitySetpoint, filteredVelocity, avgVelocity);
-  Serial.printf("  Velocity PID Output: %.3f° (angle offset, clamped to ±%.1f°, slew limited)\n", angleSetpointFromVel, VELOCITY_OUTPUT_MAX);
+  Serial.printf("  Velocity PID Output: %.3f° (angle offset, clamped to ±%.1f°, slew limited)\n", angleSetpointFromVel,
+                positionHoldEnabled ? POS_HOLD_LEAN_MAX_DEG : VELOCITY_OUTPUT_MAX);
   Serial.printf("  Velocity Deadband: ±%.3f m/s (wheel speed)  Filter time constant: %.3f s\n",
                 VELOCITY_DEADBAND, VELOCITY_FILTER_TAU_S);
   Serial.println("ANGLE PID CONTROL (Inner Loop - Balance):");
@@ -3222,6 +3236,18 @@ void saveSettings() {
   velLoop.magic = VEL_LOOP_MAGIC;
   velLoop.enabled = useVelocityLoop ? 1u : 0u;
   EEPROM.put(VEL_LOOP_EEPROM_ADDR, velLoop);
+
+  SavedPosHold posHold;
+  posHold.magic = POS_HOLD_MAGIC;
+  posHold.enabled = positionHoldEnabled ? 1u : 0u;
+  EEPROM.put(POS_HOLD_EEPROM_ADDR, posHold);
+}
+
+// Off unless it was saved on, as for the velocity loop below.
+static bool loadPositionHoldEnabled() {
+  SavedPosHold saved;
+  EEPROM.get(POS_HOLD_EEPROM_ADDR, saved);
+  return saved.magic == POS_HOLD_MAGIC && saved.enabled == 1u;
 }
 
 // Off unless it was saved on. Settings saved by older firmware have no such slot.

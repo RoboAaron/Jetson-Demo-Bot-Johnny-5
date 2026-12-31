@@ -921,8 +921,9 @@ static inline void wheel_match_update(WheelMatchState* s, float left_mps, float 
 /* Position hold: remembers where the robot was armed and leans it back there.
  * lean = kv * (speed error) - KP * (distance from the spot) + trim, and trim slowly learns the
  * lean the floor needs. A travel command moves the spot, so driving and holding are one law. */
-#define POS_HOLD_KP 1.0f            /* deg of lean per metre from the spot */
-#define POS_HOLD_KI 0.1f            /* deg per second per metre: learns slope and setpoint error */
+#define POS_HOLD_KP 2.0f            /* deg of lean per metre from the spot. Was 1.0: settling took about 20 s */
+#define POS_HOLD_KI 0.05f           /* deg per second per metre: learns slope and setpoint error. Was 0.1: swung past */
+#define POS_HOLD_LEAN_MAX_DEG 2.5f  /* was 1.5, which held firm pushes back for 4-7 s and could not hold a 2 deg slope */
 #define POS_HOLD_TOLERANCE_M 0.012f /* two wheel-sensor steps: do not hunt inside this */
 #define POS_HOLD_LEASH_M 1.5f       /* carried or shoved further than this: the spot follows */
 /* Wheel friction can hold the robot away from its spot. Letting trim grow until it broke loose sent

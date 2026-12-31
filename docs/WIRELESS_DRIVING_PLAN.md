@@ -67,13 +67,32 @@ Phone web page --Wi-Fi--> ESP32 --serial wire--> Teensy --> motors
 
 | Limit | Start | Why |
 |---|---|---|
-| Speed | 0.1 m/s, then 0.2 m/s | The 1.5 deg lean limit gives at most about 0.12 m/s2 of braking (calculated), before slope and trim use some of it |
-| Speeding up | 0.08 m/s2 | Uses about 1 deg of the 1.5 deg lean limit |
+| Speed | 0.1 m/s, then 0.2 m/s | Chosen when the lean limit was 1.5 deg, about 0.12 m/s2 of braking (calculated). Set C now allows 2.5 deg |
+| Speeding up | 0.08 m/s2 | Uses about 1 deg of the 2.5 deg lean limit |
 | Floor | Flat only | A 1 deg slope uses up to about 1 deg of lean. Down 2 deg, some simulated robots ran away |
 | Turn rate | 0.5 rad/s | Slow enough to watch |
 
-**0.5 m/s has to wait for more lean:** at 1.5 deg it needs over 1 m to stop, and the goal is 0.5 m. Raising the lean limit is a separate,
+**0.5 m/s has to wait for more lean** (written for the 1.5 deg limit, not yet redone for 2.5 deg): at 1.5 deg it needs over 1 m to stop, and the goal is 0.5 m. Raising the lean limit is a separate,
 tested step.
+
+## Step 1: bench test on a real phone (2026-12-31)
+
+ESP32 on USB, nothing wired to the robot. From the pasted Serial Monitor lines and the user's report:
+
+- Forward, back, left and right send the right signs, go to 0 on release, and no message was skipped.
+- `# phone quiet` appears when the phone is lost. It comes back as a new session sending only 0.
+- Reconnecting was choppy: two more gaps over 250 ms before it settled. All zeros, so harmless there.
+- Holding the red button sends `KILL` three times.
+- **The 30 s hold failed.** Forward was cut off after 8 s, and after 26 s on the second try. Messages stall for about 0.2 to 0.35 s
+  on a 30 s rhythm (for example 14:20:37, 14:21:07, 14:21:37, 14:22:07). Over 250 ms counts as a lost phone, so the ESP32 then ignored
+  the held button until it was released, as designed. The page still showed the button as pressed.
+- Nothing in the sketch runs every 30 s, and the rhythm does not line up with ESP32 start-up. A Wi-Fi scan by the phone is the likely
+  cause, not proven.
+- **One unexplained ESP32 restart** at 14:23:22 (`POWERON_RESET`). The user did not reset or unplug it, and the laptop's USB log shows no
+  disconnect. That code means the reset line or board power, not a crash in the sketch. A restart starts a new session, so the Teensy stops.
+- **Still open:** what to do about the stalls, whether the restart happens again, and the usual Delay reading.
+
+On Ubuntu the port vanished until `brltty` was removed, because that program claims the board's CH340 USB chip.
 
 ## Step 2: the Teensy part (2026-12-31, simulated)
 

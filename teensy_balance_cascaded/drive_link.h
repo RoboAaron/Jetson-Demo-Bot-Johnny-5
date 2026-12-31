@@ -15,7 +15,7 @@
 #define DRIVE_TIMEOUT_MS 250UL
 #define DRIVE_MAX_MMPS 200          // the ESP32 limits it to 100 for now
 #define DRIVE_MAX_MRADPS 500
-#define DRIVE_ACCEL_MPS2 0.08f      // uses about 1 deg of the 1.5 deg lean limit
+#define DRIVE_ACCEL_MPS2 0.08f      // uses about 1 deg of the 2.5 deg lean limit
 #define DRIVE_REVERSE_MPS 0.03f     // slower than this counts as stopped, so it may reverse
 #define DRIVE_TURN_LEAD_DEG 18.0f   // the heading target never gets further ahead than this
 #define DRIVE_PRESENT_MS 1000UL

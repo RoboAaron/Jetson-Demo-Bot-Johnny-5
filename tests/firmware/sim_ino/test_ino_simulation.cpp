@@ -985,7 +985,7 @@ static bool test_gain_sets_load_only_while_disarmed() {
     CHECK(Kp == 1.5 && Kd == 0.120);
     sim::inject_rx("3");
     step_world(10, 0.0f);
-    CHECK(Kp == 1.5 && Kd == 0.120 && Kp_vel == 4.0);
+    CHECK(Kp == 1.5 && Kd == 0.120 && Kp_vel == 6.0);
     CHECK(positionHoldEnabled && yawControlEnabled && Kp_yaw == 0.05 && yawPID.kp == 0.05);
     sim::inject_rx("1");  // Set A turns position hold back off
     step_world(10, 0.0f);
@@ -1499,6 +1499,42 @@ static bool test_velocity_loop_is_saved_and_arming_without_it_warns() {
     return true;
 }
 
+static bool test_saved_set_c_starts_up_whole_and_disarmed() {
+    EEPROM.put(0, (uint32_t)0);
+    boot_and_settle();
+    sim::inject_rx("3"); step_world(10, 0.0f);
+    sim::inject_rx("k"); step_world(10, 0.0f);
+    positionHoldEnabled = yawControlEnabled = useVelocityLoop = false;
+    maxCurrent = 0.5f; Kd = 0.0; Kp_vel = 0.0; Kp_yaw = 0.0;
+    sim::clear_tx();
+    boot_and_settle();
+    CHECK(tx_contains("position hold ON, heading hold ON"));
+    CHECK(positionHoldEnabled && yawControlEnabled && useVelocityLoop && !motorOutputEnabled);
+    CHECK(std::fabs(maxCurrent - 4.0f) < 1e-4f && std::fabs(Kp - 1.5) < 1e-4 && std::fabs(Kd - 0.12) < 1e-4);
+    CHECK(std::fabs(Kp_vel - 6.0) < 1e-4 && std::fabs(Ki_vel - 0.6) < 1e-4 && std::fabs(Kp_yaw - 0.05) < 1e-4);
+
+    // Saved off stays off, and 'g' brings back what was saved
+    sim::inject_rx("4"); step_world(10, 0.0f);
+    sim::inject_rx("k"); step_world(10, 0.0f);
+    sim::inject_rx("4"); step_world(10, 0.0f);
+    CHECK(positionHoldEnabled);
+    sim::inject_rx("g"); step_world(10, 0.0f);
+    CHECK(!positionHoldEnabled);
+    boot_and_settle();
+    CHECK(!positionHoldEnabled);
+
+    // Settings saved by older firmware have no position hold slot: the gains load, position hold stays off
+    sim::inject_rx("3"); step_world(10, 0.0f);
+    sim::inject_rx("k"); step_world(10, 0.0f);
+    EEPROM.put(POS_HOLD_EEPROM_ADDR, (uint32_t)0xFFFFFFFFu);
+    boot_and_settle();
+    CHECK(!positionHoldEnabled && std::fabs(maxCurrent - 4.0f) < 1e-4f);
+    EEPROM.put(0, (uint32_t)0);
+    EEPROM.put(VEL_LOOP_EEPROM_ADDR, (uint32_t)0);
+    EEPROM.put(WHEEL_MATCH_EEPROM_ADDR, (uint32_t)0);
+    return true;
+}
+
 static bool test_battery_status_reaches_esp32_and_rumbles() {
     boot_and_settle();
     BatteryLink link = {};
@@ -1647,11 +1683,11 @@ static bool test_position_hold() {
     CHECK(motorOutputEnabled);
     CHECK(std::fabs(positionHold.error_m) < 1e-4f && std::fabs(angleSetpointFromVel) < 1e-4);
 
-    // 35 steps forward is 0.2 m: it must lean BACK by about 1 deg per metre, and keep learning.
+    // 35 steps forward is 0.2 m: it must lean BACK by about 2 deg per metre, and keep learning.
     roll_wheels(&count, 1, COUNT_MPS, 700);
     roll_wheels(&count, 0, 0.0f, 600);
     CHECK(std::fabs(positionHold.error_m - 0.2016f) < 0.005f);
-    CHECK(angleSetpointFromVel < -0.18 && angleSetpointFromVel > -0.35);
+    CHECK(angleSetpointFromVel < -0.36 && angleSetpointFromVel > -0.55);
     const float early = angleSetpointFromVel;
     roll_wheels(&count, 0, 0.0f, 3000);
     CHECK(angleSetpointFromVel < early - 0.04);
@@ -1670,7 +1706,7 @@ static bool test_position_hold() {
     roll_wheels(&count, -6, -6 * COUNT_MPS, 2000);
     CHECK(positionHoldEnabled && motorOutputEnabled);
     CHECK(std::fabs(positionHold.error_m) <= POS_HOLD_LEASH_M + 1e-3f);
-    CHECK(std::fabs(angleSetpointFromVel) <= VELOCITY_OUTPUT_MAX + 1e-4);
+    CHECK(std::fabs(angleSetpointFromVel) <= POS_HOLD_LEAN_MAX_DEG + 1e-4 && std::fabs(angleSetpointFromVel) > VELOCITY_OUTPUT_MAX);
 
     // Rocking on the spot and creeping slowly must never look like a bad counter.
     for (int k = 0; k < 40; ++k) roll_wheels(&count, k % 2 ? 2 : -2, k % 2 ? 2 * COUNT_MPS : -2 * COUNT_MPS, 100);
@@ -1693,7 +1729,7 @@ static bool test_position_hold() {
 
 // Friction holds the wheels away from the spot (2026-12-29: trim grew for 51 s, then it rolled 0.7 m).
 static bool test_position_hold_nudges_loose_without_winding_up() {
-    const float dt = 0.05f, lim = 1.5f;
+    const float dt = 0.05f, lim = POS_HOLD_LEAN_MAX_DEG;
     for (float side : {1.0f, -1.0f}) {
         PositionHold h = {};
         pos_hold_reset(&h, 0.0f);
@@ -2172,6 +2208,7 @@ int main() {
     RUN_TEST(test_damping_applied_once_when_step_lands_early);
     RUN_TEST(test_velocity_loop_is_saved_and_arming_without_it_warns);
     RUN_TEST(test_low_battery_warns_and_blocks_arming_but_never_disarms);
+    RUN_TEST(test_saved_set_c_starts_up_whole_and_disarmed);
     RUN_TEST(test_battery_status_reaches_esp32_and_rumbles);
     RUN_TEST(test_heading_error_wraps_in_telemetry);
     RUN_TEST(test_phone_needs_release_then_press_and_stops_when_let_go);

@@ -1,6 +1,6 @@
 # Johnny-5: current state and game plan
 
-_As of 2026-12-31. The settling fix passed its floor test. The phone page is built but not yet tried on hardware. Update this page after each session._
+_As of 2026-12-31. The settling fix passed its floor test. 4 A passed a short push test. A faster-settling Set C passed a four-push floor test on level floor. The phone page works on a real phone, not wired to the robot yet. Update this page after each session._
 
 **In one line:** it balances, holds its heading and **comes back toward its spot after a push**. After ten pushes in
 a row it rested within 5.5 in (14 cm) of the tape every time, usually settling in about 20 s. It has not been tested on a slope, and it cannot steer or drive yet.
@@ -19,7 +19,7 @@ Details: [goals](PROJECT_GOALS_AND_ROADMAP.md), [tuning method and results](deli
 | Heading | Works on flat floor | Yaw Kp 0.05: net change of 2 deg or less in 4 runs, swings of 10-23 deg. Turned 20-140 deg without it |
 | Position | **Works on level floor** | Ten pushes, all within 14 cm of the tape, median settling 20 s (`robot_log_20261231_100947`) |
 | Setpoint | Solved | By hand 0.75 and 0.9 deg facing opposite ways on one spot. Use 0.80 |
-| Slopes | Untested | Lean correction is limited to 1.5 deg, about enough for a 1-2 deg floor (estimate) |
+| Slopes | Untested | Lean correction is limited to 2.5 deg, was 1.5. In simulation 1.5 deg cannot hold a 2 deg slope |
 | Safety | Partly done | Tilt, overspeed, sensor and motor-link cutoffs work, but every cutoff makes the robot fall. No wireless stop |
 | Steering and driving | Phone page and Teensy side built, neither flashed | [Simulated](WIRELESS_DRIVING_PLAN.md) on level floor, turning not simulated. `STEER=` on USB is still ignored |
 | Physical measurements | Started | [Measured](PROJECT_GOALS_AND_ROADMAP.md#6-measurements-needed): 8.85 kg, balance moment 0.76 kg m, wheels, track. Motor strength is from a 2025 config for one motor |
@@ -28,10 +28,11 @@ Details: [goals](PROJECT_GOALS_AND_ROADMAP.md), [tuning method and results](deli
 
 | Setting | Value |
 |---|---|
-| Setpoint / current limit | 0.80 deg / 3.0 A tested. **4.0 A in the next build**, set by key `3` |
+| Setpoint / current limit | 0.80 deg / **4.0 A**, set by key `3`. Floor tested with two gentle and two firmer pushes |
 | Angle loop | Kp 1.50, Ki 0, Kd 0.120 on gyro rate, 22 Hz notch and shake filter on, 500 Hz. Shake filter 25 Hz |
 | Set A outer loop (fallback) | Vel Kp 3.0, Vel Ki 0.60, 20 Hz, lean limit 1.5 deg |
-| **Set C outer loop (in use)** | Vel Kp 4.0, position 1.0 deg/m, position integral 0.1 deg/s/m, same lean limit |
+| Set C outer loop, before 2026-12-31 14:54 | Vel Kp 4.0, position 1.0 deg/m, position integral 0.1 deg/s/m, lean limit 1.5 deg |
+| **Set C outer loop, on the robot now** | Vel Kp 6.0, position 2.0 deg/m, position integral 0.05 deg/s/m, lean limit 2.5 deg |
 | Heading hold | Kp 0.05 A/deg, no Ki or Kd, limited to 30% of the current limit |
 | Off | Wheel match |
 
@@ -107,7 +108,76 @@ sensor errors, and the command peaked at 2.63 A in the 500 Hz recording, which c
 
 It is one run on one spot. The logs cannot rule out a steadying hand.
 
-## Current limit: 4 A next (2026-12-31, simulated)
+## Faster Set C floor test: passed on level floor (2026-12-31, 14:55)
+
+`robot_log_20261231_145445`, 66 s, 4 A, four pushes. Stayed up, no fault, no lost sensor or motor data. Shaking 42-60 Hz in the last 20 s:
+0.26 deg/s, against 0.24 before.
+
+| Push (peak speed) | Rolled | Swung past by | Within 15 cm for good after |
+|---|---|---|---|
+| 1 (0.29 m/s) | 0.22 m | 0.17 m | 7 s |
+| 2 (0.30 m/s) | 0.45 m | 0 | **Not before push 3, 13 s later**: stuck 0.25 m short |
+| 3 (0.80 m/s) | 1.20 m | 0.39 m | 14 s |
+| 4 (0.26 m/s) | 0.25 m | 0 | 5 s |
+
+- Old Set C, hardest push (0.67 m/s): rolled 1.23 m, swung 0.94 m past, 18 s. The new one took a faster shove and did better on all but distance.
+- Rested within 2 cm of its spot after pushes 1, 3 and 4 (wheel distance, not tape).
+- It still overshoots more than simulated, and the lean limit was active for 2.4 s on push 3.
+- **What is left is friction:** after push 2 the wheels crept and stuck for about 9 s while the robot leaned about 1 deg toward its spot.
+- The overspeed shutoff at 14:55:10 was the wheels-raised check: wheels ran up to 2.4 m/s with nothing to push on, and the motors cut off.
+- Only four pushes. Slopes and driving are still simulated only.
+
+## 4 A push test, and what limits settling (2026-12-31)
+
+Set C, 4 A, `robot_log_20261231_143718` from 14:41:21. Two gentle pushes, then two firmer ones. Stayed up, no fault, no 50 Hz shaking in
+the last 20 s (0.23 deg/s), wheels matched within 0.18 m/s, current reached 4.0 A only briefly.
+
+| Push | Rolled | Swung past the spot by | Within 15 cm for good after |
+|---|---|---|---|
+| 1 gentle | 0.65 m | 0.23 m | not before push 2, 17 s later (rested 0.17 m away) |
+| 2 gentle | 0.61 m | 0 | 21 s |
+| 3 firmer | 1.23 m | **0.94 m** | 18 s |
+| 4 firmer | 1.06 m | 0.19 m | 15 s, run ended |
+
+**Computing is not the limit.** The loop runs at 500 Hz with no late or lost data, and 5 ms less delay in simulation changes nothing.
+The slow part is the position rule: 1 deg of lean per metre against 4 deg per m/s of braking means it returns at about a quarter of the
+remaining distance each second. Near the spot that lean is also too small to beat wheel friction. After firm pushes the 1.5 deg lean limit
+held it for 4-7 s, and the learned lean built up on the way, which caused the 0.94 m swing.
+
+Simulated on 24 robots with sticking wheels, level floor, median time until within 15 cm for good. The last row is now in Set C:
+
+| Settings | Gentle (3 N) | Firm (5 N) | Swing past, firm |
+|---|---|---|---|
+| Now: position 1, speed 4, integral 0.1, lean 1.5 deg | 11 s | 44 s | 0.43 m |
+| Only lean 2.5 deg | 10 s | 47 s | 0.45 m |
+| Only position 2 | 7 s | 25 s | 0.28 m |
+| Position 2, speed 6, integral 0.1, lean 1.5 deg | 8 s | 12 s | 0.10 m |
+| Position 2, speed 6, integral 0.05, lean 2.5 deg | 9 s | 9 s | 0.00 m |
+
+**Slope, driving and stuck-wheel check of the last row** (24 robots a case, 72 for the hardest pushes, 36 for stuck wheels):
+
+| Case | Old Set C | New Set C |
+|---|---|---|
+| 1 deg slope, 5 N: within 15 cm for good, median | Not within 60 s | 34-37 s |
+| 1 deg slope, 5 N: rests from its spot, median | 0.26-0.29 m | 0.09 m |
+| 2 deg slope | **Rolls away** | Holds, about 0.3 m off, slowly |
+| Let go at 0.1 / 0.2 m/s, level: worst roll-on | 0.27 / 0.50 m | 0.16 / 0.35 m |
+| Let go at 0.1 m/s, down 2 deg: worst roll-on | **17 m, ran away** | 0.66 m |
+| Wheels held 6 s after a push, then freed: top speed, worst | 0.32 m/s | 0.33 m/s |
+| Falls, 6 N on level, 1 and 2 deg | 0 | 0 |
+| Falls, 7 N uphill on 1 deg | 21 of 72 | 23 of 72 |
+| Falls, 7 N uphill on 2 deg | 34 of 72 | **52 of 72** |
+
+- **Worse:** a very hard uphill push on a 2 deg slope. The old one was already rolling backwards there, which is not holding.
+- Damping gain margin before 50 Hz shaking is unchanged in simulation: none of 18 models shake at 1.5 times the gain, 4 do at 1.75.
+- Still weak: driving up a 1 deg slope at 0.1 m/s covers only about 0.15 m in 6 s, because the wheels stick.
+- Turning, wheel slip and bumps are not modelled. The lean limit was raised before full stuck-wheel handling, on the strength of the
+  held-wheel result above.
+
+**Set C can now be saved.** Before this run the Teensy lost power for 20 s and came back in the old saved settings: 3 A, half the damping,
+no position or heading hold. Key `k` now stores position hold too. After flashing: press `3`, then `k`, once.
+
+## Current limit: 4 A (2026-12-31, simulated)
 
 The user asked to raise it. Key `3` now sets 4.0 A. The hard ceiling stays 5 A, and turning stays capped at the tested 0.9 A.
 

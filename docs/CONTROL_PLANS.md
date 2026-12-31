@@ -31,7 +31,7 @@ Judge each wheel separately, using its measured current and speed (both arrive a
 not know its output was held back. Stop the integral growing whenever that limit or the lean limit is active.
 
 **Test order:** simulation, then a soft block in front of both wheels, then one wheel, then a real threshold. Use a
-spotter and a loose strap. Do this **before** raising the lean limit past 1.5 deg, because more lean means a bigger lurch.
+spotter and a loose strap. Do this **before** raising the lean limit past 2.5 deg (1.5 to 2.5 was checked with held wheels in simulation, and on level floor), because more lean means a bigger lurch.
 
 ## 2. Heading without the compass
 

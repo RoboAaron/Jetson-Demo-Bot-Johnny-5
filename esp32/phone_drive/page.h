@@ -22,7 +22,7 @@ button.on{background:#2c7be5;border-color:#8dbbff}
 #kill.on{background:#d33a3a}
 </style></head><body>
 <header><span id="state">Connecting</span><span class="info" id="batt">Battery: no data</span><span class="info" id="delay"></span></header>
-<p class="note">Bench version: the robot does not listen to this page yet.</p>
+<p class="note">Not floor tested. When wired to the robot, these buttons are live.</p>
 <div id="pad" class="off">
 <button data-w="500" style="grid-area:l">Turn left</button>
 <button data-v="100" style="grid-area:f">Forward</button>
