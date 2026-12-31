@@ -11,7 +11,7 @@ A 3D model of the planned metal and Lexan robot. Every part is separate and name
 | `build.py` | Builds everything below from it |
 | `out/johnny5.glb` | The whole robot, for any 3D viewer |
 | `out/coupons/` | Thin test pieces. Print one and check that it lines up with the real part's screw holes |
-| `PARTS.md` | Parts list and measuring list, made by the script |
+| `PARTS.md` | Parts list, measuring list and layout checks, made by the script |
 | `vendor/` | Models from the makers and others, with licenses |
 
 ```bash
@@ -45,10 +45,11 @@ python3 build.py templates   # drill templates (STL) and plate outlines (DXF), i
 
 The printed Teensy stack is read straight from [`../electronics_stack`](../electronics_stack/README.md), so there is only one copy of it.
 
-## Open questions
+## Layout
 
-- **LiDAR height.** The plan says 6-8 in above the floor, but also on top of the upper deck, which is about 12.8 in up. Both cannot be true.
-- **Upper and middle plate material.** The notes allow 6 mm Lexan or 3 mm aluminum on top, and do not settle the middle.
-- **Bumpers and carry-on size.** The plates are 8 in deep. An inch of foam front and back makes 10 in, over the usual 9 in limit, so they should come off.
+Where each part goes, why, and what is still undecided: [LAYOUT.md](LAYOUT.md). `layout_check.py` holds the checks: LiDAR view, balance, stiffness, falling and carry-on size.
 
-A better Jetson shape: NVIDIA publishes a STEP file for the AGX Orin developer kit (P3730), which needs a browser download.
+## Better shapes for the plain boxes
+
+- **Jetson:** NVIDIA's STEP file for the AGX Orin developer kit (P3730) needs a login. Keep it out of this public repo unless its license allows sharing.
+- **Motor controller:** no model with confirmed screw holes was found. Measure the board.

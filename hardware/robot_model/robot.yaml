@@ -10,8 +10,10 @@
 
 plates:   # x, y are the plate's size. top = height of the top surface
   lower:  {x: 203.2, y: 203.2, t: 3.0, top: -20.0, material: "3 mm aluminum", material_status: decided, place: estimate, note: "Batteries. Height is a guess that puts the batteries at axle height"}
-  middle: {x: 203.2, y: 203.2, t: 3.0, top: 120.0, material: "3 mm aluminum", material_status: not decided, place: estimate, note: "Jetson and Teensy stack. Height is a guess"}
-  upper:  {x: 203.2, y: 203.2, t: 6.0, top: 241.3, material: "6 mm Lexan", material_status: not decided, place: measured, note: "Mast and sensors. The notes allow 6 mm Lexan or 3 mm aluminum. Top is 9.5 in above the axle"}
+  middle: {x: 203.2, y: 203.2, t: 3.0, top: 120.0, material: "3 mm aluminum", material_status: not decided, place: estimate, note: "Computers on top, power parts below. 123 mm is the highest it can go and still clear the LiDAR"}
+  upper:  {x: 203.2, y: 203.2, t: 3.0, top: 241.3, material: "3 mm aluminum", material_status: not decided, place: measured, note: "Mast on top, LiDAR hanging below. Aluminum is proposed: 6 mm Lexan bends about 4 times as much under the mast. Top is 9.5 in above the axle"}
+
+bumper: 25   # mm of foam and cover, front and back. Must come off for a carry-on
 
 # Holes to drill. pattern = are the hole sizes and spacing trusted, place = is the position on the plate trusted
 holes:
@@ -31,26 +33,28 @@ parts:
   wheel_right: {name: "6.5 in hub motor, right", kind: wheel, d: 166, w: 50, at: [0, -139.7, 0], size: measured, place: measured, g: 1776, note: "Same"}
   battery_left:  {name: "HRB 5S 5000 mAh battery A", kind: box, box: [155, 48, 40], at: [0, 25, 0],  size: estimate, place: estimate, g: 616, note: "Size from a shop listing for a similar HRB pack"}
   battery_right: {name: "HRB 5S 5000 mAh battery B", kind: box, box: [155, 48, 40], at: [0, -25, 0], size: estimate, place: estimate, g: 616, note: "Same"}
-  esc: {name: "Flipsky Dual Mini FSESC6.7", kind: box, box: [79.8, 66.8, 17.8], at: [20, 0, 100], size: datasheet, place: estimate, g: 179, note: "Under the deck that holds the Teensy. Screw holes not known"}
-  jetson: {name: "Jetson AGX Orin dev kit", kind: box, box: [110, 110, 71.65], at: [-35, 0, 155.825], size: datasheet, place: estimate, note: "Outer size only. NVIDIA has a STEP file, see README"}
-  stack: {name: "Printed electronics stack", kind: stack, at: [50, 0, 120], turn: -90, size: design, place: estimate, note: "Imported from ../electronics_stack, includes Teensy, isolators and ESP32"}
+  esc: {name: "Flipsky Dual Mini FSESC6.7", kind: box, box: [66.8, 79.8, 17.8], at: [-25, 0, 100], size: datasheet, place: estimate, g: 179, note: "Under the middle plate. Battery leads face the rear, motor leads the front, signal plugs left and right. Four corner screw holes, spacing not known (roughly 71 x 41 mm from an illustration, do not drill from it)"}
+  jetson: {name: "Jetson AGX Orin dev kit", kind: box, box: [110, 110, 71.65], at: [-35, 0, 155.825], size: datasheet, place: estimate, g_guess: 900, note: "Outer size only. NVIDIA has a STEP file, see README"}
+  stack: {name: "Printed electronics stack", kind: stack, at: [50, 0, 120], turn: -90, g_guess: 150, cg_z: 150, size: design, place: estimate, note: "Imported from ../electronics_stack, includes Teensy, isolators and ESP32"}
   imu: {name: "Adafruit BNO085", kind: imu, at: [0, 0, -26], size: datasheet, place: estimate, note: "Upside down, under the chassis"}
-  mast: {name: "LS2015 carbon pole, 3 sections", kind: rod, d: 32, h: 1350, at: [-50, 70, 241.3], size: datasheet, place: estimate, note: "Clamp not drawn"}
-  camera: {name: "Luxonis OAK-D Pro", kind: camera, at: [-34, 70, 1610], size: datasheet, place: estimate, g: 89, note: "Off the robot for now. Bracket not drawn"}
-  lidar: {name: "LDROBOT STL-19P LiDAR", kind: lidar, at: [55, 0, 241.3], size: datasheet, place: estimate, g: 45, note: "Position undecided"}
+  mast: {name: "LS2015 carbon pole, 3 sections", kind: rod, d: 32, h: 1350, at: [55, 0, 241.3], g_guess: 500, cg_z: 916, size: datasheet, place: estimate, note: "Weight with clamp is a guess. Stands ahead of centre to balance the Jetson behind it. Does not pass through the upper plate"}
+  camera: {name: "Luxonis OAK-D Pro", kind: camera, at: [82, 0, 1610], size: datasheet, place: estimate, g: 89, note: "Off the robot for now. Bracket not drawn"}
+  lidar: {name: "LDROBOT STL-19P LiDAR", kind: lidar, at: [0, 0, 238.3], size: datasheet, place: estimate, g: 45, note: "Upside down under the upper plate, over the axle. Check which way its arrow points"}
 
-rods: {d: 6, size: estimate, place: estimate, note: "Four threaded rods. Thread and corner position not measured"}
+rods: {d: 6, tube: 10, tube_id: 6.5, size: estimate, place: estimate, note: "Four threaded rods inside 10 mm aluminum tubes. The tubes are proposed. Rod size and corner position not measured"}
+
+panels: {t: 3.0, x: 150, y: 98.6, slot: [70, 50], size: design, place: estimate, note: "Proposed 3 mm Lexan sides on the lower bay only. They stop the decks swaying and cover the power parts"}
 
 not_drawn:   # planned or fitted, but no usable size yet
-  - {name: Motor axle clamps with bolts (2), g: 342, need: "Outer size, hole spacing and hole size"}
-  - {name: "Buck converter 30-60 V to 19 V, 10 A", g: 224, need: Outer size and screw holes}
-  - {name: RECOIL bus bars (BPG4 and DS21-516), need: Outer size and screw holes}
-  - {name: Nilight 90015A power switch, need: Outer size and panel hole}
-  - {name: Fuse holders (60 A and 10 A), g: 81, need: Outer size}
-  - {name: XT90-S anti-spark connector, g: 8, need: Position}
-  - {name: Mast clamp, need: Outer size and screw holes}
-  - {name: ReSpeaker microphone, need: Which model}
-  - {name: Battery straps, need: Where they pass through the plate}
-  - {name: Low-battery buzzer, need: Which module}
-  - {name: "Main fuse, emergency stop, 5 V converter", need: Not bought or chosen yet}
+  - {name: Motor axle clamps with bolts (2), g: 342, zone: "Lower plate, left and right, at the axle", need: "Outer size, hole spacing and hole size"}
+  - {name: "Buck converter 30-60 V to 19 V, 10 A", g: 224, at: [55, 0, 100], zone: "Under the middle plate, front", need: Outer size and screw holes}
+  - {name: RECOIL bus bars (BPG4 and DS21-516), zone: "Under the middle plate, rear edge", need: Outer size and screw holes}
+  - {name: Nilight 90015A power switch, zone: "Rear, reachable from outside", need: Outer size and panel hole}
+  - {name: Fuse holders (60 A and 10 A), g: 81, at: [-80, 0, 100], zone: "Under the middle plate, rear edge", need: Outer size}
+  - {name: XT90-S anti-spark connector, g: 8, zone: "Front opening, so the batteries slide out", need: Position}
+  - {name: Mast clamp, zone: "On the upper plate, tied to the two front posts", need: Outer size and screw holes}
+  - {name: ReSpeaker microphone, zone: "On the upper plate, rear", need: Which model}
+  - {name: Battery straps, zone: "Lower plate, in slots with 15 mm of forward/back slide", need: Where they pass through the plate}
+  - {name: Low-battery buzzer, zone: "On the middle plate, front", need: Which module}
+  - {name: "Main fuse, emergency stop, 5 V converter", zone: "Main fuse at the battery. Stop button on the upper plate", need: Not bought or chosen yet}
   - {name: Bumpers, need: Design after the plates are settled}

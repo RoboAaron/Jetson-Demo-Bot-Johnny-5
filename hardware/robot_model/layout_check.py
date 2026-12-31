@@ -1,0 +1,94 @@
+"""Checks the layout in robot.yaml against what the robot must do. build.py runs this and puts the result in PARTS.md.
+
+These are hand calculations from estimated positions. They compare layouts, they do not prove one works.
+"""
+import numpy as np
+
+WHEEL_R = 83.0
+LIDAR = {'h': 35.0, 'beam': 27.2, 'half': 6.0}     # STL-19P datasheet: height, beam height above its base. half = beam plus window, rounded up
+RHO = {'aluminum': 2.70e-3, 'Lexan': 1.20e-3}      # g/mm3
+E_STEEL, E_ALU, G_LEXAN = 200e3, 69e3, 850                       # N/mm2
+
+
+def under(p):
+    return p['top'] - p['t']
+
+
+def plate_g(p):
+    return p['x'] * p['y'] * p['t'] * next(v for k, v in RHO.items() if k in p['material'])
+
+
+def masses(R):
+    """[(name, grams, x, z)] for everything above the axle that has a weight, plus plates."""
+    out = [(n, p.get('g', p.get('g_guess', 0)), p['at'][0], p.get('cg_z', p['at'][2])) for n, p in R['parts'].items() if not n.startswith('wheel')]
+    out += [(f'plate_{n}', plate_g(p), 0, p['top'] - p['t'] / 2) for n, p in R['plates'].items()]
+    out += [(p['name'], p['g'], p['at'][0], p['at'][2]) for p in R['not_drawn'] if 'at' in p and 'g' in p]
+    return [m for m in out if m[1]]
+
+
+def blocked(R, meshes):
+    """Degrees of the LiDAR's view covered by each part, from the real shapes."""
+    c = np.array(R['parts']['lidar']['at']); z = c[2] - LIDAR['beam']; out = {}
+    for n, m in meshes.items():
+        if n == 'lidar' or m.bounds[0][2] > z + LIDAR['half'] or m.bounds[1][2] < z - LIDAR['half']:
+            continue
+        hit = set()
+        for dz in (-LIDAR['half'] + .1, 0, LIDAR['half'] - .1):
+            s = m.section(plane_origin=[0, 0, z + dz], plane_normal=[0, 0, 1])
+            for a, b in ([] if s is None else [q for d in s.discrete for q in zip(d[:-1], d[1:])]):
+                t = np.linspace(0, 1, 9)[:, None]
+                q = a[:2] * (1 - t) + b[:2] * t - c[:2]
+                ang = np.degrees(np.unwrap(np.arctan2(q[:, 1], q[:, 0])))
+                hit |= {int(round(v * 10)) % 3600 for v in np.arange(ang.min(), ang.max() + .05, .1)}
+        if hit:
+            out[n] = len(hit) / 10
+    return out
+
+
+def racking_hz(L, kg, rod, tube=None, panels=None):
+    """Sideways shake of a deck on four posts with perfectly stiff ends. Real joints are softer, so the real figure is lower."""
+    root = rod * .8                                                             # thread root
+    ei = E_STEEL * np.pi * root ** 4 / 64
+    if tube:
+        ei += E_ALU * np.pi * (tube[0] ** 4 - tube[1] ** 4) / 64
+    k = 4 * 12 * ei / L ** 3                                                    # N/mm
+    if panels:
+        k += 2 * G_LEXAN * panels['t'] * (panels['x'] - panels['slot'][0]) / L  # shear of the part beside the slot
+    return float(np.sqrt(k * 1000 / kg) / (2 * np.pi))
+
+
+def checks(R, meshes):
+    P, parts = R['plates'], R['parts']; lo, mid, up = P['lower'], P['middle'], P['upper']; rows = []
+    add = lambda what, value, need, ok: rows.append((what, value, need, ok))
+    base = parts['lidar']['at'][2]; tip = base - LIDAR['h']; beam = base - LIDAR['beam']
+    tall = {n: m.bounds[1][2] for n, m in meshes.items() if m.bounds[0][2] >= mid['top'] - 5 and m.bounds[1][2] < up['top'] - up['t'] and n != 'lidar'}
+    n = max(tall, key=tall.get)
+    add('LiDAR beam above the floor', f'{beam + WHEEL_R:.0f} mm ({(beam + WHEEL_R) / 25.4:.1f} in)', 'Things lower than this need the camera', None)
+    add('Tallest thing under the LiDAR', f'{n}, {tip - tall[n]:.0f} mm below its tip', '5 mm or more', tip - tall[n] >= 5)
+    add('Gap between middle and upper plates', f"{under(up) - mid['top']:.0f} mm", 'Jetson 71.65 + LiDAR 35 + 5 = 112 mm or more', under(up) - mid['top'] >= 111.65)
+    b = blocked(R, meshes); other = {k: v for k, v in b.items() if not k.startswith(('rod', 'tube'))}
+    posts = {k: v for k, v in b.items() if k.startswith('tube')}         # the rods are inside the tubes
+    add('LiDAR view blocked by the posts', f'{sum(posts.values()):.0f} of 360 deg', 'Under 30 deg', sum(posts.values()) < 30)
+    add('LiDAR view blocked by anything else', ', '.join(f'{k} {v:.0f} deg' for k, v in other.items()) or 'Nothing', 'Nothing', not other)
+    for d in (1.5, 3, 8):
+        add(f'Leaning {d:g} deg, LiDAR sees the floor at', f'{(beam + WHEEL_R) / 1000 / np.tan(np.radians(d)):.1f} m', 'Software must ignore it', None)
+    m = masses(R); mx = sum(g * x for _, g, x, _ in m) / 1e6; mz = sum(g * z for _, g, _, z in m) / 1e6
+    add('Forward/back offset', f'{np.degrees(np.arctan2(mx, mz)):+.1f} deg of lean', 'Within 1 deg, then trim by sliding the batteries', abs(np.degrees(np.arctan2(mx, mz))) <= 1)
+    add('Balance moment', f'{mz:.2f} kg m', 'Prototype measured 0.76. More is better for braking', None)
+    for bumper in (0, R['bumper']):
+        px, pz = lo['x'] / 2 + bumper, under(lo)
+        lean = np.degrees(np.arcsin(WHEEL_R / np.hypot(px, pz)) - np.arctan2(-pz, px))
+        add('Lean when the lower plate touches the floor' if not bumper else f'Lean when a {bumper:g} mm bumper touches the floor', f'{lean:.0f} deg', 'More than the 25 deg cutoff', lean > 25)
+    depth = lo['x'] + 2 * R['bumper']
+    add('Depth with bumpers on', f'{depth:.0f} mm ({depth / 25.4:.1f} in)', '9.0 in outside limit on most airlines', depth <= 228.6)
+    add('Depth with bumpers off', f"{lo['x'] / 25.4:.1f} in", 'Measure the inside of your bag', None)
+    g = {n: k for n, k, *_ in m}; top = sum(v for k, v in g.items() if k in ('plate_upper', 'mast', 'camera', 'lidar'))
+    midg = top + sum(v for k, v in g.items() if k in ('plate_middle', 'jetson', 'esc', 'stack')) + 224
+    r = R['rods']; tube = (r['tube'], r['tube_id'])
+    lb, ub = under(mid) - lo['top'], under(up) - mid['top']
+    for what, hz in (('lower bay, bare rods', racking_hz(lb, midg / 1000, r['d'])), ('lower bay, rods in tubes', racking_hz(lb, midg / 1000, r['d'], tube)),
+                     ('lower bay, tubes and side panels', racking_hz(lb, midg / 1000, r['d'], tube, R['panels'])),
+                     ('upper bay, bare rods', racking_hz(ub, top / 1000, r['d'])), ('upper bay, rods in tubes', racking_hz(ub, top / 1000, r['d'], tube))):
+        last = what.endswith(('panels', 'upper bay, rods in tubes'))
+        add(f'Deck sway, {what}', f'{hz:.0f} Hz at best', 'Above 100 Hz' if last else 'For comparison', hz > 100 if last else None)
+    return rows
