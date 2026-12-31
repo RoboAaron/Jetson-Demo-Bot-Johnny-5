@@ -2,7 +2,8 @@
 
 ![Overview](out/overview.png)
 
-**Proposed 2026-12-31.** Checked for overlaps, LiDAR view, balance and stiffness by calculation only. Numbers that change with the model are in
+**Proposed 2026-12-31. Deck heights are guesses** until the robot is measured: only the top deck (9.5 in above the axle) is known.
+Checked for overlaps, wire space, LiDAR view, balance and stiffness by calculation only. Numbers that change with the model are in
 [PARTS.md](PARTS.md#layout-checks) and are redone on every build.
 
 ## The idea: one job per level
@@ -12,9 +13,20 @@
 | Upper plate, top | Mast (ahead of centre), stop button, microphone | Easy to reach. The mast is the only thing removed for travel |
 | **LiDAR gap** | LiDAR upside down over the axle. **Nothing else but the four posts** | Turning on the spot does not move the sensor |
 | Middle plate, top | Jetson at the rear, Teensy stack at the front | As today. The weight of the mast and the Jetson roughly cancel |
-| Middle plate, underside | Bus bars and fuses at the rear, motor controller in the centre, buck converter at the front | Short thick wires. The aluminum carries heat away |
-| Lower plate, top | Batteries side by side, axle clamps left and right | Heavy, protected, and they slide out of the front |
+| Middle plate, underside | Bus bars across the rear. Ahead of them, motor controller on the left and buck converter on the right | Short thick wires. The aluminum carries heat away. All three in one row do not fit once their wires have room to bend |
+| Lower plate, top | Batteries side by side with their leads at the rear, fuses in the two rear corners, axle clamps left and right | Heavy, protected, and they slide out of the rear |
 | Lower plate, underside | IMU, upside down at the centre | It works there now, and it is stiffly joined to the axle |
+
+## Deck heights
+
+| Gap | Needs | In the model |
+|---|---|---|
+| Lower to middle | **95 mm (3.7 in):** batteries 40, wires 22, buck converter about 32, mounting 1 | 95 mm |
+| Middle to upper | **112 mm (4.4 in):** Jetson 71.65, LiDAR 35, spare 5 | 160 mm |
+
+- An earlier version had 137 mm in the lower gap. That was a guess: the middle plate was put as high as the LiDAR allows.
+- The wire runs also fit with the lower gap at 112 and 135 mm. At 83 mm five of them do not, unless the buck converter moves from above the battery.
+- A higher middle plate helps balance and stiffens the upper bay. A lower one leaves more room over the Jetson.
 
 ## LiDAR gap
 
@@ -29,7 +41,7 @@
 ## Stiffness
 
 Something on the prototype flexes near 50 Hz, which limits the balance gains ([notes](../../docs/STATUS_AND_GAME_PLAN.md)). **Bare threaded rods are a
-suspect.** Four M6 or 1/4 in rods would let the decks sway sideways at about 30 Hz (lower bay) and 63 Hz (upper bay) at best. This is a hand calculation with
+suspect.** Four M6 or 1/4 in rods would let the decks sway sideways at roughly 40-50 Hz at best with these deck heights. This is a hand calculation with
 a guessed rod size, not a finding.
 
 - **Test it first, on the wood robot:** brace the sides of the lower bay (tape and thin plywood will do), then repeat one normal floor run and compare the 500 Hz recordings.
@@ -40,21 +52,26 @@ a guessed rod size, not a finding.
 
 ## Balance
 
-- With the camera off, the model gives 0.79 kg m. The prototype measured 0.76. The mast (500 g with clamp) and Jetson (900 g) are guesses, so weigh both.
+- With the camera off, the model gives 0.71 kg m. The prototype measured 0.76. The mast (500 g with clamp) and Jetson (900 g) are guesses, so weigh both.
 - With the mast ahead of centre, the forward/back offset is under 1 deg, for a Jetson anywhere from 870 to 1580 g. With the mast behind centre it is about 4 deg.
 - Slots for the battery straps, with 15 mm of slide, trim the rest.
-- **Not moving the Jetson to the top:** it would add only about 15% to the balance moment and put the most expensive part where the robot lands. 0.25 kg on the mast
+- **Not moving the Jetson to the top:** it would add only about 20% to the balance moment and put the most expensive part where the robot lands. 0.25 kg on the mast
   does more ([table](../../docs/STATUS_AND_GAME_PLAN.md)).
 
 ## Wiring
 
-| Wires | Path |
-|---|---|
-| Battery to bus bars to motor controller | Up the rear. Plus and minus twisted together |
-| Motor phases and Hall | Motor controller's front end, out to the sides, straight down to the axle. Twist the three phases together |
-| Motor controller signals | From its side plugs up round the plate edge to the isolators' outer ends. Left to left, right to right |
-| IMU | Up the front left post, twisted, away from the rear and the motor wires |
-| LiDAR, camera, microphone | Down a front post to the Jetson |
+Every wire is drawn in the model with its real thickness and bend. The cut list and hole positions are in [WIRES.md](WIRES.md). The build fails if a
+wire hits a part, bends too tightly, misses its hole or overlaps another wire.
+
+- **Battery power stays in the lower bay.** Only the Jetson's 19 V and the Teensy's 5 V go up through the middle plate.
+- **Motor wires** leave the front of the motor controller and drop to each axle. Twist the three phases together.
+- **Signals** come up beside each end of the Teensy stack, left to left and right to right.
+- **The IMU cable** runs under the lower plate and up the front centre, about 40 mm from the nearest motor wire. It needs a cover underneath.
+- **LiDAR, microphone and camera cables** come down right beside a rear post, so they block none of the LiDAR's view.
+- **Turn the Jetson so its sockets face left and right.** There is 46 mm for plugs there, but only 11 mm at the rear.
+- **Nine cable holes,** all 19 mm (3/4 in) with a grommet. Fit small plugs through first: a USB-C plug passes, a USB-A or XT90 plug does not.
+
+**Not drawn yet:** the battery XT90 plugs and the spare length of their leads, balance leads, the main switch, and the leads already on the motors.
 
 - **Main fuse** within a few inches of the battery. There is none today.
 - **The Teensy needs its own 5 V converter.** If it runs from the Jetson's USB, a Jetson restart makes the robot fall.
@@ -67,7 +84,7 @@ a guessed rod size, not a finding.
 
 - With a 25 mm bumper the robot comes to rest leaning about 30 deg on its bumper, instead of on the plate edge at 40 deg. The motor cutoff is 25 deg, so it does not interfere.
 - 8 in plates with 25 mm bumpers are 10 in deep. The usual airline limit is 9 in outside.
-  **Either make the bumpers clip off, or cut the plates 7 in deep.** The Jetson and Teensy stack need about 6.3 in, so 7 in is possible but tight.
+  **Either make the bumpers clip off, or cut the plates 7 in deep.** The Jetson and Teensy stack need about 6.3 in, so 7 in is possible, but the parts under the middle plate would have to be laid out again.
 - FAA: each battery is 92.5 Wh, under the 100 Wh limit. They fly in the cabin with their terminals covered. Bigger packs would need airline approval.
 
 ## Decide or measure before drilling
@@ -75,5 +92,5 @@ a guessed rod size, not a finding.
 1. Real height of each deck, rod size and rod positions.
 2. Bumpers that come off, or 7 in plates. Measure the inside of the bag.
 3. Which sides of the Jetson take in and blow out air. The Teensy stack is about 10 mm in front of it.
-4. Screw holes of the Jetson, motor controller, axle clamps, buck converter, bus bars and mast clamp.
+4. Outer size and screw holes of the motor controller, axle clamps, buck converter, bus bars, fuses, switch and mast clamp. Screw holes of the Jetson.
 5. Weight of the Jetson, and of the mast with its clamp.

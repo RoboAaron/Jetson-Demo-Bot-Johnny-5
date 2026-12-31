@@ -9,13 +9,14 @@ A 3D model of the planned metal and Lexan robot. Every part is separate and name
 |---|---|
 | `robot.yaml` | **The one file to edit.** Sizes, positions, holes, and where each number came from |
 | `build.py` | Builds everything below from it |
+| `WIRES.md` | Every wire with its cut length and route, and the cable holes, made by the script |
 | `out/johnny5.glb` | The whole robot, for any 3D viewer |
 | `out/coupons/` | Thin test pieces. Print one and check that it lines up with the real part's screw holes |
 | `PARTS.md` | Parts list, measuring list and layout checks, made by the script |
 | `vendor/` | Models from the makers and others, with licenses |
 
 ```bash
-pip install cadquery trimesh pyyaml matplotlib fast_simplification
+pip install cadquery trimesh pyyaml matplotlib fast_simplification scipy rtree shapely networkx
 ```
 
 ```bash
@@ -39,6 +40,8 @@ python3 build.py templates   # drill templates (STL) and plate outlines (DXF), i
 
 ## Updating it
 
+To move a deck, change its `top`. Parts and wires are placed from the decks, so they move with it.
+
 1. Change the number in `robot.yaml` and set its status to `measured`.
 2. When a part's hole pattern is known, add it under `holes` and delete it from `missing`.
 3. Run `build.py`. It must say `overlaps: none`.
@@ -47,7 +50,8 @@ The printed Teensy stack is read straight from [`../electronics_stack`](../elect
 
 ## Layout
 
-Where each part goes, why, and what is still undecided: [LAYOUT.md](LAYOUT.md). `layout_check.py` holds the checks: LiDAR view, balance, stiffness, falling and carry-on size.
+Where each part goes, why, and what is still undecided: [LAYOUT.md](LAYOUT.md). `layout_check.py` checks LiDAR view, balance, stiffness, falling and
+carry-on size. `wires.py` draws and checks the wires.
 
 ## Better shapes for the plain boxes
 

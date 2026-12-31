@@ -22,12 +22,11 @@ def masses(R):
     """[(name, grams, x, z)] for everything above the axle that has a weight, plus plates."""
     out = [(n, p.get('g', p.get('g_guess', 0)), p['at'][0], p.get('cg_z', p['at'][2])) for n, p in R['parts'].items() if not n.startswith('wheel')]
     out += [(f'plate_{n}', plate_g(p), 0, p['top'] - p['t'] / 2) for n, p in R['plates'].items()]
-    out += [(p['name'], p['g'], p['at'][0], p['at'][2]) for p in R['not_drawn'] if 'at' in p and 'g' in p]
     return [m for m in out if m[1]]
 
 
 def blocked(R, meshes):
-    """Degrees of the LiDAR's view covered by each part, from the real shapes."""
+    """{part: directions it covers, in tenths of a degree}, from the real shapes."""
     c = np.array(R['parts']['lidar']['at']); z = c[2] - LIDAR['beam']; out = {}
     for n, m in meshes.items():
         if n == 'lidar' or m.bounds[0][2] > z + LIDAR['half'] or m.bounds[1][2] < z - LIDAR['half']:
@@ -41,7 +40,7 @@ def blocked(R, meshes):
                 ang = np.degrees(np.unwrap(np.arctan2(q[:, 1], q[:, 0])))
                 hit |= {int(round(v * 10)) % 3600 for v in np.arange(ang.min(), ang.max() + .05, .1)}
         if hit:
-            out[n] = len(hit) / 10
+            out[n] = hit
     return out
 
 
@@ -61,14 +60,18 @@ def checks(R, meshes):
     P, parts = R['plates'], R['parts']; lo, mid, up = P['lower'], P['middle'], P['upper']; rows = []
     add = lambda what, value, need, ok: rows.append((what, value, need, ok))
     base = parts['lidar']['at'][2]; tip = base - LIDAR['h']; beam = base - LIDAR['beam']
-    tall = {n: m.bounds[1][2] for n, m in meshes.items() if m.bounds[0][2] >= mid['top'] - 5 and m.bounds[1][2] < up['top'] - up['t'] and n != 'lidar'}
+    tall = {n: m.bounds[1][2] for n, m in meshes.items() if not n.startswith('wire_') and m.bounds[0][2] >= mid['top'] - 5 and m.bounds[1][2] < up['top'] - up['t'] and n != 'lidar'}
     n = max(tall, key=tall.get)
     add('LiDAR beam above the floor', f'{beam + WHEEL_R:.0f} mm ({(beam + WHEEL_R) / 25.4:.1f} in)', 'Things lower than this need the camera', None)
     add('Tallest thing under the LiDAR', f'{n}, {tip - tall[n]:.0f} mm below its tip', '5 mm or more', tip - tall[n] >= 5)
     add('Gap between middle and upper plates', f"{under(up) - mid['top']:.0f} mm", 'Jetson 71.65 + LiDAR 35 + 5 = 112 mm or more', under(up) - mid['top'] >= 111.65)
-    b = blocked(R, meshes); other = {k: v for k, v in b.items() if not k.startswith(('rod', 'tube'))}
-    posts = {k: v for k, v in b.items() if k.startswith('tube')}         # the rods are inside the tubes
-    add('LiDAR view blocked by the posts', f'{sum(posts.values()):.0f} of 360 deg', 'Under 30 deg', sum(posts.values()) < 30)
+    below = 40 + 22 + R['parts']['buck']['box'][2] + 1
+    lower_gap = under(mid) - lo['top']
+    add('Gap between lower and middle plates', f'{lower_gap:.0f} mm ({lower_gap / 25.4:.1f} in)', f'{below:.0f} mm or more: batteries 40, wires 22, buck converter 32, mounting 1', lower_gap >= below - .1)
+    b = blocked(R, meshes); is_post = lambda k: k.startswith(('rod', 'tube'))
+    posts = set().union(*(v for k, v in b.items() if is_post(k)))
+    other = {k: len(v - posts) / 10 for k, v in b.items() if not is_post(k) and len(v - posts) > 5}     # in line with a post costs nothing
+    add('LiDAR view blocked by the posts', f'{len(posts) / 10:.0f} of 360 deg', 'Under 30 deg', len(posts) < 300)
     add('LiDAR view blocked by anything else', ', '.join(f'{k} {v:.0f} deg' for k, v in other.items()) or 'Nothing', 'Nothing', not other)
     for d in (1.5, 3, 8):
         add(f'Leaning {d:g} deg, LiDAR sees the floor at', f'{(beam + WHEEL_R) / 1000 / np.tan(np.radians(d)):.1f} m', 'Software must ignore it', None)
@@ -83,7 +86,7 @@ def checks(R, meshes):
     add('Depth with bumpers on', f'{depth:.0f} mm ({depth / 25.4:.1f} in)', '9.0 in outside limit on most airlines', depth <= 228.6)
     add('Depth with bumpers off', f"{lo['x'] / 25.4:.1f} in", 'Measure the inside of your bag', None)
     g = {n: k for n, k, *_ in m}; top = sum(v for k, v in g.items() if k in ('plate_upper', 'mast', 'camera', 'lidar'))
-    midg = top + sum(v for k, v in g.items() if k in ('plate_middle', 'jetson', 'esc', 'stack')) + 224
+    midg = top + sum(v for k, v in g.items() if k in ('plate_middle', 'jetson', 'esc', 'stack', 'buck'))
     r = R['rods']; tube = (r['tube'], r['tube_id'])
     lb, ub = under(mid) - lo['top'], under(up) - mid['top']
     for what, hz in (('lower bay, bare rods', racking_hz(lb, midg / 1000, r['d'])), ('lower bay, rods in tubes', racking_hz(lb, midg / 1000, r['d'], tube)),

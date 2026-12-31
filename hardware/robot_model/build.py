@@ -12,7 +12,7 @@ from pathlib import Path
 import cadquery as cq
 import numpy as np
 import trimesh
-import yaml
+import robot_data, wires  # noqa: E401
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / 'out'
@@ -20,14 +20,15 @@ sys.path.insert(0, str(HERE.parent / 'electronics_stack'))
 import electronics_stack as es  # noqa: E402
 import layout_check  # noqa: E402
 
-R = yaml.safe_load((HERE / 'robot.yaml').read_text())
+R = robot_data.load()
 TRUSTED = {'measured', 'datasheet', 'design'}
 VESA = 75.0                      # OAK-D Pro rear M4 holes, Luxonis datasheet
 LIDAR_HOLES = [(-23.4, -8.62), (23.4, -8.62), (0.0, 23.3)]            # STL-19P datasheet: 46.8 wide, 31.92 deep
 IMU_HOLES = [(sx * 10.16, sy * 8.89) for sx in (1, -1) for sy in (1, -1)]   # Adafruit 4754, 0.8 x 0.7 in
 STACK_HOLES = [(es.wood_x, 0), (-es.wood_x, 0), (0, es.wood_y), (0, -es.wood_y)]
 COLOR = {'plate': (170, 178, 188), 'lexan': (120, 190, 230, 110), 'printed': (232, 120, 40), 'board': (30, 120, 70), 'tire': (40, 40, 44),
-         'box': (90, 100, 170), 'metal': (130, 130, 135), 'carbon': (55, 55, 60)}
+         'box': (90, 100, 170), 'metal': (130, 130, 135), 'carbon': (55, 55, 60),
+         'power': (205, 40, 40), 'motor': (225, 150, 0), 'signal': (20, 130, 200)}
 
 
 def box(size, at):
@@ -65,6 +66,7 @@ def holes_for(plate):
         else:
             pts = [tuple(q) for q in h['at']]
         out += [(x, y, h['d'], h['for'], h['pattern'] in TRUSTED, h['place'] in TRUSTED) for x, y in pts]
+    out += [(*h['at'], 19.0, 'cable holes', True, False) for h in R['cable_holes'] if h['plate'] == plate]
     return out
 
 
@@ -118,6 +120,8 @@ def solids():
             out['teensy_4_1'] = ('stack', 'board', put(load_step('teensy41.step.gz').translate((0, 0, z))))
             for m in ('isolator_1', 'isolator_2', 'esp32'):
                 out[m] = ('stack', 'board', put(b[m]))
+    for n, w in R['wires'].items():
+        out[f'wire_{n}'] = ('wires', w['group'], wires.solid(w))
     return out
 
 
@@ -178,7 +182,7 @@ def templates():
         s = s.union(box((lip, p['y'] + lip, t + 2.5), (hx + lip / 2, lip / 2, (t + 2.5) / 2)))
         s = s.union(box((p['x'] + lip, lip, t + 2.5), (lip / 2, hy + lip / 2, (t + 2.5) / 2)))
         for x, y, *_ in holes_for(n):
-            s = s.cut(cyl(3.2, t + 2, (x, y, -1)))
+            s = s.cut(cyl(3.2, t + 2, (x, y, -1)))          # large holes get a pilot hole too, then a step bit
         text = f'{n.upper()} PLATE   FRONT >\n' + ('DRAFT - DO NOT DRILL' if why else 'FINAL')
         s = s.cut(cq.Workplane('XY').workplane(offset=-.01).center(0, -62).text(text, 9, .8))       # this face is on top in use
         s = s.mirror('YZ')      # printed with the lips up, then turned over to use
@@ -210,14 +214,18 @@ def normals(tri):
     return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
 
 
-def picture(meshes):
+def picture(meshes, wiring=False):
     import matplotlib; matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     from mpl_toolkits.mplot3d.art3d import Poly3DCollection
     fig = plt.figure(figsize=(15, 6.5))
     light = np.array([.5, -.45, .74])
-    for i, (title, lo, hi, el, az) in enumerate((('Body, front right', -100, 330, 18, -38), ('Body, front', -100, 330, 4, 0), ('Whole robot', -100, 1640, 6, -30))):
-        ax = fig.add_axes([(0, .4, .74)[i], 0, (.42, .42, .3)[i], .9], projection='3d', computed_zorder=False)
+    views = (('Body, front right', -100, 330, 18, -38), ('Body, front', -100, 330, 4, 0), ('Whole robot', -100, 1640, 6, -30))
+    if wiring:
+        views = (('Rear left', -40, 260, 14, 140), ('Front right', -40, 260, 14, -40))
+        meshes = {n: ((*c[:3], 40) if n.startswith(('plate_', 'jetson', 'battery', 'panel')) else c, m) for n, (c, m) in meshes.items() if not n.startswith('wheel')}
+    for i, (title, lo, hi, el, az) in enumerate(views):
+        ax = fig.add_axes([(0, .5)[i], 0, .5, .9] if wiring else [(0, .4, .74)[i], 0, (.42, .42, .3)[i], .9], projection='3d', computed_zorder=False)
         tri, col = [], []
         for n, (c, m) in meshes.items():
             if hi < 400 and (n == 'camera' or m.bounds[0][2] > hi):
@@ -228,18 +236,18 @@ def picture(meshes):
             if hi < 400:
                 v = np.clip(v, None, [1e9, 1e9, hi])
             sh = .55 + .45 * np.clip(normals(v) @ light, 0, 1)
-            a = .35 if len(c) > 3 else 1
+            a = c[3] / 255 if len(c) > 3 else 1
             tri.append(v); col.append(np.column_stack([np.outer(sh, np.array(c[:3]) / 255), np.full(len(v), a)]))
         tri, col = np.concatenate(tri), np.concatenate(col)
         e, z = np.radians(el), np.radians(az)
         eye = np.array([np.cos(e) * np.cos(z), np.cos(e) * np.sin(z), np.sin(e)])
         o = np.argsort(tri.mean(axis=1) @ eye)
         ax.add_collection3d(Poly3DCollection(tri[o], facecolors=col[o], edgecolors='none'))
-        w = 175 if hi < 400 else 250
+        w = 115 if wiring else 175 if hi < 400 else 250
         ax.set(xlim=(-w, w), ylim=(-w, w), zlim=(lo, hi)); ax.set_box_aspect((2 * w, 2 * w, hi - lo), zoom=1.55 if hi < 400 else 1.0)
         ax.view_init(el, az); ax.set_axis_off(); ax.patch.set_visible(False); ax.set_proj_type('ortho'); ax.set_title(title)
-    fig.suptitle('Johnny-5 planned metal build. Positions are mostly estimates, see PARTS.md')
-    fig.savefig(OUT / 'overview.png', dpi=110, facecolor='white')
+    fig.suptitle('Wires. Red: battery power. Orange: motors. Blue: signals and USB' if wiring else 'Johnny-5 planned metal build. Positions are mostly estimates, see PARTS.md')
+    fig.savefig(OUT / ('wiring_3d.png' if wiring else 'overview.png'), dpi=110, facecolor='white')
 
 
 def main():
@@ -247,7 +255,7 @@ def main():
     if 'templates' in todo:
         return templates()
     s = solids()
-    bad = overlaps(s)
+    bad = overlaps({n: v for n, v in s.items() if not n.startswith('wire_')})      # wires have their own check
     m = {n: (COLOR[c], camera_mesh() if n == 'camera' else mesh(shape)) for n, (_, c, shape) in s.items()}
     sc = trimesh.Scene()
     for n, (c, t) in m.items():
@@ -267,12 +275,16 @@ def main():
     coupon('lidar_stl19p', LIDAR_HOLES, 2.8, (62, 58), 'LIDAR')
     coupon('imu_bno085', IMU_HOLES, 2.8, (32, 30), 'IMU')
     coupon('camera_oak_d_pro', [(-VESA / 2, 0), (VESA / 2, 0)], 4.4, (90, 16), 'OAK-D PRO')
-    rows = layout_check.checks(R, {n: t for n, (_, t) in m.items()}); parts_md(rows); picture(m)
+    rows = layout_check.checks(R, {n: t for n, (_, t) in m.items()}); parts_md(rows); wires.write_md(R, HERE / 'WIRES.md'); picture(m); picture(m, True)
+    solid_parts = {n: t for n, (_, t) in m.items() if not n.startswith('wire_')}
+    tight, near = wires.check(R, solid_parts)
     print(f'{len(s)} separate parts')
     print('overlaps: none' if not bad else 'OVERLAPS:\n' + '\n'.join(f'  {a} and {b}: {v} mm3' for a, b, v in bad))
+    print('wires: ' + ('all fit' if not tight else 'PROBLEMS\n  ' + '\n  '.join(tight)))
+    print('nearest power or motor wire to the IMU cable: ' + ', '.join(f'{k} {v:.0f} mm' for k, v in sorted(near.items(), key=lambda q: q[1])[:2]))
     for a, b, c, ok in rows:
         print({None: '    ', True: 'ok  ', False: 'NO  '}[ok], f'{a}: {b}  ({c})')
-    return 1 if bad else 0
+    return 1 if bad or tight else 0
 
 
 if __name__ == '__main__':
