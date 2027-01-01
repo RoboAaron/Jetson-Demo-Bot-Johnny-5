@@ -11,6 +11,7 @@ A 3D model of the planned metal and Lexan robot. Every part is separate and name
 | `build.py` | Builds everything below from it |
 | `as_built.yaml`, `as_built.py` | The same for **the wood robot as it stands today**, read from photos. Makes `AS_BUILT.md`, `out/as_built.glb` and two pictures |
 | `decks.yaml`, `drill.py` | **Drilling and assembly.** Every hole in the three metal decks and the order the robot goes together. Makes [ASSEMBLY.md](ASSEMBLY.md) and `out/drill/` |
+| [`../PRINTING.md`](../PRINTING.md) | Every printable file, when to print it, and text to paste to the printer operator |
 | `WIRES.md` | Every wire with its cut length and route, and the cable holes, made by the script |
 | `out/johnny5.glb` | The whole robot, for any 3D viewer |
 | `out/coupons/` | Thin test pieces. Print one and check that it lines up with the real part's screw holes |
