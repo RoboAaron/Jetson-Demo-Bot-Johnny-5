@@ -3,6 +3,7 @@
 
   python3 build.py              out/johnny5.glb, out/overview.png, PARTS.md, fit-check coupons, and overlap checks
   python3 build.py step         also out/johnny5.step, for Onshape, Fusion or FreeCAD (large, not in git)
+  python3 build.py private      the real Jetson in place of the simple shape, in out/private/. Needs import_jetson.py first. Never goes in git
   python3 build.py templates    drill templates and DXF for each plate. Marked DRAFT until every hole is confirmed
 
 Needs: pip install cadquery trimesh pyyaml matplotlib fast_simplification
@@ -27,7 +28,7 @@ LIDAR_HOLES = [(-23.4, -8.62), (23.4, -8.62), (0.0, 23.3)]            # STL-19P 
 IMU_HOLES = [(sx * 10.16, sy * 8.89) for sx in (1, -1) for sy in (1, -1)]   # Adafruit 4754, 0.8 x 0.7 in
 STACK_HOLES = [(es.wood_x, 0), (-es.wood_x, 0), (0, es.wood_y), (0, -es.wood_y)]
 COLOR = {'plate': (170, 178, 188), 'lexan': (120, 190, 230, 110), 'printed': (232, 120, 40), 'board': (30, 120, 70), 'tire': (40, 40, 44),
-         'box': (90, 100, 170), 'metal': (130, 130, 135), 'carbon': (55, 55, 60),
+         'box': (90, 100, 170), 'shell': (105, 108, 114), 'metal': (130, 130, 135), 'carbon': (55, 55, 60),
          'power': (205, 40, 40), 'motor': (225, 150, 0), 'signal': (20, 130, 200)}
 
 
@@ -51,6 +52,21 @@ def load_step(name):
 def turned(pts, deg, at):
     c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
     return [(round(x * c - y * s + at[0], 3), round(x * s + y * c + at[1], 3)) for x, y in pts]
+
+
+def jetson(p):
+    """Simple shape drawn here from the outside sizes: a box, hollow below, open under the buttons. 40-pin side toward +x, buttons toward +y."""
+    x, y, h = p['box']
+    s = box((x, y, h), (0, 0, h / 2)).cut(box((75, y - 4, 21), (0, 0, 10.5))).cut(box((41, 6, 15.5), (0, y / 2, 7.75)))
+    return s.union(box((34, 1.6, 6), (-1, y / 2 + .3, 20))).translate(tuple(p['at']))
+
+
+def real_jetson(p):
+    """{name: shape} from import_jetson.py, each part separate."""
+    f = sorted((HERE / 'vendor' / 'private' / 'jetson').glob('*.step'))
+    if not f:
+        sys.exit("No Jetson parts found. Run import_jetson.py on NVIDIA's STEP file first")
+    return {f'jetson_{q.stem}': cq.importers.importStep(str(q)).translate(tuple(p['at'])) for q in f}
 
 
 def holes_for(plate):
@@ -96,6 +112,8 @@ def solids():
         k, at = p['kind'], p['at']
         if k == 'box':
             out[n] = ('electronics', 'box', box(p['box'], at))
+        elif k == 'jetson':
+            out[n] = ('electronics', 'box', jetson(p))
         elif k == 'wheel':
             out[n] = ('wheels', 'tire', cyl(p['d'], p['w'], (0, 0, -p['w'] / 2)).edges().fillet(8).rotate((0, 0, 0), (1, 0, 0), 90).translate(tuple(at)))
         elif k == 'rod':
@@ -143,6 +161,8 @@ def overlaps(meshes):
     box_ = {k: s.BoundingBox() for k, s in bb.items()}
     for i, a in enumerate(n):
         for b in n[i + 1:]:
+            if a.startswith('jetson_') and b.startswith('jetson_'):
+                continue                                 # NVIDIA's own assembly
             p, q = box_[a], box_[b]
             if min(p.xmax, q.xmax) - max(p.xmin, q.xmin) < .05 or min(p.ymax, q.ymax) - max(p.ymin, q.ymin) < .05 or min(p.zmax, q.zmax) - max(p.zmin, q.zmin) < .05:
                 continue
@@ -272,11 +292,19 @@ def picture(meshes, wiring=False):
     fig.savefig(OUT / ('wiring_3d.png' if wiring else 'overview.png'), dpi=110, facecolor='white')
 
 
+def jetson_color(n):
+    return 'metal' if any(k in n for k in ('usb', 'jack', 'ethernet', 'display', 'screw', 'header', 'microsd')) else 'board' if 'board' in n else 'tire' if any(k in n for k in ('foot', 'base', 'pcie', 'fan', 'button')) else 'shell'
+
+
 def main():
+    global OUT
     todo = set(sys.argv[1:]); OUT.mkdir(exist_ok=True)
     if 'templates' in todo:
         return templates()
     s = solids()
+    if 'private' in todo:
+        OUT = OUT / 'private'; OUT.mkdir(exist_ok=True); del s['jetson']
+        s.update({n: ('electronics', jetson_color(n), v) for n, v in real_jetson(R['parts']['jetson']).items()})
     bad = overlaps({n: v for n, v in s.items() if not n.startswith('wire_')})      # wires have their own check
     m = {n: (COLOR[c], camera_mesh() if n == 'camera' else mesh(shape)) for n, (_, c, shape) in s.items()}
     sc = trimesh.Scene()
@@ -297,7 +325,9 @@ def main():
     coupon('lidar_stl19p', LIDAR_HOLES, 2.8, (62, 58), 'LIDAR')
     coupon('imu_bno085', IMU_HOLES, 2.8, (32, 30), 'IMU')
     coupon('camera_oak_d_pro', [(-VESA / 2, 0), (VESA / 2, 0)], 4.4, (90, 16), 'OAK-D PRO')
-    rows = layout_check.checks(R, {n: t for n, (_, t) in m.items()}); parts_md(rows); wires.write_md(R, HERE / 'WIRES.md'); picture(m); picture(m, True); deck_view(m)
+    rows = layout_check.checks(R, {n: t for n, (_, t) in m.items()}); picture(m); picture(m, True)
+    if 'private' not in todo:
+        parts_md(rows); wires.write_md(R, HERE / 'WIRES.md'); deck_view(m)
     solid_parts = {n: t for n, (_, t) in m.items() if not n.startswith('wire_')}
     tight, near = wires.check(R, solid_parts)
     print(f'{len(s)} separate parts')

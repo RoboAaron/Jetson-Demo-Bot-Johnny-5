@@ -56,5 +56,6 @@ carry-on size. `wires.py` draws and checks the wires.
 
 ## Better shapes for the plain boxes
 
-- **Jetson:** NVIDIA's STEP file for the AGX Orin developer kit (P3730) needs a login. Keep it out of this public repo unless its license allows sharing.
+- **Jetson:** a simple shape here. NVIDIA's model of the AGX Orin developer kit (`P3730_DevKit_3D_CAD_STEP_Model.7z`) needs a login, so it and everything made from it stay out of this public repo.
+  To build with the real one: unpack it, run `python3 import_jetson.py <file>.stp`, then `python3 build.py private`. Results go to `out/private/`, which git ignores.
 - **Motor controller:** no model with confirmed screw holes was found. Measure the board.
