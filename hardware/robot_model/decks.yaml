@@ -1,0 +1,75 @@
+# Every hole in the three metal decks, and the order the robot goes together. drill.py turns this into drawings, templates and ASSEMBLY.md.
+# It copies the layout of the wood robot (as_built.yaml), with the few changes listed under "move". mm, x = forward, y = left, from the middle of the deck.
+# pattern and place: measured / datasheet / design = can be trusted.  photo / estimate = must be checked by hand before drilling.
+
+plates:          # 3 in and 6 in standoffs between 3 mm plates
+  lower:  {t: 3, top: -12.5}
+  middle: {t: 3, top: 66.7}
+  upper:  {t: 3, top: 222.1}
+posts: {d: 12.7, at: [[90, 90], [90, -90], [-90, 90], [-90, -90]]}
+
+move:            # small changes from the wood robot, so nothing passes the edge and nothing touches a standoff
+  jetson: [-2, 45]
+  stack: [79, 12]            # its USB plugs must stop short of the front left standoff
+  fuse_box: [66, -66]
+  usb_a_plugs: [62.2, 79]
+  isolator_mount: [57, -99]
+  button: [-78, -45]         # was 7 mm past the rear edge
+resize:          # from the product listing, in place of the size read from photos
+  bus_bar: {box: [25.1, 74.9, 50], z: "middle.top+25", size: datasheet}
+add:
+  imu:   {name: "Adafruit BNO085", kind: imu, at: [0, 0, "lower.under-3"], size: datasheet, place: design, note: "Upside down under deck 1, on 3 mm plastic spacers"}
+  lidar: {name: "LDROBOT STL-19P LiDAR", kind: lidar, at: [0, 0, "upper.under"], size: datasheet, place: design, note: "Upside down under deck 3"}
+
+# thread: clear = plain hole, tap = cut threads in the deck.  head: which side the screw goes in from.  grip = part thickness under the screw head.
+# csk = countersink on the head side.  limit = longest the screw may be, if not just flush with the far side of the deck
+holes:
+  - {id: A, deck: [lower, middle, upper], for: Corner standoffs, screw: 1/4-20, thread: clear, from: posts, head: any, pattern: design, place: design, note: "Deck 2 takes a 1/4-20 stud that joins the lower and upper standoffs"}
+  - {id: B, deck: [middle], for: Jetson, part: jetson, screw: M2.5 flat head, thread: clear, csk: true, head: bottom, pattern: datasheet, place: photo, length: [48, 60], note: "Flat head screws, heads flush underneath"}
+  - {id: C, deck: [middle], for: Teensy base, part: stack_base, screw: M3 flat head, thread: tap, head: top, grip: 2.45, pattern: design, place: photo, note: "The motor controller is underneath, so the tip must not stick out"}
+  - {id: D, deck: [middle], for: Isolator mount, part: isolator_mount, screw: M3 flat head, thread: tap, head: bottom, grip: 2.45, pattern: design, place: estimate, note: "The fuse box is above, so the tip must not stick out"}
+  - {id: E, deck: [lower], for: IMU, part: imu, screw: M2.5, thread: tap, head: bottom, grip: 5.1, pattern: datasheet, place: design, note: "The battery holder is above. Nylon screws, 3 mm nylon spacers and a 0.5 mm washer under each head"}
+  - {id: F, deck: [upper], for: LiDAR, part: lidar, screw: M2.5, thread: clear, head: top, pattern: datasheet, place: design, note: "Threads into the LiDAR. Check the screw size and thread depth on the LiDAR itself"}
+
+# Drawn as an outline with no holes until measured. have = what is known or expected (never drill from it), how = what to measure
+unknown:
+  - {id: G, deck: lower,  for: Left axle clamp,  part: clamp_left,  plan: "4 bolts, through, lock nuts", have: "4 bolts seen in your photo. No sizes", how: "Bolt diameter and hole spacing, both ways. Also axle centre to the deck face"}
+  - {id: H, deck: lower,  for: Right axle clamp, part: clamp_right, plan: "4 bolts, through, lock nuts", have: "Should match the left", how: "Check that it matches the left"}
+  - {id: I, deck: lower,  for: Battery holder, part: battery_holder, plan: "M4, tapped, from above", have: "About 170 x 102 mm, from photos", how: "Hole spacing both ways and hole size, or send its 3D print file"}
+  - {id: J, deck: middle, for: Motor controller, part: esc, plan: "M3, tapped, from below", have: "66.8 x 79.8 x 17.8 mm outside. Corner screws seen in your photo", how: "Corner screw spacing both ways, screw size, and if the holes go right through the metal plate"}
+  - {id: K, deck: middle, for: Buck converter, part: buck, plan: "2 x M4, tapped, from below", have: "A look-alike from another seller is 74 x 74 x 32 mm with holes 65 mm apart, 5 mm wide", how: "Distance between its two side holes, and hole size"}
+  - {id: L, deck: middle, for: Anti-spark switch, part: switch, plan: "2 x M4, tapped, from above", have: "About 41 x 48 x 20 mm, tabs 74 mm tip to tip, from photos", how: "Distance between the two tab holes, and hole size"}
+  - {id: M, deck: middle, for: Bus bar, part: bus_bar, plan: "M4, tapped, from above", have: "Recoil S2PG, 75 x 25 x 50 mm. Holes look about 63 mm apart in the listing picture. The listing's 10 mm seems to be the recess for the screw head", how: "Distance between its two holes, and the size of the small hole at the bottom of the recess"}
+  - {id: N, deck: middle, for: Fuse box, part: fuse_box, plan: "2 x M3 or M4, tapped, from above, cover off", have: "BOJACK ANS-H. Two holes in opposite corners. Look-alikes are about 52 x 28 x 25 mm with 4 mm holes", how: "Hole spacing along the length and across the width, hole size, and if one or two holders are fitted"}
+  - {id: P, deck: upper,  for: Mast foot, part: mast_foot, plan: "2 through bolts with wide washers", have: "About 76 x 36 mm, from photos", how: "Distance between its two screw holes, and bolt size"}
+  - {id: Q, deck: upper,  for: Power button, part: button, plan: "Small bracket, M3 tapped", have: "About 42 x 22 mm, from photos", how: "Body diameter, thread length and nut width"}
+
+# Hole pattern known, but something else has to be checked before drilling
+confirm:
+  - {id: B, for: Jetson, check: "Print the small Jetson test plate and hold it against the real Jetson. Then lay the paper sheet on the robot and check you like the position"}
+  - {id: C, for: Teensy base, check: "Lay the printed base on the paper sheet. Check the USB plugs clear the front left standoff"}
+  - {id: D, for: Isolator mount, check: "Hold it under deck 2 with everything plugged in, so the short motor controller wires reach"}
+  - {id: F, for: LiDAR, check: "Screw size and how deep its threads are. Hold the LiDAR test plate against it"}
+  - {id: A, for: Corner standoffs, check: "Buy the standoffs first. Check they are 1/4-20 and 1/2 in wide or less"}
+
+# No hole can be planned until the part is picked
+choose: ["5 V converter for the Teensy", "Stop button and what it switches", "Microphone", "Low-battery buzzer", "LED strips, channel and their cable holes", "Camera bracket on the mast", "Bumper clips"]
+cables: "Cable holes come last, once the parts above are fixed. Plan: 19 mm (3/4 in) with rubber grommets"
+
+# The order. Each step belongs to a module built on the bench. Parts named here are checked: a screw may never be covered by a part from an earlier step
+steps:
+  - {module: Deck 1, do: "Fit the IMU underneath, on plastic spacers", parts: [imu], holes: [E], check: "Meter: no connection from any IMU pin to the deck"}
+  - {module: Deck 1, do: "Fit both axle clamps and wheels, loosely. Square the axles, then tighten", parts: [clamp_, wheel_], holes: [G, H], check: "Both wheels turn freely and are parallel"}
+  - {module: Deck 1, do: "Screw on the four 3 in standoffs from below", parts: [post_low], holes: [A], check: "Deck 2 lies flat on all four, no rocking"}
+  - {module: Deck 1, do: "Fit the empty battery holder", parts: [battery_holder], holes: [I], check: "No batteries yet"}
+  - {module: Deck 2, do: "Fit the Jetson. Swap its four case screws for the long flat head ones, one at a time, from underneath", parts: [jetson, usb_a_plugs], holes: [B], check: "Every head is flush or below. Run a fingernail across it"}
+  - {module: Deck 2, do: "Turn deck 2 over. Fit the motor controller on an insulating thermal pad, and the buck converter", parts: [esc, buck], holes: [J, K], check: "They cover two Jetson screws, so those must already be right"}
+  - {module: Deck 2, do: "Fit the isolator mount underneath and plug in the motor controller signal wires", parts: [isolator_], holes: [D], check: "Wires reach with slack"}
+  - {module: Deck 2, do: "Turn it back. Screw down the empty Teensy base", parts: [stack_base], holes: [C], check: "No screw tip shows underneath"}
+  - {module: Deck 2, do: "Fit the Teensy board, then the upper printed deck with the ESP32", parts: [stack_upper_deck, teensy, esp32], holes: [], check: "USB sockets face the left wheel"}
+  - {module: Deck 2, do: "Fit the fuse box, bus bar and anti-spark switch, then the thick cables", parts: [fuse_box, bus_bar, switch], holes: [L, M, N], check: "Meter: no connection from battery plus or minus to the deck"}
+  - {module: Deck 3, do: "Hang the LiDAR underneath", parts: [lidar], holes: [F], check: "Arrow points the way the software expects"}
+  - {module: Deck 3, do: "Fit the mast foot and the power button", parts: [mast_foot, button], holes: [P, Q], check: "Mast foot does not rock"}
+  - {module: Joining, do: "Lower deck 2 onto deck 1. Put a 1/4-20 stud in each corner and screw the 6 in standoffs down onto it", parts: [post_high], holes: [], check: "Connect the motor, Hall, IMU and battery wires while you can reach them"}
+  - {module: Joining, do: "Lower deck 3 on, plug in the LiDAR and button, then fit the four top screws", parts: [], holes: [], check: "No wire is pinched at a standoff"}
+  - {module: Joining, do: "Fit the mast, then the batteries, with the switch off", parts: [mast], holes: [], check: "First power-up with the wheels off the ground"}

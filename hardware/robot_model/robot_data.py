@@ -4,9 +4,11 @@ from pathlib import Path
 import yaml
 
 
-def load(path=Path(__file__).resolve().parent / 'robot.yaml', **tops):
-    """tops: plate heights to try instead of the ones in the file, such as middle=90"""
+def load(path=Path(__file__).resolve().parent / 'robot.yaml', edit=None, **tops):
+    """tops: plate heights to try instead of the ones in the file, such as middle=90. edit: changes the raw data before heights are worked out"""
     R = yaml.safe_load(Path(path).read_text())
+    if edit:
+        edit(R)
     for k, v in tops.items():
         R['plates'][k]['top'] = v
 

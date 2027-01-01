@@ -10,6 +10,7 @@ A 3D model of the planned metal and Lexan robot. Every part is separate and name
 | `robot.yaml` | **The one file to edit.** Sizes, positions, holes, and where each number came from |
 | `build.py` | Builds everything below from it |
 | `as_built.yaml`, `as_built.py` | The same for **the wood robot as it stands today**, read from photos. Makes `AS_BUILT.md`, `out/as_built.glb` and two pictures |
+| `decks.yaml`, `drill.py` | **Drilling and assembly.** Every hole in the three metal decks and the order the robot goes together. Makes [ASSEMBLY.md](ASSEMBLY.md) and `out/drill/` |
 | `WIRES.md` | Every wire with its cut length and route, and the cable holes, made by the script |
 | `out/johnny5.glb` | The whole robot, for any 3D viewer |
 | `out/coupons/` | Thin test pieces. Print one and check that it lines up with the real part's screw holes |
@@ -29,15 +30,16 @@ python3 build.py step        # also out/johnny5.step for Onshape, Fusion or Free
 ```
 
 ```bash
-python3 build.py templates   # drill templates (STL) and plate outlines (DXF), in out/templates
+python3 drill.py             # ASSEMBLY.md, full-size drill sheets, drill guides, tap guide and deck outlines
 ```
 
-## Drill templates
+## Drilling
 
-- One per plate, 206 x 206 mm. Two lips lock against the plate's front and left edges. Guide holes are 3.2 mm, for a 1/8 in bit.
-- Print with the lips up, in PETG or PLA, at 100% scale. Turn it over to use it. Check the printed plate area is 203.2 mm before drilling.
-- **Each is marked `DRAFT - DO NOT DRILL` until every hole on that plate is confirmed** and its material is decided. The script prints what is missing.
-- Drill pilot holes in scrap first, then lay the real parts on it.
+- `decks.yaml` copies the layout of the wood robot, which is known to fit. `robot.yaml` is the earlier plan, with a 4 in lower gap and the Jetson in the middle.
+- `out/drill/drill_sheets.pdf` prints at full size on Letter paper. Print at 100% and check the 50 mm line.
+- The drill guides are 205 x 205 mm and hook over the front and left edges. They print with the hooks up, then turn over to use. Every guide hole takes a 5/64 in bit, because a bigger one would already be too large for an M2.5 or M3 tap.
+- Sheets and guides say `DRAFT - DO NOT DRILL` until every hole on that deck is confirmed. [ASSEMBLY.md](ASSEMBLY.md) lists what to measure.
+- To add a measured part, move its line in `decks.yaml` from `unknown` to `holes`. `drill.py` then checks the metal left around each hole, and that no screw is covered by a part fitted earlier.
 
 ## Updating it
 
