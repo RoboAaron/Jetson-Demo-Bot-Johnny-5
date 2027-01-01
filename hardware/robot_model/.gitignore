@@ -3,3 +3,4 @@ out/templates/
 __pycache__/
 vendor/private/
 out/private/
+out/as_built.step

@@ -6,6 +6,17 @@
 Checked for overlaps, wire space, LiDAR view, balance and stiffness by calculation only. Numbers that change with the model are in
 [PARTS.md](PARTS.md#layout-checks) and are redone on every build.
 
+**The robot as it stands today is a separate model:** [AS_BUILT.md](AS_BUILT.md), read from photos on 2027-01-01. This page is the plan for the metal robot.
+
+## What the photos changed
+
+- **The real gaps are 3.0 in (77 mm) between decks 1 and 2, and 6.0 in (152 mm) between deck 2 and the top.** Stock 3 in and 6 in standoffs copy them. The plan below still uses 4 in for the lower gap.
+- **The wood robot fits in 3 in** because the motor controller and buck converter hang above the battery holder with about 37 mm to share, and the bus bar sits on top of deck 2, not below it.
+- **The Jetson sits against the left edge,** not in the middle. Its USB-A plugs pass beside the left end of the Teensy stack, so they need no gap behind it. The strip on its right
+  holds the anti-spark switch, bus bar and fuse box.
+- **That strip is full, so the isolator mount cannot stand there** on the wood robot. Proposed instead: the same print, upside down under deck 2 at the front right, plugs facing the motor controller.
+- **Still to decide:** copy the wood layout onto the metal plates (3 in lower gap), or keep the plan below (Jetson centred, 4 in lower gap).
+
 ## The idea: one job per level
 
 | Level | What goes there | Why |
@@ -117,7 +128,7 @@ wire hits a part, bends too tightly, misses its hole or overlaps another wire.
 
 ## Decide or measure before drilling
 
-1. Real height of each deck, and where the corner posts go.
+1. Which layout to copy, see above. Then check the photo measurements by hand: deck gaps and rod positions.
 2. Bumpers that come off, or 7 in plates. Measure the inside of the bag.
 3. Which sides of the Jetson take in and blow out air. The Teensy stack is about 10 mm in front of it.
 4. Outer size and screw holes of the motor controller, axle clamps, buck converter, bus bars, fuses, switch and mast clamp. Screw holes of the Jetson.

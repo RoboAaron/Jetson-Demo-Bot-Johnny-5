@@ -26,6 +26,9 @@ Three parts: `base` holds the Teensy, `upper_deck` carries the ESP32, and `isola
 - **Fit it:** plug everything in and hold the mount where the motor controller's wires reach with some slack. Mark the two holes, then screw it down before the isolators go in.
   Push each isolator into its channel, and run a zip tie over the chip, through the slots on both sides and round the back. Snug, not tight.
 - Tie the wires down too: slots above the isolators for the Teensy wires, and on the foot for the motor controller wires.
+- **Where, on the wood robot:** photos show the top of deck 2 is full. Proposed: **upside down under deck 2 at the front right,** back against the right edge, plugs facing the
+  motor controller ([drawing](../robot_model/out/as_built_spacing.png)). The motor controller row is then next to the deck, and the labels read upside down. The model leaves about 32 mm for plugs and bends, less
+  than the 40 mm above, so hold it there with everything plugged in before drilling. Keep it clear of the right motor's wires.
 - **Wood screws must not poke through the deck.** Each must be shorter than 4 mm plus the deck thickness.
 - Keep the two sides' wires apart, and never join their grounds here.
 

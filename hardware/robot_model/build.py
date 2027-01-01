@@ -29,7 +29,7 @@ LIDAR_HOLES = [(-23.4, -8.62), (23.4, -8.62), (0.0, 23.3)]            # STL-19P 
 IMU_HOLES = [(sx * 10.16, sy * 8.89) for sx in (1, -1) for sy in (1, -1)]   # Adafruit 4754, 0.8 x 0.7 in
 JETSON_HOLES = [(x, y) for x in (46.0, -46.0) for y in (46.5, -32.5)]      # its four M2.5 case screws, NVIDIA's model. 40-pin side toward +x
 STACK_HOLES = [(es.wood_x, 0), (-es.wood_x, 0), (0, es.wood_y), (0, -es.wood_y)]
-COLOR = {'plate': (170, 178, 188), 'lexan': (120, 190, 230, 110), 'printed': (232, 120, 40), 'board': (30, 120, 70), 'tire': (40, 40, 44),
+COLOR = {'plate': (170, 178, 188), 'wood': (214, 178, 120), 'lexan': (120, 190, 230, 110), 'printed': (232, 120, 40), 'board': (30, 120, 70), 'tire': (40, 40, 44),
          'box': (90, 100, 170), 'shell': (105, 108, 114), 'metal': (130, 130, 135), 'carbon': (55, 55, 60),
          'power': (205, 40, 40), 'motor': (225, 150, 0), 'signal': (20, 130, 200)}
 
@@ -102,27 +102,48 @@ def plate(name):
     s = box((p['x'], p['y'], p['t']), (0, 0, p['top'] - p['t'] / 2)).edges('|Z').fillet(6)
     for x, y, d, *_ in holes_for(name):
         s = s.cut(cyl(d, p['t'] + 2, (x, y, p['top'] - p['t'] - 1)))
+    if 'cutout' in p:
+        s = s.cut(box((*p['cutout'], p['t'] + 2), (0, 0, p['top'] - p['t'] / 2)))
     return s
+
+
+def frame():
+    """What holds the plates apart: threaded rods with nuts on the wood robot, or standoffs and Lexan sides on the planned one."""
+    P, out = R['plates'], {}
+    if 'rods' in R:
+        q = R['rods']; lo = layout_check.under(P['lower']) - q['below']; hi = P['upper']['top'] + q['above']
+        for i, (x, y) in enumerate(R['holes'][0]['at']):
+            s = cyl(q['d'], hi - lo, (x, y, lo))
+            for p in P.values():
+                for z in (p['top'], layout_check.under(p) - 5.5):
+                    s = s.union(cq.Workplane('XY').polygon(6, q['nut']).extrude(5.5).translate((x, y, z)))
+            out[f'rod_{i + 1}'] = ('frame', 'metal', s)
+        return out
+    low = P['lower']
+    for bay, a, b in (('low', 'lower', 'middle'), ('high', 'middle', 'upper')):
+        z = P[a]['top']; h = layout_check.under(P[b]) - z
+        for i, (x, y) in enumerate(R['holes'][0]['at']):
+            out[f'post_{bay}_{i + 1}'] = ('frame', 'plate', cyl(R['posts']['d'], h, (x, y, z)).cut(cyl(5.1, h, (x, y, z))))      # 5.1 is the 1/4-20 tap drill
+    q = R['panels']; h = layout_check.under(P['middle']) - low['top']
+    for side, s in (('left', 1), ('right', -1)):
+        y = s * (q['y'] + q['t'] / 2)
+        out[f'panel_{side}'] = ('frame', 'lexan', box((q['x'], q['t'], h), (0, y, low['top'] + h / 2)).cut(box((q['slot'][0], 9, q['slot'][1]), (0, y, low['top'] + q['slot'][1] / 2))))
+    return out
 
 
 def solids():
     """{part name: (group, colour, CAD shape)}. The camera is an outline box here; the picture uses Luxonis's mesh."""
     out = {}
     for n, p in R['plates'].items():
-        out[f'plate_{n}'] = ('plates', 'lexan' if 'Lexan' in p['material'] else 'plate', plate(n))
-    low = R['plates']['lower']
-    for bay, a, b in (('low', 'lower', 'middle'), ('high', 'middle', 'upper')):
-        z = R['plates'][a]['top']; h = layout_check.under(R['plates'][b]) - z
-        for i, (x, y) in enumerate(R['holes'][0]['at']):
-            out[f'post_{bay}_{i + 1}'] = ('frame', 'plate', cyl(R['posts']['d'], h, (x, y, z)).cut(cyl(5.1, h, (x, y, z))))      # 5.1 is the 1/4-20 tap drill
-    q = R['panels']; h = layout_check.under(R['plates']['middle']) - low['top']
-    for side, s in (('left', 1), ('right', -1)):
-        y = s * (q['y'] + q['t'] / 2)
-        out[f'panel_{side}'] = ('frame', 'lexan', box((q['x'], q['t'], h), (0, y, low['top'] + h / 2)).cut(box((q['slot'][0], 9, q['slot'][1]), (0, y, low['top'] + q['slot'][1] / 2))))
+        out[f'plate_{n}'] = ('plates', 'lexan' if 'Lexan' in p['material'] else 'wood' if 'plywood' in p['material'] else 'plate', plate(n))
+    out.update(frame())
     for n, p in R['parts'].items():
         k, at = p['kind'], p['at']
         if k == 'box':
-            out[n] = ('electronics', 'box', box(p['box'], at))
+            s = box(p['box'], at)
+            if 'tabs' in p:                                                      # flat screw tabs at the bottom
+                s = s.union(box(p['tabs'], (at[0], at[1], at[2] - p['box'][2] / 2 + p['tabs'][2] / 2)))
+            out[n] = ('electronics', 'box', s)
         elif k == 'jetson':
             out[n] = ('electronics', 'box', jetson(p))
             out.update({q: ('electronics', 'metal', v) for q, v in jetson_screws(p).items()})
@@ -149,7 +170,7 @@ def solids():
             for m in ('esp32', 'teensy_usb', 'esp32_usb'):
                 out[m] = ('stack', 'board', put(b[m]))
         elif k == 'isolator_mount':
-            put = lambda s: s.rotate((0, 0, 0), (0, 0, 1), p['turn']).translate(tuple(at))
+            put = lambda s: s.rotate((0, 0, 0), (0, 1, 0), 180 if p.get('flip') else 0).rotate((0, 0, 0), (0, 0, 1), p['turn']).translate(tuple(at))      # flip hangs it under a deck
             out[n] = ('stack', 'printed', put(im.mount()))
             out.update({m: ('stack', 'board', put(s)) for m, s in im.boards().items()})
     for n, w in R['wires'].items():
@@ -278,7 +299,7 @@ def normals(tri):
     return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
 
 
-def picture(meshes, wiring=False):
+def picture(meshes, wiring=False, title=None, name=None):
     import matplotlib; matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     from mpl_toolkits.mplot3d.art3d import Poly3DCollection
@@ -288,7 +309,7 @@ def picture(meshes, wiring=False):
     if wiring:
         views = (('Rear left', -40, 260, 14, 140), ('Front right', -40, 260, 14, -40))
         meshes = {n: ((*c[:3], 40) if n.startswith(('plate_', 'jetson', 'battery', 'panel')) else c, m) for n, (c, m) in meshes.items() if not n.startswith('wheel')}
-    for i, (title, lo, hi, el, az) in enumerate(views):
+    for i, (head, lo, hi, el, az) in enumerate(views):
         ax = fig.add_axes([(0, .5)[i], 0, .5, .9] if wiring else [(0, .4, .74)[i], 0, (.42, .42, .3)[i], .9], projection='3d', computed_zorder=False)
         tri, col = [], []
         for n, (c, m) in meshes.items():
@@ -309,9 +330,9 @@ def picture(meshes, wiring=False):
         ax.add_collection3d(Poly3DCollection(tri[o], facecolors=col[o], edgecolors='none'))
         w = 115 if wiring else 175 if hi < 400 else 250
         ax.set(xlim=(-w, w), ylim=(-w, w), zlim=(lo, hi)); ax.set_box_aspect((2 * w, 2 * w, hi - lo), zoom=1.55 if hi < 400 else 1.0)
-        ax.view_init(el, az); ax.set_axis_off(); ax.patch.set_visible(False); ax.set_proj_type('ortho'); ax.set_title(title)
-    fig.suptitle('Wires. Red: battery power. Orange: motors. Blue: signals and USB' if wiring else 'Johnny-5 planned metal build. Positions are mostly estimates, see PARTS.md')
-    fig.savefig(OUT / ('wiring_3d.png' if wiring else 'overview.png'), dpi=110, facecolor='white')
+        ax.view_init(el, az); ax.set_axis_off(); ax.patch.set_visible(False); ax.set_proj_type('ortho'); ax.set_title(head)
+    fig.suptitle(title or ('Wires. Red: battery power. Orange: motors. Blue: signals and USB' if wiring else 'Johnny-5 planned metal build. Positions are mostly estimates, see PARTS.md'))
+    fig.savefig(OUT / (name or ('wiring_3d.png' if wiring else 'overview.png')), dpi=110, facecolor='white')
 
 
 def jetson_color(n):

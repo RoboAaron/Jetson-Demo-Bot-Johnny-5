@@ -9,6 +9,7 @@ A 3D model of the planned metal and Lexan robot. Every part is separate and name
 |---|---|
 | `robot.yaml` | **The one file to edit.** Sizes, positions, holes, and where each number came from |
 | `build.py` | Builds everything below from it |
+| `as_built.yaml`, `as_built.py` | The same for **the wood robot as it stands today**, read from photos. Makes `AS_BUILT.md`, `out/as_built.glb` and two pictures |
 | `WIRES.md` | Every wire with its cut length and route, and the cable holes, made by the script |
 | `out/johnny5.glb` | The whole robot, for any 3D viewer |
 | `out/coupons/` | Thin test pieces. Print one and check that it lines up with the real part's screw holes |

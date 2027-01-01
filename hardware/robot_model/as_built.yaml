@@ -1,0 +1,38 @@
+# The robot as it stands today: three plywood decks on threaded rod. Same layout of file as robot.yaml, which is the planned metal robot.
+# Read from nine photos on 2027-01-01, by solving the camera positions against a steel ruler. Good to about 3 mm for the decks and 5 mm for the parts.
+# Units mm. Origin is the middle of the wheel axle, x = forward, y = left, z = up.
+# status words: measured = by hand, photo = from the photos, datasheet, design, estimate = guess
+
+plates:
+  lower:  {x: 203.2, y: 203.2, t: 12, top: -11.7, material: 12 mm plywood, material_status: decided, place: photo, note: "77 mm (3.0 in) clear below deck 2"}
+  middle: {x: 203.2, y: 203.2, t: 12, top: 77.3,  material: 12 mm plywood, material_status: decided, place: photo, note: "152 mm (6.0 in) clear above it"}
+  upper:  {x: 203.2, y: 203.2, t: 12, top: 241.3, material: 12 mm plywood, material_status: decided, place: measured, cutout: [37, 40], note: "Top is 9.5 in above the axle. Has a rough square hole in the middle"}
+
+rods: {d: 6.35, nut: 12.7, below: 12, above: 40, size: photo, place: photo, note: "Four 1/4 in threaded rods with nuts on both sides of each deck"}
+
+holes:
+  - {plate: [lower, middle, upper], for: threaded rods, d: 6.6, at: [[93, 90], [93, -90], [-95, 91], [-95, -90]], pattern: photo, place: photo}
+  - {plate: [middle], for: Jetson, d: 3.0, from: jetson, pattern: datasheet, place: photo}
+
+missing: {}
+wires: {}
+cable_holes: []
+
+parts:
+  wheel_left:  {name: "6.5 in hub motor, left",  kind: wheel, d: 166, w: 50, at: [0, 139.7, 0],  size: measured, place: measured, g: 1776}
+  wheel_right: {name: "6.5 in hub motor, right", kind: wheel, d: 166, w: 50, at: [0, -139.7, 0], size: measured, place: measured, g: 1776}
+  battery_holder: {name: Orange printed battery holder with both batteries, kind: box, box: [170, 102, 40], at: [0, 0, "lower.top+20"], size: photo, place: photo, note: "Front to back length is the least certain"}
+  clamp_left:  {name: "Motor axle clamp, left",  kind: box, box: [50, 36, 34], at: [0, 82, 5.5],  size: estimate, place: estimate, g: 171, note: "Mostly hidden by the wheel"}
+  clamp_right: {name: "Motor axle clamp, right", kind: box, box: [50, 36, 34], at: [0, -82, 5.5], size: estimate, place: estimate, g: 171, note: "Same"}
+  esc:  {name: "Flipsky Dual Mini FSESC6.7", kind: box, box: [66.8, 79.8, 17.8], at: [50, 0, "middle.under-16"], size: datasheet, place: photo, g: 179, note: "Under deck 2 at the front, capacitors forward. Only its front edge shows, so front to back is a guess"}
+  buck: {name: "Buck converter to 19 V", kind: box, box: [74, 74, 32], at: [-64, -3, "middle.under-16"], size: estimate, place: photo, g: 224, note: "Under deck 2 at the rear, fins down"}
+  jetson: {name: "Jetson AGX Orin dev kit", kind: jetson, screw: 65, box: [110, 110, 71.65], at: [0, 45, "middle.top+0"], size: datasheet, place: photo, note: "Against the left edge, buttons to the left wheel. Screw length is not known, 65 is drawn"}
+  usb_a_plugs: {name: "Right-angle USB-A plug for the Teensy", kind: box, box: [18, 16, 10], at: [64.2, 79, "middle.top+16.5"], size: estimate, place: photo, note: "Passes beside the left end of the Teensy stack, not behind it"}
+  stack: {name: "Printed Teensy stack", kind: stack, at: [80.5, 20.5, "middle.top"], turn: -90, size: design, place: photo, note: "Drawn as designed. In the photos the upper deck is only resting on it"}
+  switch: {name: "Anti-spark switch", kind: box, box: [41, 48, 20], tabs: [14, 74, 4], at: [-56, -53, "middle.top+10"], size: photo, place: photo, note: "Two screw tabs, left and right, 74 mm tip to tip"}
+  bus_bar: {name: "Two-stud bus bar block", kind: box, box: [20, 80, 36], at: [13, -52, "middle.top+18"], size: photo, place: photo, note: "Studs side by side, one near the Jetson and one near the right edge. Without the ring terminals"}
+  fuse_box: {name: "Fuse box", kind: box, box: [31, 55, 44], at: [68, -57, "middle.top+22"], size: photo, place: photo, note: "Between the right end of the Teensy stack and the right edge"}
+  isolator_mount: {name: "Printed isolator mount, PROPOSED place", kind: isolator_mount, flip: true, at: [60, -99, "middle.under"], turn: 0, size: design, place: design, note: "Not fitted yet. Upside down under deck 2, right of the motor controller"}
+  mast_foot: {name: "Mast foot clamp", kind: box, box: [76, 36, 24], at: [0, 51, "upper.top+12"], size: photo, place: photo, note: "Oval, two screws on its long axis"}
+  mast: {name: "Carbon mast", kind: rod, d: 32, h: 1350, at: [4, 51, "upper.top+24"], size: datasheet, place: photo, note: "5 cm left of centre"}
+  button: {name: "Power button", kind: box, box: [42, 22, 22], at: [-88, -45, "upper.top+11"], size: photo, place: photo, note: "Held by a zip tie, sticks out about 7 mm past the rear edge"}
