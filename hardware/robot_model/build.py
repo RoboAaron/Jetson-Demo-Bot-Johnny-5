@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 OUT = HERE / 'out'
 sys.path.insert(0, str(HERE.parent / 'electronics_stack'))
 import electronics_stack as es  # noqa: E402
+import isolator_mount as im  # noqa: E402
 import layout_check  # noqa: E402
 
 R = robot_data.load()
@@ -88,7 +89,7 @@ def holes_for(plate):
         src = h.get('from')
         if src:
             p = R['parts'][src]
-            pts = turned({'jetson': JETSON_HOLES, 'stack': STACK_HOLES, 'lidar': LIDAR_HOLES, 'imu': IMU_HOLES}[src], p.get('turn', 0), p['at'])
+            pts = turned({'jetson': JETSON_HOLES, 'stack': STACK_HOLES, 'isolator_mount': im.HOLES, 'lidar': LIDAR_HOLES, 'imu': IMU_HOLES}[src], p.get('turn', 0), p['at'])
         else:
             pts = [tuple(q) for q in h['at']]
         out += [(x, y, h['d'], h['for'], h['pattern'] in TRUSTED, h['place'] in TRUSTED) for x, y in pts]
@@ -145,8 +146,12 @@ def solids():
             out['teensy_breakout'] = ('stack', 'board', put(b['teensy_board']))
             z = es.pcb_z + es.pcb_t + 13.0      # height of the Teensy above its breakout board is a guess
             out['teensy_4_1'] = ('stack', 'board', put(load_step('teensy41.step.gz').rotate((0, 0, 0), (0, 0, 1), 180).translate((0, 0, z))))
-            for m in ('isolator_1', 'isolator_2', 'esp32', 'teensy_usb', 'esp32_usb'):
+            for m in ('esp32', 'teensy_usb', 'esp32_usb'):
                 out[m] = ('stack', 'board', put(b[m]))
+        elif k == 'isolator_mount':
+            put = lambda s: s.rotate((0, 0, 0), (0, 0, 1), p['turn']).translate(tuple(at))
+            out[n] = ('stack', 'printed', put(im.mount()))
+            out.update({m: ('stack', 'board', put(s)) for m, s in im.boards().items()})
     for n, w in R['wires'].items():
         out[f'wire_{n}'] = ('wires', w['group'], wires.solid(w))
     return out
@@ -199,7 +204,7 @@ def deck_view(meshes):
     fig, ax = plt.subplots(figsize=(8.5, 9)); rect = lambda x, y, w, h, **k: ax.add_patch(plt.Rectangle((x, y), w, h, **k))
     rect(-p['y'] / 2, -p['x'] / 2, p['y'], p['x'], fc='#eef0f3', ec='#444', lw=2)
     for n, c, t in (('jetson', '#8d93a1', 'Jetson\n110 x 110 mm'), ('usb_a_plugs', '#e07b20', 'USB-A'), ('barrel_plug', '#c62828', ''), ('usb_a_rear_plugs', '#e07b20', 'USB-A'), ('stack_base', '#5a9e6f', 'Teensy and ESP32 stack'),
-                    ('teensy_usb', '#333', ''), ('esp32_usb', '#333', '')):
+                    ('teensy_usb', '#333', ''), ('esp32_usb', '#333', ''), ('isolator_mount', '#e0902f', ''), ('isolator_1', '#f4f4ef', ''), ('isolator_2', '#f4f4ef', '')):
         (x0, y0, _), (x1, y1, _) = B[n]; rect(-y1, x0, y1 - y0, x1 - x0, fc=c, ec='#333'); ax.text(-(y0 + y1) / 2, (x0 + x1) / 2, t, ha='center', va='center', fontsize=10)
     for x, y in R['holes'][0]['at']:
         ax.add_patch(plt.Circle((-y, x), R['posts']['d'] / 2, fc='#bbb', ec='#333'))
@@ -208,6 +213,9 @@ def deck_view(meshes):
     for x, y, d, w, *_ in holes_for('middle'):
         if w == 'Jetson':
             ax.add_patch(plt.Circle((-y, x), 2.5, fc='white', ec='#333'))
+    M = B['isolator_mount']; ax.text(-M[1][1] - 2, M[0][0] - 3, 'Isolators', ha='left', va='top', fontsize=10)
+    for n in ('uart_left', 'uart_right', 'iso_left', 'iso_right'):
+        q = wires.points(R['wires'][n]); q = q[q[:, 2] > p['top']]; ax.plot(-q[:, 1], q[:, 0], color='#2a9d4b' if n[0] == 'i' else '#8e44ad', lw=3, alpha=.7)
     e = p['x'] / 2; J, T = B['jetson'], B['stack_base']
     ax.text(-J[1][1] + 3, J[0][0] + 3, 'Barrel plug, USB-C above it', ha='left', va='bottom', fontsize=9, color='white'); ax.text(-J[1][1] + 3, (J[0][0] + J[1][0]) / 2, 'Buttons', rotation=90, va='center', fontsize=9, color='white')
     q = wires.points(R['wires']['jetson_19v']); q = q[q[:, 2] > p['top']]; ax.plot(-q[:, 1], q[:, 0], color='#c62828', lw=4, alpha=.7)

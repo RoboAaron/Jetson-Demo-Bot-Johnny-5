@@ -12,7 +12,7 @@ Checked for overlaps, wire space, LiDAR view, balance and stiffness by calculati
 |---|---|---|
 | Upper plate, top | Mast (ahead of centre), stop button, microphone | Easy to reach. The mast is the only thing removed for travel |
 | **LiDAR gap** | LiDAR upside down over the axle. **Nothing else but the four posts** | Turning on the spot does not move the sensor |
-| Middle plate, top | Jetson at the rear, Teensy stack at the front | As today. The weight of the mast and the Jetson roughly cancel |
+| Middle plate, top | Jetson at the rear, Teensy stack at the front, isolators on their own upright mount between the Jetson and the right wheel | As today. The weight of the mast and the Jetson roughly cancel |
 | Middle plate, underside | Bus bars across the rear. Ahead of them, motor controller on the left and buck converter on the right | Short thick wires. The aluminum carries heat away. All three in one row do not fit once their wires have room to bend |
 | Lower plate, top | Batteries side by side with their leads at the rear, fuses in the two rear corners, axle clamps left and right | Heavy, protected, and they slide out of the rear |
 | Lower plate, underside | IMU, upside down at the centre | It works there now, and it is stiffly joined to the axle |
@@ -68,7 +68,8 @@ wire hits a part, bends too tightly, misses its hole or overlaps another wire.
 
 - **Battery power stays in the lower bay.** Only the Jetson's 19 V goes up, and the Teensy's 5 V if its converter is added, through the middle plate.
 - **Motor wires** leave the front of the motor controller and drop to each axle. Twist the three phases together.
-- **Signals** come up beside each end of the Teensy stack, left to left and right to right.
+- **Motor controller signals** both come up through one hole at the front right, straight into the low plugs of the isolator mount. The controller's own wires were too short to reach the
+  top of the Teensy stack. Short wires on the Teensy side then run from the top plugs to its terminals. Where the controller ends up under the deck decides the length, so place both together.
 - **The IMU cable** runs under the lower plate and up through the open middle of the Teensy base, about 30 mm from the nearest motor wire. It needs a cover underneath.
 - **LiDAR, microphone and camera cables** come down right beside a rear post, so they block none of the LiDAR's view.
 - **The Jetson stays as it is on the wood robot:** 40-pin side toward the Teensy stack, button side toward a wheel. Turning it would put the barrel plug past the edge of the deck, and

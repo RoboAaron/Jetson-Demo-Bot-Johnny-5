@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Two-level electronics stack for Johnny-5: Teensy below, two ADuM1201 isolators and the ESP32 above.
+"""Two-level electronics stack for Johnny-5: Teensy below, ESP32 above.
+
+The upper deck also has two channels for the isolators. They are empty now: the motor controller's wires are too short to reach them, so the
+isolators moved to isolator_mount.py.
 
 Two printed parts, base and upper_deck, and hole_check, a thin test piece. All print flat, no supports. Plain M3 nuts, no heat-set inserts.
 The base replaces the April 2026 Teensy mount and has the same outline plus 1.2 mm at the board corners, because on the robot there is
@@ -150,13 +153,6 @@ def boards():
     out['teensy_usb'] = box(-70, -35.2, -6.5, 6.5, t + 9, t + 20)       # same end as the ESP32's plug: both go to the Jetson's pin side
     c = deck_top + esp_lift + esp_t + 1.6
     out['esp32_usb'] = box(-70, esp_usb_x - 1.1, esp_y - 6, esp_y + 6, c - 3.5, c + 3.5)
-    for i, x in enumerate(iso_x):
-        z = deck_top + iso_lift
-        g = box(x - iso_len / 2, x + iso_len / 2, iso_y - iso_wid / 2, iso_y + iso_wid / 2, z, z + iso_t)
-        for s in (1, -1):
-            c = x + s * (iso_len / 2 - 1.8)
-            g = g.union(box(c - 2.9, c + 2.9, iso_y - 6.2, iso_y + 6.2, z + iso_t, z + iso_t + 16)).union(box(c - 1, c + 1, iso_y - 4.5, iso_y + 4.5, z - 2.5, z))
-        out[f'isolator_{i + 1}'] = g.union(box(x - 2.5, x + 2.5, iso_y - 2, iso_y + 2, z + iso_t, z + iso_t + 1.75))
     z = deck_top + esp_lift; xb = esp_usb_x; e = esp_wid / 2
     p = box(xb, xb + esp_len, esp_y - e, esp_y + e, z, z + esp_t).edges('|Z').fillet(2.54)
     p = p.union(box(xb + 34, xb + 58.5, esp_y - 9, esp_y + 9, z + esp_t, z + esp_t + 3.2)).union(box(xb - 1, xb + 7, esp_y - 4.5, esp_y + 4.5, z + esp_t, z + esp_t + 3.2))

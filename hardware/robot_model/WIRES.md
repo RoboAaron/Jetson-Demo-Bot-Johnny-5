@@ -21,8 +21,10 @@ Cut length = drawn path + 15% + 60 mm for terminals and a service loop. **Cut on
 | Right motor phases | Motor controller | Right axle | 3 x 16 AWG, twisted | 280 mm (11 in) | Stays on its level |
 | Left motor Hall | Motor controller, left side | Left axle | 5 x 24-26 AWG, twisted | 230 mm (9 in) | Stays on its level |
 | Right motor Hall | Motor controller, right side | Right axle | 5 x 24-26 AWG, twisted | 250 mm (10 in) | Stays on its level |
-| Left motor controller signals | Motor controller, left side | Left isolator | 4 x 24-26 AWG, twisted | 300 mm (12 in) | middle plate |
-| Right motor controller signals | Motor controller, right side | Right isolator | 4 x 24-26 AWG, twisted | 420 mm (17 in) | middle plate |
+| Left motor controller signals | Motor controller, left side | Left isolator | 4 x 24-26 AWG, twisted | 440 mm (17 in) | middle plate |
+| Right motor controller signals | Motor controller, right side | Right isolator | 4 x 24-26 AWG, twisted | 370 mm (15 in) | middle plate |
+| Left isolator to Teensy | Left isolator | Teensy terminals 0, 1, 3.3 V, GND | 4 x 24-26 AWG, twisted | 240 mm (9 in) | Stays on its level |
+| Right isolator to Teensy | Right isolator | Teensy terminals 7, 8, 3.3 V, GND | 4 x 24-26 AWG, twisted | 190 mm (7 in) | Stays on its level |
 | IMU | IMU | Teensy terminals | 6 x 24-26 AWG, twisted | 340 mm (13 in) | lower plate, middle plate |
 | Teensy 5 V, only if USB power is not steady enough (planned) | 5 V converter | Teensy terminals | 2 x 18 AWG, twisted | 160 mm (6 in) | middle plate |
 | Teensy USB | Jetson, USB-A by the 40-pin header | Teensy | USB cable | 160 mm (6 in) | Stays on its level |
@@ -40,8 +42,8 @@ All are 19 mm (3/4 in) with a rubber grommet, so one step bit does them all. x i
 |---|---|---|
 | lower | 90, 0 | IMU |
 | middle | 75, 14 | IMU |
-| middle | 56, 64 | Left motor controller signals, Teensy 5 V |
-| middle | 56, -64 | Right motor controller signals |
+| middle | 56, 64 | Teensy 5 V |
+| middle | 56, -64 | Both motor controller signal cables |
 | middle | -57, 71 | 19 V to the Jetson |
 | middle | 75, -75 | Stop button |
 | upper | 75, -75 | Stop button |

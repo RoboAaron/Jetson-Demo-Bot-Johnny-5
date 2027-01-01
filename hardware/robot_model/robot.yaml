@@ -20,6 +20,7 @@ bumper: 25   # mm of foam and cover, front and back. Must come off for a carry-o
 holes:
   - {plate: [lower, middle, upper], for: corner posts, d: 6.6, at: [[89, 89], [89, -89], [-89, 89], [-89, -89]], pattern: estimate, place: estimate}
   - {plate: [middle], for: Teensy stack, d: 4.0, from: stack, pattern: design, place: estimate}
+  - {plate: [middle], for: Isolator mount, d: 4.0, from: isolator_mount, pattern: design, place: estimate}
   - {plate: [middle], for: Jetson, d: 3.0, from: jetson, pattern: datasheet, place: estimate}
   - {plate: [upper], for: LiDAR, d: 2.8, from: lidar, pattern: datasheet, place: estimate}
   - {plate: [lower], for: IMU, d: 2.8, from: imu, pattern: datasheet, place: estimate}
@@ -48,7 +49,8 @@ parts:
   barrel_plug: {name: "Right-angle barrel plug, 5.5 x 2.5 mm, Jetson power", kind: box, box: [19.5, 14, 9], at: [-90.8, 36.5, "middle.top+18.5"], size: estimate, place: estimate, note: "Centre pin is plus. Cable leaves toward the button side"}
   usb_c_plug: {name: "Right-angle USB-C plug, camera", kind: box, box: [19.5, 14, 6.5], at: [-90.8, 36.5, "middle.top+26.5"], size: estimate, place: estimate, note: "Its port is only 8 mm above the barrel jack, centre to centre. Needs a barrel plug under 9 mm and a USB-C plug under 6.5 mm thick"}
   usb_a_rear_plugs: {name: "Two right-angle USB-A plugs, LiDAR and microphone", kind: box, box: [19.5, 18, 20], at: [-90.8, 2, "middle.top+16.5"], size: estimate, place: estimate, note: "Cables leave away from the barrel plug"}
-  stack: {name: "Printed electronics stack", kind: stack, at: [75, 0, "middle.top"], turn: -90, g_guess: 150, cg_z: "middle.top+30", size: design, place: estimate, note: "Imported from ../electronics_stack, includes Teensy, isolators and ESP32"}
+  stack: {name: "Printed electronics stack", kind: stack, at: [75, 0, "middle.top"], turn: -90, g_guess: 150, cg_z: "middle.top+30", size: design, place: estimate, note: "Imported from ../electronics_stack, includes Teensy and ESP32"}
+  isolator_mount: {name: Printed isolator mount with both isolators, kind: isolator_mount, at: [18, -57.5, "middle.top"], turn: 180, g_guess: 30, cg_z: "middle.top+20", size: design, place: estimate, note: "Separate from the stack because the motor controller's wires are too short to reach it. Between the Jetson and the right wheel, plugs facing the wheel"}
   imu: {name: "Adafruit BNO085", kind: imu, at: [0, 0, "lower.under-3"], size: datasheet, place: estimate, note: "Upside down, under the chassis"}
   mast: {name: "LS2015 carbon pole, 3 sections", kind: rod, d: 32, h: 1350, at: [45, 0, "upper.top"], g_guess: 500, cg_z: 916, size: datasheet, place: estimate, note: "Weight with clamp is a guess. Stands ahead of centre to balance the Jetson behind it. Does not pass through the upper plate"}
   camera: {name: "Luxonis OAK-D Pro", kind: camera, at: [72, 0, 1610], size: datasheet, place: estimate, g: 89, note: "Off the robot for now. Bracket not drawn"}
@@ -71,8 +73,8 @@ not_drawn:   # planned or fitted, but no usable size yet
 cable_holes:
   - {plate: lower,  at: [90, 0],       inside: 14, for: IMU}
   - {plate: middle, at: [75, 14],       inside: 14, for: IMU}
-  - {plate: middle, at: [56, 64],      inside: 14, for: "Left motor controller signals, Teensy 5 V"}
-  - {plate: middle, at: [56, -64],     inside: 14, for: Right motor controller signals}
+  - {plate: middle, at: [56, 64],      inside: 14, for: Teensy 5 V}
+  - {plate: middle, at: [56, -64],     inside: 14, for: Both motor controller signal cables}
   - {plate: middle, at: [-57, 71],    inside: 14, for: 19 V to the Jetson}
   - {plate: middle, at: [75, -75],     inside: 14, for: Stop button}
   - {plate: upper,  at: [75, -75],     inside: 14, for: Stop button}
@@ -94,8 +96,10 @@ wires:
   motor_right: {name: Right motor phases, from: Motor controller, to: Right axle, group: motor, wire: 16, n: 3, path: [[21.8, 24, "middle.under-15"], [38, 24, "middle.under-15"], [38, -56, "middle.under-15"], [38, -56, 6], [0, -56, 6]]}
   hall_left:   {name: Left motor Hall, from: "Motor controller, left side", to: Left axle, group: motor, wire: 26, n: 5, path: [[5, 82, "middle.under-13"], [5, 91, "middle.under-13"], [45, 91, "middle.under-13"], [45, 91, 24], [45, 60, 24], [45, 60, 0]]}
   hall_right:  {name: Right motor Hall, from: "Motor controller, right side", to: Right axle, group: motor, wire: 26, n: 5, path: [[5, 2, "middle.under-13"], [5, -4, "middle.under-13"], [5, -4, "middle.under-39"], [46, -4, "middle.under-39"], [46, -60, "middle.under-39"], [46, -60, 0]]}
-  uart_left:   {name: Left motor controller signals, from: "Motor controller, left side", to: Left isolator, group: signal, wire: 26, n: 4, path: [[-10, 82, "middle.under-11"], [-10, 93, "middle.under-7"], [54, 93, "middle.under-7"], [54, 66, "middle.under-7"], [54, 66, "middle.top+59"], [66, 30, "middle.top+59"]]}
-  uart_right:  {name: Right motor controller signals, from: "Motor controller, right side", to: Right isolator, group: signal, wire: 26, n: 4, path: [[-10, 2, "middle.under-11"], [-10, -4, "middle.under-11"], [-10, -4, "middle.under-47"], [54, -4, "middle.under-47"], [54, -66, "middle.under-47"], [54, -66, "middle.top+59"], [66, -30, "middle.top+59"]]}
+  uart_left:   {name: Left motor controller signals, from: "Motor controller, left side", to: Left isolator, group: signal, wire: 26, n: 4, path: [[-10, 82, "middle.under-11"], [-10, 93, "middle.under-11"], [-4, 91, "middle.under-30"], [57, -62, "middle.under-30"], [57, -62, "middle.top+15.3"], [57, -97, "middle.top+15.3"], [8, -97, "middle.top+15.3"], [8, -85, "middle.top+15.3"]]}
+  uart_right:  {name: Right motor controller signals, from: "Motor controller, right side", to: Right isolator, group: signal, wire: 26, n: 4, path: [[-10, 2, "middle.under-11"], [-10, -4, "middle.under-11"], [-10, -4, "middle.under-47"], [52, -4, "middle.under-47"], [52, -66, "middle.under-47"], [52, -66, "middle.top+15.3"], [48, -91, "middle.top+15.3"], [28, -91, "middle.top+15.3"], [28, -85, "middle.top+15.3"]]}
+  iso_left:    {name: Left isolator to Teensy, from: Left isolator, to: "Teensy terminals 0, 1, 3.3 V, GND", group: signal, wire: 26, n: 4, path: [[8, -85, "middle.top+32.7"], [8, -97, "middle.top+32.7"], [51, -97, "middle.top+32.7"], [51, 8, "middle.top+32.7"]]}
+  iso_right:   {name: Right isolator to Teensy, from: Right isolator, to: "Teensy terminals 7, 8, 3.3 V, GND", group: signal, wire: 26, n: 4, path: [[28, -85, "middle.top+32.7"], [28, -91, "middle.top+32.7"], [45, -91, "middle.top+32.7"], [45, 0, "middle.top+32.7"]]}
   imu:         {name: IMU, from: IMU, to: Teensy terminals, group: signal, wire: 26, n: 6, path: [[14, 0, "lower.under-4"], [90, 0, "lower.under-4"], [90, 0, "middle.under-40"], [75, 14, "middle.under-26"], [75, 14, "middle.top+8"], [99.2, 14, "middle.top+8"], [99.2, 14, "middle.top+18"], [94.5, 14, "middle.top+18"]]}
   teensy_5v:   {name: "Teensy 5 V, only if USB power is not steady enough", from: 5 V converter, to: Teensy terminals, group: signal, planned: true, wire: 18, n: 2, path: [[61.5, 34, "middle.under-12"], [52.5, 34, "middle.under-12"], [52.5, 61, "middle.under-12"], [52.5, 61, "middle.top+17"], [49, 36, "middle.top+17"]]}
   usb_teensy:  {name: Teensy USB, from: "Jetson, USB-A by the 40-pin header", to: Teensy, group: signal, wire: usb, n: 1, path: [[39, 44, "middle.top+12"], [39, 60, "middle.top+12"], [48, 86, "middle.top+28"], [75, 86, "middle.top+28"], [75, 70, "middle.top+28"]]}
