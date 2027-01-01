@@ -71,7 +71,10 @@ wire hits a part, bends too tightly, misses its hole or overlaps another wire.
 - **Signals** come up beside each end of the Teensy stack, left to left and right to right.
 - **The IMU cable** runs under the lower plate and up the front centre, about 40 mm from the nearest motor wire. It needs a cover underneath.
 - **LiDAR, microphone and camera cables** come down right beside a rear post, so they block none of the LiDAR's view.
-- **Turn the Jetson so its 40-pin side faces left,** the same side as the USB sockets of the Teensy and ESP32. Use right-angle USB-A plugs and short cables. There is 46 mm for plugs there, but only 11 mm at the rear.
+- **Turn the Jetson a quarter turn, so its 40-pin side faces the left wheel,** the same side as the USB sockets of the Teensy and ESP32. On the wood robot (2027-01-01) the 40-pin side
+  faces the Teensy stack, so the stack blocks the two USB-A ports, and the button side faces the wheel. After the turn the buttons face the rear, and the side with the PCIe cover should
+  face the stack. Check that it has no sockets you need. Use right-angle USB-A plugs and short cables. There is 46 mm for plugs there, but only 11 mm at the rear.
+  Leaving it as it is would need about 25 mm between the Jetson and the stack and 25 mm behind the Jetson. That uses the whole 8 in depth.
 - **Nine cable holes,** all 19 mm (3/4 in) with a grommet. Fit small plugs through first: a USB-C plug passes, a USB-A or XT90 plug does not.
 
 **Not drawn yet:** the battery XT90 plugs and the spare length of their leads, balance leads, the main switch, and the leads already on the motors.

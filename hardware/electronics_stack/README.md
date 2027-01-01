@@ -18,7 +18,7 @@ Two parts: `base` holds the Teensy, and `upper_deck` carries the isolators and E
 |---|---|
 | Jetson right behind, threaded rod at one end, power cables at the other | Same outline as the old mount, plus 1.2 mm at the board corners. It only grows upward |
 | Terminals and their wires on both long sides | Long sides stay open. Posts are only at the corners |
-| Teensy and ESP32 both on USB cables to the Jetson's 40-pin side | Both plugs at the same end, through a 16 mm gap between the posts. Either level can be turned end for end |
+| Teensy and ESP32 both on USB cables to the USB-A ports on the Jetson's 40-pin side | Both plugs at the same end, through a 16 mm gap between the posts. Either level can be turned end for end |
 | Held to a wood deck with wood screws | Four countersunk holes, so the heads sit flush |
 | No heat-set inserts | Plain M3 nuts slide into slots in the posts |
 | Motor controller wiring kept apart from Teensy wiring | Teensy plugs meet in the middle, motor controller plugs are at the outer ends |
@@ -51,7 +51,8 @@ PETG, 0.2 mm layers, 4 walls, no supports, both parts flat side down as exported
 1. Power off and unplug the batteries. Photograph the wiring.
 2. Unscrew the Teensy breakout board from the old mount. Leave its wires in the terminals. Remove the old mount.
 3. Screw the base to the wood. The wood screw holes are the same as in the first print.
-4. Set the breakout board on the base with the Teensy's USB toward the Jetson's 40-pin side. Slide an M1.6 nut in sideways under each corner with tweezers, then put the screw in.
+4. Set the breakout board on the base with the Teensy's USB facing the same wheel as the Jetson's 40-pin side
+   (turn the Jetson first, see [LAYOUT.md](../robot_model/LAYOUT.md#wiring)). Face the ESP32's USB the same way. Slide an M1.6 nut in sideways under each corner with tweezers, then put the screw in.
    Start all four before tightening any. Snug is enough.
 5. Slide the M3 nuts into the slots at the ends of the posts.
 6. Take the ESP32 off the upper deck. For each isolator, run a zip tie over the chip, down the small slot beside the rail, and back round the deck's front edge. Snug, not tight:
