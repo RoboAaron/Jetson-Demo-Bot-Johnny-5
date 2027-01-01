@@ -115,8 +115,8 @@ def solids():
             b = es.boards()
             out['teensy_breakout'] = ('stack', 'board', put(b['teensy_board']))
             z = es.pcb_z + es.pcb_t + 13.0      # height of the Teensy above its breakout board is a guess
-            out['teensy_4_1'] = ('stack', 'board', put(load_step('teensy41.step.gz').translate((0, 0, z))))
-            for m in ('isolator_1', 'isolator_2', 'esp32'):
+            out['teensy_4_1'] = ('stack', 'board', put(load_step('teensy41.step.gz').rotate((0, 0, 0), (0, 0, 1), 180).translate((0, 0, z))))
+            for m in ('isolator_1', 'isolator_2', 'esp32', 'teensy_usb', 'esp32_usb'):
                 out[m] = ('stack', 'board', put(b[m]))
     for n, w in R['wires'].items():
         out[f'wire_{n}'] = ('wires', w['group'], wires.solid(w))

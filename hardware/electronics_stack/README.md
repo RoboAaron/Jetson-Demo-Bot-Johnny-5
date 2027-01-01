@@ -2,17 +2,23 @@
 
 ![Assembled and exploded views](assembly.png)
 
-**Two-level version, not printed yet.** Two parts: `base` replaces the old Teensy mount, and `upper_deck` carries the isolators and ESP32.
-It has the same 93.9 x 40.5 mm outline as the old mount and stands about 64 mm tall with cables plugged in. The Jetson dev kit behind it is 71.65 mm tall and sits on the
-same wood deck, so there is about 7.5 mm to spare. Keep wire loops within that.
+Two parts: `base` holds the Teensy, and `upper_deck` carries the isolators and ESP32. About 64 mm tall with cables plugged in. The Jetson dev kit behind it is
+71.65 mm tall and sits on the same wood deck, so there is about 7.5 mm to spare. Keep wire loops within that.
+
+## Status, 2027-01-01
+
+- **`base`, first print: does not fit.** The board's screw holes are about 2.0 mm in from its edges, not 1.1 mm, so the screws leaned and the nuts would not go on.
+  The new version moves the holes, makes them slots, and lets a 6 mm screw go right through its nut. **Not printed yet.** The 2.0 mm was measured from photos, so print
+  `hole_check` first.
+- **`upper_deck`, first print: fits, keep using it.** The new version only makes the zip ties easier to thread and adds a tie point for the ESP32's USB plug.
 
 ## Why it has this shape
 
 | What the robot needs | What the design does |
 |---|---|
-| Jetson right behind, threaded rod at one end, power cables at the other | Same outline as the old mount. It only grows upward |
+| Jetson right behind, threaded rod at one end, power cables at the other | Same outline as the old mount, plus 1.2 mm at the board corners. It only grows upward |
 | Terminals and their wires on both long sides | Long sides stay open. Posts are only at the corners |
-| USB cable out of one end | 16 mm gap between the end posts |
+| Teensy and ESP32 both on USB cables to the Jetson's 40-pin side | Both plugs at the same end, through a 16 mm gap between the posts. Either level can be turned end for end |
 | Held to a wood deck with wood screws | Four countersunk holes, so the heads sit flush |
 | No heat-set inserts | Plain M3 nuts slide into slots in the posts |
 | Motor controller wiring kept apart from Teensy wiring | Teensy plugs meet in the middle, motor controller plugs are at the outer ends |
@@ -29,8 +35,8 @@ same wood deck, so there is about 7.5 mm to spare. Keep wire loops within that.
 
 ## Print
 
-PETG, 0.2 mm layers, 4 walls, no supports, both parts flat side down as exported. Print `upper_deck` first: it is small, and the
-ESP32 and isolators can be test-fitted on it without taking anything off the robot.
+PETG, 0.2 mm layers, 4 walls, no supports, both parts flat side down as exported. Print `hole_check` first
+(2 g). Lay it under the breakout board: all four screws must drop straight through. If not, measure from the board's edge to the centre of a hole and change `pcb_hole_in`.
 
 ## Hardware
 
@@ -38,16 +44,19 @@ ESP32 and isolators can be test-fitted on it without taking anything off the rob
 - 2 M2.5 x 10 (or x 12) screws and nuts (ESP32)
 - 4 flat head wood screws, #6 or smaller. The old ones may fit
 - The 4 M1.6 x 6 screws and nuts from the old mount
-- 2 zip ties up to 2.5 mm wide
+- 2 zip ties up to 2.5 mm wide for the isolators, and one for each USB plug
 
 ## Assemble
 
 1. Power off and unplug the batteries. Photograph the wiring.
 2. Unscrew the Teensy breakout board from the old mount. Leave its wires in the terminals. Remove the old mount.
-3. Press the M1.6 nuts into the base from below. Screw the base to the wood. The holes are in new places, so mark and drill small pilot holes.
-4. Screw the breakout board to the base.
+3. Screw the base to the wood. The wood screw holes are the same as in the first print.
+4. Set the breakout board on the base with the Teensy's USB toward the Jetson's 40-pin side. Slide an M1.6 nut in sideways under each corner with tweezers, then put the screw in.
+   Start all four before tightening any. Snug is enough.
 5. Slide the M3 nuts into the slots at the ends of the posts.
-6. On the upper deck, zip tie each isolator over its chip. Slide the ESP32's antenna end under the lips, then screw down its USB end.
-7. Connect the wires, then fit the upper deck with the four M3 screws.
+6. Take the ESP32 off the upper deck. For each isolator, run a zip tie over the chip, down the small slot beside the rail, and back round the deck's front edge. Snug, not tight:
+   it presses on the chip. No hot glue needed. Then slide the ESP32's antenna end under the lips, then screw down its USB end.
+7. Connect the wires, then fit the upper deck with the four M3 screws. Unplug the ESP32's USB to reach the screw beside it.
+8. With both USB cables plugged in, join the ESP32 and Teensy only by GND and the two signal wires. Do not join their 5 V pins.
 
 Sizes are at the top of `electronics_stack.py`. Rebuild with `python3 electronics_stack.py .` (needs `cadquery`).

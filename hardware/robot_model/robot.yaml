@@ -42,7 +42,8 @@ parts:
   clamp_left: {name: "Motor axle clamp, left", kind: box, box: [50, 36, 34], at: [0, 82, 0], size: estimate, place: estimate, g: 171, note: "Size is a guess"}
   clamp_right: {name: "Motor axle clamp, right", kind: box, box: [50, 36, 34], at: [0, -82, 0], size: estimate, place: estimate, g: 171, note: "Size is a guess"}
   converter_5v: {name: "5 V converter for the Teensy", kind: box, box: [40, 40, 20], at: [72, 30, "middle.under-12"], size: estimate, place: estimate, note: "Not bought yet. Space kept free"}
-  jetson: {name: "Jetson AGX Orin dev kit", kind: box, box: [110, 110, 71.65], at: [-35, 0, "middle.top+35.825"], size: datasheet, place: estimate, g_guess: 900, note: "Outer size only. Turn it so its sockets face left and right: 46 mm for plugs there, 11 mm at the rear"}
+  jetson: {name: "Jetson AGX Orin dev kit", kind: box, box: [110, 110, 71.65], at: [-35, 0, "middle.top+35.825"], size: datasheet, place: estimate, g_guess: 900, note: "Outer size only. Turn it so its 40-pin side faces left: that side has two USB-A ports (NVIDIA), used for the Teensy and ESP32. 46 mm for plugs there, 11 mm at the rear"}
+  usb_a_plugs: {name: "Two right-angle USB-A plugs", kind: box, box: [24, 20, 20], at: [-20, 65.2, "middle.top+18"], size: estimate, place: estimate, note: "Space kept free. Measure where the two USB-A ports by the 40-pin header are"}
   stack: {name: "Printed electronics stack", kind: stack, at: [50, 0, "middle.top"], turn: -90, g_guess: 150, cg_z: "middle.top+30", size: design, place: estimate, note: "Imported from ../electronics_stack, includes Teensy, isolators and ESP32"}
   imu: {name: "Adafruit BNO085", kind: imu, at: [0, 0, "lower.under-3"], size: datasheet, place: estimate, note: "Upside down, under the chassis"}
   mast: {name: "LS2015 carbon pole, 3 sections", kind: rod, d: 32, h: 1350, at: [55, 0, "upper.top"], g_guess: 500, cg_z: 916, size: datasheet, place: estimate, note: "Weight with clamp is a guess. Stands ahead of centre to balance the Jetson behind it. Does not pass through the upper plate"}
@@ -71,8 +72,8 @@ cable_holes:
   - {plate: middle, at: [-57, -76],    inside: 14, for: 19 V to the Jetson}
   - {plate: middle, at: [75, -75],     inside: 14, for: Stop button}
   - {plate: upper,  at: [75, -75],     inside: 14, for: Stop button}
-  - {plate: upper,  at: [-75, 75],   inside: 14, for: Microphone}
-  - {plate: upper,  at: [-75, -75],   inside: 14, for: Camera}
+  - {plate: upper,  at: [-75, 75],     inside: 14, for: Camera}
+  - {plate: upper,  at: [-75, -75],    inside: 14, for: Microphone}
 
 # wire = AWG or usb, n = wires in the bundle. Paths run between corners, which are rounded to at least 3 wire diameters
 wires:
@@ -89,12 +90,13 @@ wires:
   motor_right: {name: Right motor phases, from: Motor controller, to: Right axle, group: motor, wire: 16, n: 3, path: [[21.8, 24, "middle.under-15"], [38, 24, "middle.under-15"], [38, -56, "middle.under-15"], [38, -56, 6], [0, -56, 6]]}
   hall_left:   {name: Left motor Hall, from: "Motor controller, left side", to: Left axle, group: motor, wire: 26, n: 5, path: [[5, 82, "middle.under-13"], [5, 91, "middle.under-13"], [45, 91, "middle.under-13"], [45, 91, 24], [45, 60, 24], [45, 60, 0]]}
   hall_right:  {name: Right motor Hall, from: "Motor controller, right side", to: Right axle, group: motor, wire: 26, n: 5, path: [[5, 2, "middle.under-13"], [5, -4, "middle.under-13"], [5, -4, "middle.under-39"], [46, -4, "middle.under-39"], [46, -60, "middle.under-39"], [46, -60, 0]]}
-  uart_left:   {name: Left motor controller signals, from: "Motor controller, left side", to: Left isolator, group: signal, wire: 26, n: 4, path: [[-10, 82, "middle.under-11"], [-10, 93, "middle.under-7"], [62, 93, "middle.under-7"], [62, 62, "middle.under-7"], [62, 62, "middle.top+58"], [42, 28, "middle.top+58"]]}
+  uart_left:   {name: Left motor controller signals, from: "Motor controller, left side", to: Left isolator, group: signal, wire: 26, n: 4, path: [[-10, 82, "middle.under-11"], [-10, 93, "middle.under-7"], [66, 93, "middle.under-7"], [66, 66, "middle.under-7"], [66, 66, "middle.top+59"], [42, 28, "middle.top+59"]]}
   uart_right:  {name: Right motor controller signals, from: "Motor controller, right side", to: Right isolator, group: signal, wire: 26, n: 4, path: [[-10, 2, "middle.under-11"], [-10, -4, "middle.under-11"], [-10, -4, "middle.under-47"], [64, -4, "middle.under-47"], [64, -62, "middle.under-47"], [64, -62, "middle.top+58"], [42, -28, "middle.top+58"]]}
   imu:         {name: IMU, from: IMU, to: Teensy terminals, group: signal, wire: 26, n: 6, path: [[14, 0, "lower.under-4"], [90, 0, "lower.under-4"], [90, 0, "middle.top+16"], [72, 0, "middle.top+16"]]}
-  teensy_5v:   {name: Teensy 5 V, from: 5 V converter, to: Teensy terminals, group: signal, planned: true, wire: 18, n: 2, path: [[70, 50, "middle.under-12"], [70, 62, "middle.under-12"], [70, 62, "middle.top+18"], [72, 38, "middle.top+18"]]}
-  usb_teensy:  {name: Teensy USB, from: "Jetson, left side", to: Teensy, group: signal, wire: usb, n: 1, path: [[-20, 56, "middle.top+15"], [-20, 84, "middle.top+15"], [48, 84, "middle.top+22"], [48, 48, "middle.top+22"]]}
-  lidar:       {name: LiDAR, from: LiDAR, to: "Jetson, left side, through its USB board", group: signal, wire: 26, n: 4, path: [[-24, 24, "upper.under-5"], [-69, 69, "upper.under-5"], [-69, 69, "middle.top+14"], [-50, 69, "middle.top+14"], [-50, 56, "middle.top+14"]]}
-  usb_mic:     {name: Microphone USB, from: Microphone, to: "Jetson, left side", group: signal, wire: usb, n: 1, path: [[-50, 30, "upper.top+18"], [-75, 75, "upper.top+18"], [-75, 75, "middle.top+36"], [-35, 75, "middle.top+36"], [-35, 56, "middle.top+36"]]}
-  usb_camera:  {name: Camera USB, from: Mast, to: "Jetson, right side", group: signal, wire: usb, n: 1, path: [[45, -25, "upper.top+18"], [-75, -75, "upper.top+18"], [-75, -75, "middle.top+36"], [-30, -75, "middle.top+36"], [-30, -56, "middle.top+36"]]}
+  teensy_5v:   {name: "Teensy 5 V, only if USB power is not steady enough", from: 5 V converter, to: Teensy terminals, group: signal, planned: true, wire: 18, n: 2, path: [[70, 50, "middle.under-12"], [70, 60.5, "middle.under-12"], [70, 60.5, "middle.top+17"], [77, 40, "middle.top+17"]]}
+  usb_teensy:  {name: Teensy USB, from: "Jetson, USB-A by the 40-pin header", to: Teensy, group: signal, wire: usb, n: 1, path: [[-7, 62, "middle.top+14"], [8, 62, "middle.top+14"], [26, 86, "middle.top+28"], [50, 86, "middle.top+28"], [50, 70, "middle.top+28"]]}
+  usb_esp32:   {name: ESP32 USB, from: "Jetson, USB-A by the 40-pin header", to: ESP32, group: signal, wire: usb, n: 1, path: [[-7, 70, "middle.top+24"], [6, 70, "middle.top+24"], [34, 87, "middle.top+49"], [56.5, 87, "middle.top+49"], [56.5, 70, "middle.top+49"]]}
+  lidar:       {name: LiDAR, from: LiDAR, to: "Jetson, right side, through its USB board", group: signal, wire: 26, n: 4, path: [[-24, -24, "upper.under-5"], [-69, -69, "upper.under-5"], [-69, -69, "middle.top+14"], [-50, -69, "middle.top+14"], [-50, -56, "middle.top+14"]]}
+  usb_mic:     {name: Microphone USB, from: Microphone, to: "Jetson, right side", group: signal, wire: usb, n: 1, path: [[-50, -30, "upper.top+18"], [-75, -75, "upper.top+18"], [-75, -75, "middle.top+36"], [-35, -75, "middle.top+36"], [-35, -56, "middle.top+36"]]}
+  usb_camera:  {name: Camera USB, from: Mast, to: "Jetson, left side", group: signal, wire: usb, n: 1, path: [[45, 25, "upper.top+18"], [-75, 75, "upper.top+18"], [-75, 75, "middle.top+36"], [-30, 75, "middle.top+36"], [-30, 56, "middle.top+36"]]}
   stop_button: {name: Stop button, from: Stop button, to: Main fuse area, group: signal, planned: true, wire: 18, n: 2, path: [[30, -55, "upper.top+12"], [75, -75, "upper.top+12"], [75, -75, "middle.under-46"], [-40, -91, "middle.under-46"], [-50, -80, "lower.top+27"]]}

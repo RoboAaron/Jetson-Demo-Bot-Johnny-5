@@ -277,7 +277,7 @@ If testing before deciding on digital isolators, this blocks FSESC `TX` from bac
 | `Pin 30` | `BUZZER_PIN` | OUT | Active buzzer module | Planned: low battery. Not wired |
 | `3.3V` | Regulated out | OUT | Adafruit BNO085 `VIN` (check `3Vo` under load) | 250 mA max from Teensy TLV75733P LDO; Adafruit board has onboard `AP2112K-3.3` LDO |
 | `GND` | Logic ground | — | Adafruit BNO085 `GND` + isolator side 1 `GND` | Not connected to FSESC ground |
-| `USB` | CDC serial + 5 V | BIDIR | Jetson AGX Orin / Dev PC | 2,000,000 baud (`/dev/ttyACM0`) |
+| `USB` | CDC serial + 5 V | BIDIR | Jetson AGX Orin / Dev PC | 2,000,000 baud (`/dev/ttyACM0`). Planned: the Jetson's USB-A ports beside its 40-pin header, one for the Teensy and one for the ESP32. Do not also join their 5 V pins |
 
 *Historical IMU note:* Prior to 2026-12-26, a Teyleten Robot `GY-BNO085` clone (`0x4B`, SPI abandoned because `ADO` was not routed to MISO) was used; it was swapped for the **Adafruit BNO085 STEMMA QT** breakout (`0x4A`, SPI pins exposed) after repeated resets, and parts of the IMU harness were remade during the swap.
 

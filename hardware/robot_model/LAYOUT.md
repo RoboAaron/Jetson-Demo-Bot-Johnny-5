@@ -66,18 +66,20 @@ a guessed rod size, not a finding.
 Every wire is drawn in the model with its real thickness and bend. The cut list and hole positions are in [WIRES.md](WIRES.md). The build fails if a
 wire hits a part, bends too tightly, misses its hole or overlaps another wire.
 
-- **Battery power stays in the lower bay.** Only the Jetson's 19 V and the Teensy's 5 V go up through the middle plate.
+- **Battery power stays in the lower bay.** Only the Jetson's 19 V goes up, and the Teensy's 5 V if its converter is added, through the middle plate.
 - **Motor wires** leave the front of the motor controller and drop to each axle. Twist the three phases together.
 - **Signals** come up beside each end of the Teensy stack, left to left and right to right.
 - **The IMU cable** runs under the lower plate and up the front centre, about 40 mm from the nearest motor wire. It needs a cover underneath.
 - **LiDAR, microphone and camera cables** come down right beside a rear post, so they block none of the LiDAR's view.
-- **Turn the Jetson so its sockets face left and right.** There is 46 mm for plugs there, but only 11 mm at the rear.
+- **Turn the Jetson so its 40-pin side faces left,** the same side as the USB sockets of the Teensy and ESP32. Use right-angle USB-A plugs and short cables. There is 46 mm for plugs there, but only 11 mm at the rear.
 - **Nine cable holes,** all 19 mm (3/4 in) with a grommet. Fit small plugs through first: a USB-C plug passes, a USB-A or XT90 plug does not.
 
 **Not drawn yet:** the battery XT90 plugs and the spare length of their leads, balance leads, the main switch, and the leads already on the motors.
 
 - **Main fuse** within a few inches of the battery. There is none today.
-- **The Teensy needs its own 5 V converter.** If it runs from the Jetson's USB, a Jetson restart makes the robot fall.
+- **The Teensy and ESP32 run from the Jetson's two USB-A ports beside its 40-pin header,** one cable each, for power and data. Do not join their 5 V pins together.
+- **If the Jetson cuts USB power when it restarts, the robot falls.** Test it with the wheels off the ground: restart the Jetson and watch the Teensy's light. If it goes out, add the
+  5 V converter (space is kept for it) and cut the Teensy's VUSB-VIN pad, so USB carries data only.
 - **The ground comes back through the Jetson.** The buck converter is not isolated, so its USB cable joins the Teensy to battery minus again. The UART isolators still stop
   back-feed. To keep the Teensy side fully separate, use an isolated 5 V converter and a USB isolator.
 - **Aluminum conducts.** Rubber grommets in every cable hole, insulating standoffs under every board, a thermal pad that insulates under the motor controller,
