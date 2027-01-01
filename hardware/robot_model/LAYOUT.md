@@ -86,8 +86,13 @@ wire hits a part, bends too tightly, misses its hole or overlaps another wire.
 
 - **Barrel plug and camera plug are a tight pair.** The USB-C port is 8 mm above the barrel jack, centre to centre. Use a barrel plug under 9 mm thick and a USB-C plug under 6.5 mm,
   or put the camera on a USB-A port.
-- **Holding the Jetson down:** the kit has no spare mounting holes. Its case is held by four M2.5 x 25 screws from below, 92 mm apart front to back and 79 mm side to side, under the rubber feet.
-  Longer screws through the deck would reach them, but the same screws hold the Jetson together. A printed bracket at the corners leaves the Jetson closed. Not designed yet.
+- **Holding the Jetson down:** four long M2.5 screws from under the deck replace its own case screws. They are 92 mm apart front to back and 79 mm side to side, 7 mm off centre toward the
+  button side ([top view](out/deck2_top.png)).
+  - **Length under the head: deck thickness plus 48 to 60 mm.** For a 3 mm plate use 55 (60 also fits). Screws that fit a thick wood deck are too long for a 3 mm plate and can hit the inside of the cover.
+  - The thread is only a 2.4 mm ledge in the Jetson's top cover. Tighten gently and use removable threadlocker.
+  - These screws hold the Jetson's case together, so swap them one at a time.
+  - Their heads sit above the motor controller, buck converter and bus bars. Fit the Jetson first, and put 3 mm spacers under the buck converter and bus bars.
+  - They probably connect the plate to the Jetson's metal case. Check that the plate has no connection to battery plus, as below.
 - **Jetson power** crosses under the middle plate and comes up at the left rear, because the barrel jack is at the button end of the rear side.
 - **Nine cable holes,** all 19 mm (3/4 in) with a grommet. Fit small plugs through first: a USB-C plug passes, a USB-A or XT90 plug does not.
 

@@ -20,13 +20,14 @@ bumper: 25   # mm of foam and cover, front and back. Must come off for a carry-o
 holes:
   - {plate: [lower, middle, upper], for: corner posts, d: 6.6, at: [[89, 89], [89, -89], [-89, 89], [-89, -89]], pattern: estimate, place: estimate}
   - {plate: [middle], for: Teensy stack, d: 4.0, from: stack, pattern: design, place: estimate}
+  - {plate: [middle], for: Jetson, d: 3.0, from: jetson, pattern: datasheet, place: estimate}
   - {plate: [upper], for: LiDAR, d: 2.8, from: lidar, pattern: datasheet, place: estimate}
   - {plate: [lower], for: IMU, d: 2.8, from: imu, pattern: datasheet, place: estimate}
 
 # Hole patterns still missing. A plate cannot have a final drill template while it is listed here
 missing:
   lower: [motor axle clamps, battery straps, power switch, fuses]
-  middle: [Jetson, motor controller, buck converter, bus bars, 5 V converter]
+  middle: [motor controller, buck converter, bus bars, 5 V converter]
   upper: [mast clamp, ReSpeaker]
 
 parts:
@@ -35,14 +36,14 @@ parts:
   battery_left:  {name: "HRB 5S 5000 mAh battery A", kind: box, box: [155, 48, 40], at: [0, 25, "lower.top+20"],  size: estimate, place: estimate, g: 616, note: "Size from a shop listing for a similar HRB pack"}
   battery_right: {name: "HRB 5S 5000 mAh battery B", kind: box, box: [155, 48, 40], at: [0, -25, "lower.top+20"], size: estimate, place: estimate, g: 616, note: "Same"}
   esc: {name: "Flipsky Dual Mini FSESC6.7", kind: box, box: [66.8, 79.8, 17.8], at: [-11.6, 42, "middle.under-12.9"], size: datasheet, place: estimate, g: 179, note: "Under the middle plate. Battery leads face the rear, motor leads the front, signal plugs left and right. Four corner screw holes, spacing not known (roughly 71 x 41 mm from an illustration, do not drill from it)"}
-  buck: {name: "Buck converter 30-60 V to 19 V, 10 A", kind: box, box: [74, 74, 32], at: [-8, -47, "middle.under-17"], size: estimate, place: estimate, g: 224, note: "Size from shop listings of the same type. Measure it, with its screw holes"}
-  bus_bars: {name: "RECOIL bus bars", kind: box, box: [30, 130, 35], at: [-83, 0, "middle.under-17.5"], size: estimate, place: estimate, note: "Size is a guess, no drawing found. Studs face down"}
+  buck: {name: "Buck converter 30-60 V to 19 V, 10 A", kind: box, box: [74, 74, 32], at: [-8, -47, "middle.under-19"], size: estimate, place: estimate, g: 224, note: "On 3 mm spacers, to clear a Jetson screw head. Size from shop listings of the same type. Measure it, with its screw holes"}
+  bus_bars: {name: "RECOIL bus bars", kind: box, box: [30, 130, 35], at: [-83, 0, "middle.under-20.5"], size: estimate, place: estimate, note: "Size is a guess, no drawing found. Studs face down. On 3 mm spacers, to clear the Jetson screw heads"}
   main_fuse: {name: "Main fuse and XT90-S", kind: box, box: [36, 36, 25], at: [-64, -72, "lower.top+12.5"], size: estimate, place: estimate, note: "Space kept free. Main fuse not bought yet"}
   esc_fuse: {name: "60 A fuse", kind: box, box: [36, 36, 25], at: [-64, 72, "lower.top+12.5"], size: estimate, place: estimate, g: 57, note: "Size is a guess"}
   clamp_left: {name: "Motor axle clamp, left", kind: box, box: [50, 36, 34], at: [0, 82, 0], size: estimate, place: estimate, g: 171, note: "Size is a guess"}
   clamp_right: {name: "Motor axle clamp, right", kind: box, box: [50, 36, 34], at: [0, -82, 0], size: estimate, place: estimate, g: 171, note: "Size is a guess"}
   converter_5v: {name: "5 V converter for the Teensy", kind: box, box: [40, 40, 20], at: [81.5, 39, "middle.under-12"], size: estimate, place: estimate, note: "Not bought yet. Space kept free"}
-  jetson: {name: "Jetson AGX Orin dev kit", kind: jetson, box: [110, 110, 71.65], at: [-25.6, 0, "middle.top+0"], cg_z: "middle.top+36", size: datasheet, place: estimate, g_guess: 900, note: "Outer size only. Stays as on the wood robot: 40-pin side with two USB-A ports faces the Teensy stack, button side faces the left wheel. Barrel plug is on the rear side, near the button corner. Ports are from NVIDIA's own CAD model. Simple shape here, the real one is only in the private build. No plug may pass the edge of the plate"}
+  jetson: {name: "Jetson AGX Orin dev kit", kind: jetson, screw: 55, box: [110, 110, 71.65], at: [-25.6, 0, "middle.top+0"], cg_z: "middle.top+36", size: datasheet, place: estimate, g_guess: 900, note: "Outer size only. Stays as on the wood robot: 40-pin side with two USB-A ports faces the Teensy stack, button side faces the left wheel. Barrel plug is on the rear side, near the button corner. Ports are from NVIDIA's own CAD model. Simple shape here, the real one is only in the private build. No plug may pass the edge of the plate"}
   usb_a_plugs: {name: "Two right-angle USB-A plugs, Teensy and ESP32", kind: box, box: [20, 24, 20], at: [39.4, 34, "middle.top+16.5"], size: estimate, place: estimate, note: "Between the Jetson and the Teensy stack, at the button end. Cables must leave sideways. Measure the gap"}
   barrel_plug: {name: "Right-angle barrel plug, 5.5 x 2.5 mm, Jetson power", kind: box, box: [19.5, 14, 9], at: [-90.8, 36.5, "middle.top+18.5"], size: estimate, place: estimate, note: "Centre pin is plus. Cable leaves toward the button side"}
   usb_c_plug: {name: "Right-angle USB-C plug, camera", kind: box, box: [19.5, 14, 6.5], at: [-90.8, 36.5, "middle.top+26.5"], size: estimate, place: estimate, note: "Its port is only 8 mm above the barrel jack, centre to centre. Needs a barrel plug under 9 mm and a USB-C plug under 6.5 mm thick"}
@@ -84,7 +85,7 @@ wires:
   pack_plus:   {name: Pack plus, from: Battery B plus, to: Main fuse and XT90-S, fixed: "Battery's own lead, do not shorten", group: power, wire: 10, n: 1, path: [[-77.5, -38, "lower.top+12"], [-95, -38, "lower.top+12"], [-95, -72, "lower.top+12"], [-78, -72, "lower.top+12"]]}
   main_plus:   {name: Main plus, from: Main fuse and XT90-S, to: Bus bar plus, group: power, wire: 10, n: 1, path: [[-80, -72, "lower.top+27"], [-80, -72, "middle.under-41"], [-80, -45, "middle.under-41"]]}
   pack_minus:  {name: Pack minus, from: Battery A minus, to: Bus bar minus, fixed: "Battery's own lead, do not shorten", group: power, wire: 10, n: 1, path: [[-77.5, 38, "lower.top+12"], [-95, 38, "lower.top+12"], [-95, 38, "middle.under-49"], [-76, 38, "middle.under-49"]]}
-  esc_feed:    {name: Motor controller plus, from: Bus bar plus, to: 60 A fuse, group: power, wire: 12, n: 1, path: [[-81, 15, "middle.under-41"], [-81, 72, "middle.under-41"], [-81, 72, "lower.top+27"]]}
+  esc_feed:    {name: Motor controller plus, from: Bus bar plus, to: 60 A fuse, group: power, wire: 12, n: 1, path: [[-81, 15, "middle.under-43"], [-81, 72, "middle.under-43"], [-81, 72, "lower.top+27"]]}
   esc_plus:    {name: Motor controller plus, from: 60 A fuse, to: Motor controller, group: power, wire: 12, n: 1, path: [[-59, 72, "lower.top+27"], [-59, 72, "middle.under-13"], [-59, 45, "middle.under-13"], [-45, 45, "middle.under-13"]]}
   esc_minus:   {name: Motor controller minus, from: Bus bar minus, to: Motor controller, group: power, wire: 12, n: 1, path: [[-74, 22, "middle.under-41"], [-59, 22, "middle.under-41"], [-59, 22, "middle.under-13"], [-45, 22, "middle.under-13"]]}
   buck_in:     {name: Buck converter input with 10 A inline fuse, from: Bus bars, to: Buck converter, group: power, wire: 16, n: 2, path: [[-78, -20, "middle.under-41"], [-57, -20, "middle.under-41"], [-57, -20, "middle.under-17"], [-45, -20, "middle.under-17"]]}

@@ -26,6 +26,7 @@ TRUSTED = {'measured', 'datasheet', 'design'}
 VESA = 75.0                      # OAK-D Pro rear M4 holes, Luxonis datasheet
 LIDAR_HOLES = [(-23.4, -8.62), (23.4, -8.62), (0.0, 23.3)]            # STL-19P datasheet: 46.8 wide, 31.92 deep
 IMU_HOLES = [(sx * 10.16, sy * 8.89) for sx in (1, -1) for sy in (1, -1)]   # Adafruit 4754, 0.8 x 0.7 in
+JETSON_HOLES = [(x, y) for x in (46.0, -46.0) for y in (46.5, -32.5)]      # its four M2.5 case screws, NVIDIA's model. 40-pin side toward +x
 STACK_HOLES = [(es.wood_x, 0), (-es.wood_x, 0), (0, es.wood_y), (0, -es.wood_y)]
 COLOR = {'plate': (170, 178, 188), 'lexan': (120, 190, 230, 110), 'printed': (232, 120, 40), 'board': (30, 120, 70), 'tire': (40, 40, 44),
          'box': (90, 100, 170), 'shell': (105, 108, 114), 'metal': (130, 130, 135), 'carbon': (55, 55, 60),
@@ -58,7 +59,16 @@ def jetson(p):
     """Simple shape drawn here from the outside sizes: a box, hollow below, open under the buttons. 40-pin side toward +x, buttons toward +y."""
     x, y, h = p['box']
     s = box((x, y, h), (0, 0, h / 2)).cut(box((75, y - 4, 21), (0, 0, 10.5))).cut(box((41, 6, 15.5), (0, y / 2, 7.75)))
-    return s.union(box((34, 1.6, 6), (-1, y / 2 + .3, 20))).translate(tuple(p['at']))
+    s = s.union(box((34, 1.6, 6), (-1, y / 2 + .3, 20)))
+    for a, b in JETSON_HOLES:                                                    # wells for the case screws: seat 21.5 up, clear to 66
+        s = s.cut(cyl(6, 21.5, (a, b, 0))).cut(cyl(2.9, 66, (a, b, 0)))
+    return s.translate(tuple(p['at']))
+
+
+def jetson_screws(p):
+    """Long M2.5 screws from under the middle plate, in place of the Jetson's own case screws."""
+    x, y, z = p['at']; t = R['plates']['middle']['t']
+    return {f'jetson_screw_{i + 1}': cyl(2.5, p['screw'], (x + a, y + b, z - t)).union(cyl(5, 2, (x + a, y + b, z - t - 2))) for i, (a, b) in enumerate(JETSON_HOLES)}
 
 
 def real_jetson(p):
@@ -66,7 +76,7 @@ def real_jetson(p):
     f = sorted((HERE / 'vendor' / 'private' / 'jetson').glob('*.step'))
     if not f:
         sys.exit("No Jetson parts found. Run import_jetson.py on NVIDIA's STEP file first")
-    return {f'jetson_{q.stem}': cq.importers.importStep(str(q)).translate(tuple(p['at'])) for q in f}
+    return {f'jetson_{q.stem}': cq.importers.importStep(str(q)).translate(tuple(p['at'])) for q in f if 'case_screw' not in q.name}        # long screws replace those
 
 
 def holes_for(plate):
@@ -78,7 +88,7 @@ def holes_for(plate):
         src = h.get('from')
         if src:
             p = R['parts'][src]
-            pts = turned({'stack': STACK_HOLES, 'lidar': LIDAR_HOLES, 'imu': IMU_HOLES}[src], p.get('turn', 0), p['at'])
+            pts = turned({'jetson': JETSON_HOLES, 'stack': STACK_HOLES, 'lidar': LIDAR_HOLES, 'imu': IMU_HOLES}[src], p.get('turn', 0), p['at'])
         else:
             pts = [tuple(q) for q in h['at']]
         out += [(x, y, h['d'], h['for'], h['pattern'] in TRUSTED, h['place'] in TRUSTED) for x, y in pts]
@@ -114,6 +124,7 @@ def solids():
             out[n] = ('electronics', 'box', box(p['box'], at))
         elif k == 'jetson':
             out[n] = ('electronics', 'box', jetson(p))
+            out.update({q: ('electronics', 'metal', v) for q, v in jetson_screws(p).items()})
         elif k == 'wheel':
             out[n] = ('wheels', 'tire', cyl(p['d'], p['w'], (0, 0, -p['w'] / 2)).edges().fillet(8).rotate((0, 0, 0), (1, 0, 0), 90).translate(tuple(at)))
         elif k == 'rod':
@@ -161,7 +172,7 @@ def overlaps(meshes):
     box_ = {k: s.BoundingBox() for k, s in bb.items()}
     for i, a in enumerate(n):
         for b in n[i + 1:]:
-            if a.startswith('jetson_') and b.startswith('jetson_'):
+            if a.startswith('jetson_') and b.startswith('jetson_') and 'plate' not in a + b:
                 continue                                 # NVIDIA's own assembly
             p, q = box_[a], box_[b]
             if min(p.xmax, q.xmax) - max(p.xmin, q.xmin) < .05 or min(p.ymax, q.ymax) - max(p.ymin, q.ymin) < .05 or min(p.zmax, q.zmax) - max(p.zmin, q.zmin) < .05:
@@ -194,6 +205,9 @@ def deck_view(meshes):
         ax.add_patch(plt.Circle((-y, x), R['posts']['d'] / 2, fc='#bbb', ec='#333'))
     for n in ('usb_teensy', 'usb_esp32'):
         q = wires.points(R['wires'][n]); ax.plot(-q[:, 1], q[:, 0], color='#1478c8', lw=4, alpha=.7)
+    for x, y, d, w, *_ in holes_for('middle'):
+        if w == 'Jetson':
+            ax.add_patch(plt.Circle((-y, x), 2.5, fc='white', ec='#333'))
     e = p['x'] / 2; J, T = B['jetson'], B['stack_base']
     ax.text(-J[1][1] + 3, J[0][0] + 3, 'Barrel plug, USB-C above it', ha='left', va='bottom', fontsize=9, color='white'); ax.text(-J[1][1] + 3, (J[0][0] + J[1][0]) / 2, 'Buttons', rotation=90, va='center', fontsize=9, color='white')
     q = wires.points(R['wires']['jetson_19v']); q = q[q[:, 2] > p['top']]; ax.plot(-q[:, 1], q[:, 0], color='#c62828', lw=4, alpha=.7)
@@ -323,6 +337,10 @@ def main():
             k = COLOR[c]; a.add(shape, name=n, color=cq.Color(*[v / 255 for v in (k + (255,))[:4]]))
         a.export(str(OUT / 'johnny5.step'))
     coupon('lidar_stl19p', LIDAR_HOLES, 2.8, (62, 58), 'LIDAR')
+    f = cq.Workplane('XY').box(102, 89, 2, centered=(True, True, False)).cut(box((78, 65, 9), (0, 0, 0))).edges('|Z').fillet(3)
+    f = f.faces('>Z').workplane(origin=(0, 0, 2)).pushPoints([(a, b) for a in (46, -46) for b in (39.5, -39.5)]).hole(2.9)
+    f = f.cut(cq.Workplane('XY').workplane(offset=1.4).center(0, -38.5).text('JETSON  92 x 79', 6, 1, halign='center', valign='center'))
+    (OUT / 'coupons').mkdir(parents=True, exist_ok=True); cq.exporters.export(f, str(OUT / 'coupons' / 'jetson_agx_orin.stl'), tolerance=.05)
     coupon('imu_bno085', IMU_HOLES, 2.8, (32, 30), 'IMU')
     coupon('camera_oak_d_pro', [(-VESA / 2, 0), (VESA / 2, 0)], 4.4, (90, 16), 'OAK-D PRO')
     rows = layout_check.checks(R, {n: t for n, (_, t) in m.items()}); picture(m); picture(m, True)

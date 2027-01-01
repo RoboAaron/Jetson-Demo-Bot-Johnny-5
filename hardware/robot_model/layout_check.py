@@ -63,14 +63,16 @@ def checks(R, meshes):
     add('LiDAR beam above the floor', f'{beam + WHEEL_R:.0f} mm ({(beam + WHEEL_R) / 25.4:.1f} in)', 'Things lower than this need the camera', None)
     add('Tallest thing under the LiDAR', f'{n}, {tip - tall[n]:.0f} mm below its tip', '5 mm or more', tip - tall[n] >= 5)
     add('Gap between middle and upper plates', f"{under(up) - mid['top']:.0f} mm", 'Jetson 71.65 + LiDAR 35 + 5 = 112 mm or more', under(up) - mid['top'] >= 111.65)
-    below = 40 + 22 + R['parts']['buck']['box'][2] + 1
+    below = 40 + 22 + R['parts']['buck']['box'][2] + 3
     lower_gap = under(mid) - lo['top']
-    add('Gap between lower and middle plates', f'{lower_gap:.0f} mm ({lower_gap / 25.4:.1f} in)', f'{below:.0f} mm or more: batteries 40, wires 22, buck converter 32, mounting 1', lower_gap >= below - .1)
+    add('Gap between lower and middle plates', f'{lower_gap:.0f} mm ({lower_gap / 25.4:.1f} in)', f'{below:.0f} mm or more: batteries 40, wires 22, buck converter 32, mounting 3', lower_gap >= below - .1)
     b = blocked(R, meshes); is_post = lambda k: k.startswith('post_')
     posts = set().union(*(v for k, v in b.items() if is_post(k)))
     other = {k: len(v - posts) / 10 for k, v in b.items() if not is_post(k) and len(v - posts) > 5}     # in line with a post costs nothing
     add('LiDAR view blocked by the posts', f'{len(posts) / 10:.0f} of 360 deg', 'Under 30 deg', len(posts) < 300)
     add('LiDAR view blocked by anything else', ', '.join(f'{k} {v:.0f} deg' for k, v in other.items()) or 'Nothing', 'Nothing', not other)
+    slen, smin, smax = R['parts']['jetson']['screw'], mid['t'] + 48, mid['t'] + 60          # thread is 45.6 to 48 above the deck, the cover's inside is at 66.3
+    add('Jetson screw length, under the head', f'{slen} mm', f"{smin:.0f} to {smax:.0f} mm for a {mid['t']:g} mm plate", smin <= slen <= smax)
     hx, hy = mid['x'] / 2 + .05, mid['y'] / 2 + .05
     past = [n for n, m in meshes.items() if (n.startswith('wire_') or 'plug' in n or n.startswith('jetson') or n in ('teensy_usb', 'esp32_usb')) and not n.startswith(('wire_motor', 'wire_hall'))
             and (np.abs(m.bounds[:, 0]).max() > hx or np.abs(m.bounds[:, 1]).max() > hy)]
