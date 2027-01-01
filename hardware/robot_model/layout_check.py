@@ -44,12 +44,10 @@ def blocked(R, meshes):
     return out
 
 
-def racking_hz(L, kg, rod, tube=None, panels=None):
+def racking_hz(L, kg, od, bore=0, rod=False, panels=None):
     """Sideways shake of a deck on four posts with perfectly stiff ends. Real joints are softer, so the real figure is lower."""
-    root = rod * .8                                                             # thread root
-    ei = E_STEEL * np.pi * root ** 4 / 64
-    if tube:
-        ei += E_ALU * np.pi * (tube[0] ** 4 - tube[1] ** 4) / 64
+    d = od * .8 if rod else od                                                  # a threaded rod is only as thick as its thread root
+    ei = (E_STEEL if rod else E_ALU) * np.pi * (d ** 4 - bore ** 4) / 64
     k = 4 * 12 * ei / L ** 3                                                    # N/mm
     if panels:
         k += 2 * G_LEXAN * panels['t'] * (panels['x'] - panels['slot'][0]) / L  # shear of the part beside the slot
@@ -68,7 +66,7 @@ def checks(R, meshes):
     below = 40 + 22 + R['parts']['buck']['box'][2] + 1
     lower_gap = under(mid) - lo['top']
     add('Gap between lower and middle plates', f'{lower_gap:.0f} mm ({lower_gap / 25.4:.1f} in)', f'{below:.0f} mm or more: batteries 40, wires 22, buck converter 32, mounting 1', lower_gap >= below - .1)
-    b = blocked(R, meshes); is_post = lambda k: k.startswith(('rod', 'tube'))
+    b = blocked(R, meshes); is_post = lambda k: k.startswith('post_')
     posts = set().union(*(v for k, v in b.items() if is_post(k)))
     other = {k: len(v - posts) / 10 for k, v in b.items() if not is_post(k) and len(v - posts) > 5}     # in line with a post costs nothing
     add('LiDAR view blocked by the posts', f'{len(posts) / 10:.0f} of 360 deg', 'Under 30 deg', len(posts) < 300)
@@ -87,11 +85,11 @@ def checks(R, meshes):
     add('Depth with bumpers off', f"{lo['x'] / 25.4:.1f} in", 'Measure the inside of your bag', None)
     g = {n: k for n, k, *_ in m}; top = sum(v for k, v in g.items() if k in ('plate_upper', 'mast', 'camera', 'lidar'))
     midg = top + sum(v for k, v in g.items() if k in ('plate_middle', 'jetson', 'esc', 'stack', 'buck'))
-    r = R['rods']; tube = (r['tube'], r['tube_id'])
+    od = R['posts']['d']
     lb, ub = under(mid) - lo['top'], under(up) - mid['top']
-    for what, hz in (('lower bay, bare rods', racking_hz(lb, midg / 1000, r['d'])), ('lower bay, rods in tubes', racking_hz(lb, midg / 1000, r['d'], tube)),
-                     ('lower bay, tubes and side panels', racking_hz(lb, midg / 1000, r['d'], tube, R['panels'])),
-                     ('upper bay, bare rods', racking_hz(ub, top / 1000, r['d'])), ('upper bay, rods in tubes', racking_hz(ub, top / 1000, r['d'], tube))):
-        last = what.endswith(('panels', 'upper bay, rods in tubes'))
+    for what, hz in (('lower bay, old bare 1/4 in rods', racking_hz(lb, midg / 1000, 6.35, rod=True)), ('lower bay, posts', racking_hz(lb, midg / 1000, od, 5.1)),
+                     ('lower bay, posts and side panels', racking_hz(lb, midg / 1000, od, 5.1, panels=R['panels'])),
+                     ('upper bay, old bare 1/4 in rods', racking_hz(ub, top / 1000, 6.35, rod=True)), ('upper bay, posts', racking_hz(ub, top / 1000, od, 5.1))):
+        last = 'old' not in what
         add(f'Deck sway, {what}', f'{hz:.0f} Hz at best', 'Above 100 Hz' if last else 'For comparison', hz > 100 if last else None)
     return rows

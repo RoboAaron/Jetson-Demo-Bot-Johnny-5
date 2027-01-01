@@ -21,10 +21,10 @@ Checked for overlaps, wire space, LiDAR view, balance and stiffness by calculati
 
 | Gap | Needs | In the model |
 |---|---|---|
-| Lower to middle | **95 mm (3.7 in):** batteries 40, wires 22, buck converter about 32, mounting 1 | 95 mm |
-| Middle to upper | **112 mm (4.4 in):** Jetson 71.65, LiDAR 35, spare 5 | 160 mm |
+| Lower to middle | **95 mm (3.7 in):** batteries 40, wires 22, buck converter about 32, mounting 1 | 4 in posts, 101.6 mm |
+| Middle to upper | **112 mm (4.4 in):** Jetson 71.65, LiDAR 35, spare 5 | 6 in posts, 152.4 mm |
 
-- An earlier version had 137 mm in the lower gap. That was a guess: the middle plate was put as high as the LiDAR allows.
+- Ready-made lengths are used so nothing needs cutting. Check that they can be bought before ordering plates.
 - The wire runs also fit with the lower gap at 112 and 135 mm. At 83 mm five of them do not, unless the buck converter moves from above the battery.
 - A higher middle plate helps balance and stiffens the upper bay. A lower one leaves more room over the Jetson.
 
@@ -45,7 +45,10 @@ suspect.** Four M6 or 1/4 in rods would let the decks sway sideways at roughly 4
 a guessed rod size, not a finding.
 
 - **Test it first, on the wood robot:** brace the sides of the lower bay (tape and thin plywood will do), then repeat one normal floor run and compare the 500 Hz recordings.
-- Metal build: put each rod inside a 10 mm aluminum tube, clamped between the plates.
+- **Metal build: 1/2 in round aluminum standoffs, threaded 1/4-20 at both ends, instead of rod.** About four times the sway frequency of bare 1/4 in rod, cleaner looking,
+  and equal lengths keep the decks parallel. A short stud joins lower and upper posts through the middle plate, and button head screws hold the outer plates.
+  The top plate then comes off on its own. Use at least 3/8 in of thread in each end, and blue threadlocker.
+- Second choice: 1/4 in rod inside 1/2 in aluminum tube. This can also be tried on the wood robot now.
 - Close the left and right sides of the lower bay with 3 mm Lexan. It stops fore/aft sway and covers the power parts. Not in the LiDAR gap.
 - Upper plate: 3 mm aluminum, not 6 mm Lexan. It bends about a quarter as much and weighs about 37 g more. The mast pulls on this plate.
 - Tie the mast clamp to the two front posts. The 22 Hz shake may be the mast on its base.
@@ -89,7 +92,7 @@ wire hits a part, bends too tightly, misses its hole or overlaps another wire.
 
 ## Decide or measure before drilling
 
-1. Real height of each deck, rod size and rod positions.
+1. Real height of each deck, and where the corner posts go.
 2. Bumpers that come off, or 7 in plates. Measure the inside of the bag.
 3. Which sides of the Jetson take in and blow out air. The Teensy stack is about 10 mm in front of it.
 4. Outer size and screw holes of the motor controller, axle clamps, buck converter, bus bars, fuses, switch and mast clamp. Screw holes of the Jetson.

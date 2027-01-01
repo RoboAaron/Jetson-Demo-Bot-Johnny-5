@@ -10,26 +10,26 @@ Cut length = drawn path + 15% + 60 mm for terminals and a service loop. **Cut on
 |---|---|---|---|---|---|
 | Battery to battery | Battery A plus | Battery B minus | 1 x 10 AWG | Battery's own lead, do not shorten | Stays on its level |
 | Pack plus | Battery B plus | Main fuse and XT90-S | 1 x 10 AWG | Battery's own lead, do not shorten | Stays on its level |
-| Main plus | Main fuse and XT90-S | Bus bar plus | 1 x 10 AWG | 120 mm (5 in) | Stays on its level |
+| Main plus | Main fuse and XT90-S | Bus bar plus | 1 x 10 AWG | 130 mm (5 in) | Stays on its level |
 | Pack minus | Battery A minus | Bus bar minus | 1 x 10 AWG | Battery's own lead, do not shorten | Stays on its level |
-| Motor controller plus | Bus bar plus | 60 A fuse | 1 x 12 AWG | 150 mm (6 in) | Stays on its level |
-| Motor controller plus | 60 A fuse | Motor controller | 1 x 12 AWG | 160 mm (6 in) | Stays on its level |
+| Motor controller plus | Bus bar plus | 60 A fuse | 1 x 12 AWG | 160 mm (6 in) | Stays on its level |
+| Motor controller plus | 60 A fuse | Motor controller | 1 x 12 AWG | 170 mm (7 in) | Stays on its level |
 | Motor controller minus | Bus bar minus | Motor controller | 1 x 12 AWG | 120 mm (5 in) | Stays on its level |
 | Buck converter input with 10 A inline fuse | Bus bars | Buck converter | 2 x 16 AWG, twisted | 120 mm (5 in) | Stays on its level |
 | Jetson 19 V | Buck converter | Jetson, right side | 2 x 16 AWG, twisted | 140 mm (6 in) | middle plate |
-| Left motor phases | Motor controller | Left axle | 3 x 16 AWG, twisted | 180 mm (7 in) | Stays on its level |
-| Right motor phases | Motor controller | Right axle | 3 x 16 AWG, twisted | 270 mm (11 in) | Stays on its level |
-| Left motor Hall | Motor controller, left side | Left axle | 5 x 24-26 AWG, twisted | 220 mm (9 in) | Stays on its level |
+| Left motor phases | Motor controller | Left axle | 3 x 16 AWG, twisted | 190 mm (7 in) | Stays on its level |
+| Right motor phases | Motor controller | Right axle | 3 x 16 AWG, twisted | 280 mm (11 in) | Stays on its level |
+| Left motor Hall | Motor controller, left side | Left axle | 5 x 24-26 AWG, twisted | 230 mm (9 in) | Stays on its level |
 | Right motor Hall | Motor controller, right side | Right axle | 5 x 24-26 AWG, twisted | 250 mm (10 in) | Stays on its level |
 | Left motor controller signals | Motor controller, left side | Left isolator | 4 x 24-26 AWG, twisted | 310 mm (12 in) | middle plate |
 | Right motor controller signals | Motor controller, right side | Right isolator | 4 x 24-26 AWG, twisted | 420 mm (17 in) | middle plate |
-| IMU | IMU | Teensy terminals | 6 x 24-26 AWG, twisted | 310 mm (12 in) | lower plate, middle plate |
+| IMU | IMU | Teensy terminals | 6 x 24-26 AWG, twisted | 320 mm (13 in) | lower plate, middle plate |
 | Teensy 5 V (planned) | 5 V converter | Teensy terminals | 2 x 18 AWG, twisted | 140 mm (6 in) | middle plate |
 | Teensy USB | Jetson, left side | Teensy | USB cable | 200 mm (8 in) | Stays on its level |
-| LiDAR | LiDAR | Jetson, left side, through its USB board | 4 x 24-26 AWG, twisted | 350 mm (14 in) | Stays on its level |
-| Microphone USB | Microphone | Jetson, left side | USB cable | 350 mm (14 in) | upper plate |
-| Camera USB | Mast | Jetson, right side | USB cable | 450 mm (18 in) | upper plate |
-| Stop button (planned) | Stop button | Main fuse area | 2 x 18 AWG, twisted | 550 mm (22 in) | middle plate, upper plate |
+| LiDAR | LiDAR | Jetson, left side, through its USB board | 4 x 24-26 AWG, twisted | 320 mm (13 in) | Stays on its level |
+| Microphone USB | Microphone | Jetson, left side | USB cable | 330 mm (13 in) | upper plate |
+| Camera USB | Mast | Jetson, right side | USB cable | 430 mm (17 in) | upper plate |
+| Stop button (planned) | Stop button | Main fuse area | 2 x 18 AWG, twisted | 530 mm (21 in) | middle plate, upper plate |
 
 ## Cable holes
 
@@ -42,7 +42,7 @@ All are 19 mm (3/4 in) with a rubber grommet, so one step bit does them all. x i
 | middle | 66, 62 | Left motor controller signals, Teensy 5 V |
 | middle | 66, -62 | Right motor controller signals |
 | middle | -57, -76 | 19 V to the Jetson |
-| middle | 77, -77 | Stop button |
-| upper | 77, -77 | Stop button |
-| upper | -76.3, 76.3 | Microphone |
-| upper | -77, -77 | Camera |
+| middle | 75, -75 | Stop button |
+| upper | 75, -75 | Stop button |
+| upper | -75, 75 | Microphone |
+| upper | -75, -75 | Camera |

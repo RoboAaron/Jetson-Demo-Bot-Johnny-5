@@ -10,15 +10,15 @@
 #   unknown   = no usable size yet, so it is not drawn
 
 plates:   # x, y are the plate's size. top = height of the top surface
-  lower:  {x: 203.2, y: 203.2, t: 3.0, top: -20.0, material: "3 mm aluminum", material_status: decided, place: estimate, note: "Batteries. Height is a guess that puts the batteries at axle height"}
-  middle: {x: 203.2, y: 203.2, t: 3.0, top: 78.0, material: "3 mm aluminum", material_status: not decided, place: estimate, note: "Computers on top, power parts below. Height is a guess: batteries 40 + wires 22 + buck converter 32 + mounting 1"}
+  lower:  {x: 203.2, y: 203.2, t: 3.0, top: -18.7, material: "3 mm aluminum", material_status: decided, place: estimate, note: "Batteries. Height is a guess that puts the batteries at axle height"}
+  middle: {x: 203.2, y: 203.2, t: 3.0, top: 85.9, material: "3 mm aluminum", material_status: not decided, place: estimate, note: "Computers on top, power parts below. Height comes from 4 in posts below and 6 in posts above. Batteries 40 + wires 22 + buck converter 32 + mounting 1 need 95 mm"}
   upper:  {x: 203.2, y: 203.2, t: 3.0, top: 241.3, material: "3 mm aluminum", material_status: not decided, place: measured, note: "Mast on top, LiDAR hanging below. Aluminum is proposed: 6 mm Lexan bends about 4 times as much under the mast. Top is 9.5 in above the axle"}
 
 bumper: 25   # mm of foam and cover, front and back. Must come off for a carry-on
 
 # Holes to drill. pattern = are the hole sizes and spacing trusted, place = is the position on the plate trusted
 holes:
-  - {plate: [lower, middle, upper], for: threaded rods, d: 6.5, at: [[89, 89], [89, -89], [-89, 89], [-89, -89]], pattern: estimate, place: estimate}
+  - {plate: [lower, middle, upper], for: corner posts, d: 6.6, at: [[89, 89], [89, -89], [-89, 89], [-89, -89]], pattern: estimate, place: estimate}
   - {plate: [middle], for: Teensy stack, d: 4.0, from: stack, pattern: design, place: estimate}
   - {plate: [upper], for: LiDAR, d: 2.8, from: lidar, pattern: datasheet, place: estimate}
   - {plate: [lower], for: IMU, d: 2.8, from: imu, pattern: datasheet, place: estimate}
@@ -37,8 +37,8 @@ parts:
   esc: {name: "Flipsky Dual Mini FSESC6.7", kind: box, box: [66.8, 79.8, 17.8], at: [-11.6, 42, "middle.under-12.9"], size: datasheet, place: estimate, g: 179, note: "Under the middle plate. Battery leads face the rear, motor leads the front, signal plugs left and right. Four corner screw holes, spacing not known (roughly 71 x 41 mm from an illustration, do not drill from it)"}
   buck: {name: "Buck converter 30-60 V to 19 V, 10 A", kind: box, box: [74, 74, 32], at: [-8, -47, "middle.under-17"], size: estimate, place: estimate, g: 224, note: "Size from shop listings of the same type. Measure it, with its screw holes"}
   bus_bars: {name: "RECOIL bus bars", kind: box, box: [30, 130, 35], at: [-83, 0, "middle.under-17.5"], size: estimate, place: estimate, note: "Size is a guess, no drawing found. Studs face down"}
-  main_fuse: {name: "Main fuse and XT90-S", kind: box, box: [40, 36, 25], at: [-64, -72, "lower.top+12.5"], size: estimate, place: estimate, note: "Space kept free. Main fuse not bought yet"}
-  esc_fuse: {name: "60 A fuse", kind: box, box: [40, 36, 25], at: [-64, 72, "lower.top+12.5"], size: estimate, place: estimate, g: 57, note: "Size is a guess"}
+  main_fuse: {name: "Main fuse and XT90-S", kind: box, box: [36, 36, 25], at: [-64, -72, "lower.top+12.5"], size: estimate, place: estimate, note: "Space kept free. Main fuse not bought yet"}
+  esc_fuse: {name: "60 A fuse", kind: box, box: [36, 36, 25], at: [-64, 72, "lower.top+12.5"], size: estimate, place: estimate, g: 57, note: "Size is a guess"}
   clamp_left: {name: "Motor axle clamp, left", kind: box, box: [50, 36, 34], at: [0, 82, 0], size: estimate, place: estimate, g: 171, note: "Size is a guess"}
   clamp_right: {name: "Motor axle clamp, right", kind: box, box: [50, 36, 34], at: [0, -82, 0], size: estimate, place: estimate, g: 171, note: "Size is a guess"}
   converter_5v: {name: "5 V converter for the Teensy", kind: box, box: [40, 40, 20], at: [72, 30, "middle.under-12"], size: estimate, place: estimate, note: "Not bought yet. Space kept free"}
@@ -49,7 +49,7 @@ parts:
   camera: {name: "Luxonis OAK-D Pro", kind: camera, at: [82, 0, 1610], size: datasheet, place: estimate, g: 89, note: "Off the robot for now. Bracket not drawn"}
   lidar: {name: "LDROBOT STL-19P LiDAR", kind: lidar, at: [0, 0, "upper.under"], size: datasheet, place: estimate, g: 45, note: "Upside down under the upper plate, over the axle. Check which way its arrow points"}
 
-rods: {d: 6, tube: 10, tube_id: 6.5, size: estimate, place: estimate, note: "Four threaded rods inside 10 mm aluminum tubes. The tubes are proposed. Rod size and corner position not measured"}
+posts: {d: 12.7, size: design, place: estimate, note: "Proposed: 1/2 in round aluminum standoffs, threaded 1/4-20 at both ends. 4 in below, 6 in above. Replace the threaded rod. A short stud joins them through the middle plate"}
 
 panels: {t: 3.0, x: 150, y: 98.6, slot: [70, 45], size: design, place: estimate, note: "Proposed 3 mm Lexan sides on the lower bay only. They stop the decks swaying and cover the power parts"}
 
@@ -69,10 +69,10 @@ cable_holes:
   - {plate: middle, at: [66, 62],      inside: 14, for: "Left motor controller signals, Teensy 5 V"}
   - {plate: middle, at: [66, -62],     inside: 14, for: Right motor controller signals}
   - {plate: middle, at: [-57, -76],    inside: 14, for: 19 V to the Jetson}
-  - {plate: middle, at: [77, -77],     inside: 14, for: Stop button}
-  - {plate: upper,  at: [77, -77],     inside: 14, for: Stop button}
-  - {plate: upper,  at: [-76.3, 76.3], inside: 14, for: Microphone}
-  - {plate: upper,  at: [-77, -77],    inside: 14, for: Camera}
+  - {plate: middle, at: [75, -75],     inside: 14, for: Stop button}
+  - {plate: upper,  at: [75, -75],     inside: 14, for: Stop button}
+  - {plate: upper,  at: [-75, 75],   inside: 14, for: Microphone}
+  - {plate: upper,  at: [-75, -75],   inside: 14, for: Camera}
 
 # wire = AWG or usb, n = wires in the bundle. Paths run between corners, which are rounded to at least 3 wire diameters
 wires:
@@ -94,7 +94,7 @@ wires:
   imu:         {name: IMU, from: IMU, to: Teensy terminals, group: signal, wire: 26, n: 6, path: [[14, 0, "lower.under-4"], [90, 0, "lower.under-4"], [90, 0, "middle.top+16"], [72, 0, "middle.top+16"]]}
   teensy_5v:   {name: Teensy 5 V, from: 5 V converter, to: Teensy terminals, group: signal, planned: true, wire: 18, n: 2, path: [[70, 50, "middle.under-12"], [70, 62, "middle.under-12"], [70, 62, "middle.top+18"], [72, 38, "middle.top+18"]]}
   usb_teensy:  {name: Teensy USB, from: "Jetson, left side", to: Teensy, group: signal, wire: usb, n: 1, path: [[-20, 56, "middle.top+15"], [-20, 84, "middle.top+15"], [48, 84, "middle.top+22"], [48, 48, "middle.top+22"]]}
-  lidar:       {name: LiDAR, from: LiDAR, to: "Jetson, left side, through its USB board", group: signal, wire: 26, n: 4, path: [[-24, 24, "upper.under-5"], [-73, 73, "upper.under-5"], [-73, 73, "middle.top+14"], [-50, 73, "middle.top+14"], [-50, 56, "middle.top+14"]]}
-  usb_mic:     {name: Microphone USB, from: Microphone, to: "Jetson, left side", group: signal, wire: usb, n: 1, path: [[-50, 30, "upper.top+18"], [-79, 79, "upper.top+18"], [-79, 79, "middle.top+36"], [-35, 79, "middle.top+36"], [-35, 56, "middle.top+36"]]}
-  usb_camera:  {name: Camera USB, from: Mast, to: "Jetson, right side", group: signal, wire: usb, n: 1, path: [[45, -25, "upper.top+18"], [-79, -79, "upper.top+18"], [-79, -79, "middle.top+36"], [-30, -79, "middle.top+36"], [-30, -56, "middle.top+36"]]}
-  stop_button: {name: Stop button, from: Stop button, to: Main fuse area, group: signal, planned: true, wire: 18, n: 2, path: [[30, -55, "upper.top+12"], [79, -79, "upper.top+12"], [79, -79, "middle.under-46"], [-40, -91, "middle.under-46"], [-50, -80, "lower.top+27"]]}
+  lidar:       {name: LiDAR, from: LiDAR, to: "Jetson, left side, through its USB board", group: signal, wire: 26, n: 4, path: [[-24, 24, "upper.under-5"], [-69, 69, "upper.under-5"], [-69, 69, "middle.top+14"], [-50, 69, "middle.top+14"], [-50, 56, "middle.top+14"]]}
+  usb_mic:     {name: Microphone USB, from: Microphone, to: "Jetson, left side", group: signal, wire: usb, n: 1, path: [[-50, 30, "upper.top+18"], [-75, 75, "upper.top+18"], [-75, 75, "middle.top+36"], [-35, 75, "middle.top+36"], [-35, 56, "middle.top+36"]]}
+  usb_camera:  {name: Camera USB, from: Mast, to: "Jetson, right side", group: signal, wire: usb, n: 1, path: [[45, -25, "upper.top+18"], [-75, -75, "upper.top+18"], [-75, -75, "middle.top+36"], [-30, -75, "middle.top+36"], [-30, -56, "middle.top+36"]]}
+  stop_button: {name: Stop button, from: Stop button, to: Main fuse area, group: signal, planned: true, wire: 18, n: 2, path: [[30, -55, "upper.top+12"], [75, -75, "upper.top+12"], [75, -75, "middle.under-46"], [-40, -91, "middle.under-46"], [-50, -80, "lower.top+27"]]}

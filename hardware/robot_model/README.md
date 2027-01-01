@@ -44,7 +44,8 @@ To move a deck, change its `top`. Parts and wires are placed from the decks, so 
 
 1. Change the number in `robot.yaml` and set its status to `measured`.
 2. When a part's hole pattern is known, add it under `holes` and delete it from `missing`.
-3. Run `build.py`. It must say `overlaps: none`.
+3. Run `build.py`. It must say `overlaps: none` and `wires: all fit`.
+4. Commit and push, then replace the copies in the Google Drive folder `Johnny 5/CAD`. The repo is the master copy.
 
 The printed Teensy stack is read straight from [`../electronics_stack`](../electronics_stack/README.md), so there is only one copy of it.
 

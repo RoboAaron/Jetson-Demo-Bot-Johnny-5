@@ -83,13 +83,11 @@ def solids():
     out = {}
     for n, p in R['plates'].items():
         out[f'plate_{n}'] = ('plates', 'lexan' if 'Lexan' in p['material'] else 'plate', plate(n))
-    low = R['plates']['lower']; top = R['plates']['upper']['top']
-    z0 = low['top'] - low['t'] - 8
-    for i, (x, y) in enumerate(R['holes'][0]['at']):
-        q = R['rods']; out[f'rod_{i + 1}'] = ('frame', 'metal', cyl(q['d'], top + 8 - z0, (x, y, z0)))
-        for bay, a, b in (('low', 'lower', 'middle'), ('high', 'middle', 'upper')):
-            z = R['plates'][a]['top']; h = layout_check.under(R['plates'][b]) - z
-            out[f'tube_{bay}_{i + 1}'] = ('frame', 'plate', cyl(q['tube'], h, (x, y, z)).cut(cyl(q['tube_id'], h, (x, y, z))))
+    low = R['plates']['lower']
+    for bay, a, b in (('low', 'lower', 'middle'), ('high', 'middle', 'upper')):
+        z = R['plates'][a]['top']; h = layout_check.under(R['plates'][b]) - z
+        for i, (x, y) in enumerate(R['holes'][0]['at']):
+            out[f'post_{bay}_{i + 1}'] = ('frame', 'plate', cyl(R['posts']['d'], h, (x, y, z)).cut(cyl(5.1, h, (x, y, z))))      # 5.1 is the 1/4-20 tap drill
     q = R['panels']; h = layout_check.under(R['plates']['middle']) - low['top']
     for side, s in (('left', 1), ('right', -1)):
         y = s * (q['y'] + q['t'] / 2)
@@ -197,7 +195,7 @@ def parts_md(rows):
     for n, p in R['plates'].items():
         L.append(f"| {n} | {p['x']:g} x {p['y']:g} mm (8 x 8 in) | {p['material']} | {'Yes' if p['material_status'] == 'decided' else '**No**'} | {p['top']:g} mm, {p['place']} |")
     L += ['', '## In the model', '', '| Part | Size from | Position from | Weight | Note |', '|---|---|---|---|---|']
-    for p in list(R['parts'].values()) + [dict(R['rods'], name='Threaded rods and tubes (4)'), dict(R['panels'], name='Lexan side panels (2)')]:
+    for p in list(R['parts'].values()) + [dict(R['posts'], name='Corner posts (8)'), dict(R['panels'], name='Lexan side panels (2)')]:
         f = lambda v: f'**{v}**' if v not in TRUSTED else v
         L.append(f"| {p['name']} | {f(p['size'])} | {f(p['place'])} | {str(p['g']) + ' g' if 'g' in p else 'about ' + str(p['g_guess']) + ' g, **guess**' if 'g_guess' in p else ''} | {p.get('note', '')} |")
     L += ['', '## Not drawn yet', '', '| Part | Planned place | Weight | Needed |', '|---|---|---|---|']
