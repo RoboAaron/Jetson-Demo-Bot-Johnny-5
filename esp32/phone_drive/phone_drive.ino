@@ -57,12 +57,14 @@ static esp_err_t onSocket(httpd_req_t* req) {
 
     char line[64], status[64] = "";
     PhoneResult r;
+    bool heldBackNeedsRelease = false;
     {
         std::lock_guard<std::mutex> hold(g_lock);
         const unsigned long now = millis();
         r = phone_link_message(&g_link, httpd_req_to_sockfd(req), (const char*)buf, now, line, sizeof(line));
+        heldBackNeedsRelease = (r == PHONE_HELD_BACK && g_link.need_release);
         static uint8_t n = 0;
-        if ((r == PHONE_SEND || r == PHONE_HELD_BACK) && buf[0] == 'D' && ++n % 5 == 0) {
+        if (!heldBackNeedsRelease && (r == PHONE_SEND || r == PHONE_HELD_BACK) && buf[0] == 'D' && ++n % 5 == 0) {
             const char* sent_ms = strchr((const char*)buf + 2, ',') + 1;
             const int digits = (int)strcspn(sent_ms, ",");
             if (g_battery.seen && now - g_battery.last_ms < BATLINK_STALE_MS) {
@@ -80,6 +82,7 @@ static esp_err_t onSocket(httpd_req_t* req) {
     if (r == PHONE_HELLO) return reply(req, "OK");
     if (r == PHONE_NO_KEY) return reply(req, "N");
     if (r == PHONE_BUSY) return reply(req, "B");
+    if (heldBackNeedsRelease) return reply(req, "H");
     return status[0] ? reply(req, status) : ESP_OK;
 }
 
@@ -115,6 +118,7 @@ void setup() {
 
     const bool wifi = WiFi.softAP(WIFI_NAME, g_password.c_str(), 6, 0, 2);
     WiFi.setSleep(false);
+    WiFi.setTxPower(WIFI_POWER_11dBm);
 
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.max_open_sockets = 6;

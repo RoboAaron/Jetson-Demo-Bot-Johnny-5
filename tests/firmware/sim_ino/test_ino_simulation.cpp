@@ -1078,14 +1078,16 @@ static bool test_wheel_overspeed_latches_per_wheel() {
     step_world(10, 0.0f);
     CHECK(motorOutputEnabled);
 
-    // Opposite spin averages to 0 but must still trip, on the second sample
+    // Opposite spin averages to 0 but must still trip on the WHEEL_OVERSPEED_CONFIRM_SAMPLES-th sample
     inject_wheel_speeds(0.0f, 0.0f);
     step_world(10, 0.0f);
     sim::clear_tx();
-    inject_wheel_speeds(2.1f, -2.1f);
-    step_world(10, 0.0f);
-    CHECK(motorOutputEnabled);
-    CHECK(avgVelocity == 0.0f);
+    for (unsigned int i = 1; i < WHEEL_OVERSPEED_CONFIRM_SAMPLES; ++i) {
+        inject_wheel_speeds(2.1f, -2.1f);
+        step_world(10, 0.0f);
+        CHECK(motorOutputEnabled);
+        CHECK(avgVelocity == 0.0f);
+    }
     inject_wheel_speeds(2.1f, -2.1f);
     step_world(10, 0.0f);
     CHECK(!motorOutputEnabled);
@@ -1106,7 +1108,13 @@ static bool test_wheel_overspeed_latches_per_wheel() {
     CHECK(motorOutputEnabled);
 
     // Right wheel alone
-    for (int i = 0; i < 2; ++i) { inject_wheel_speeds(0.0f, -2.5f); step_world(10, 0.0f); }
+    for (unsigned int i = 1; i < WHEEL_OVERSPEED_CONFIRM_SAMPLES; ++i) {
+        inject_wheel_speeds(0.0f, -2.5f);
+        step_world(10, 0.0f);
+        CHECK(motorOutputEnabled);
+    }
+    inject_wheel_speeds(0.0f, -2.5f);
+    step_world(10, 0.0f);
     CHECK(!motorOutputEnabled);
     CHECK((faultLatchState.active_faults & FAULT_OVERSPEED) != 0);
     return true;
@@ -2160,6 +2168,67 @@ static bool test_drive_ramp_reverses_only_after_stopping() {
     return true;
 }
 
+static bool test_yaw_gyro_damping_opposes_spin() {
+    arm_set_c();
+    yawSetpoint = yaw;
+    driveTurnRate = 0.0f;
+    // BNO085 upside down: negative gyroYawRaw means CCW (+yaw) spin -> damping must oppose with negative yawOutput.
+    gyroYawRaw = -0.5f;  // ~28.6 deg/s CCW
+    runAngleControlISR();
+    const double expectCcw = -YAW_RATE_DAMPING_A_PER_DPS * (0.5f * (180.0f / PI));
+    CHECK(std::fabs(pidYawOutput) < 1e-4);
+    CHECK(yawOutput < -0.4 && std::fabs(yawOutput - expectCcw) < 0.02);
+
+    // Opposite (CW) spin -> positive gyroYawRaw -> positive opposing yawOutput; skipped PID tick does not stack damping.
+    gyroYawRaw = 0.5f;
+    runAngleControlISR();
+    runAngleControlISR();
+    CHECK(std::fabs(pidYawOutput) < 1e-4);
+    CHECK(yawOutput > 0.4 && std::fabs(yawOutput + expectCcw) < 0.02);
+
+    // Clean up yaw state before disarming.
+    gyroYawRaw = 0.0f;
+    runAngleControlISR();
+    CHECK(std::fabs(yawOutput) < 0.02);
+    return leave_set_c();
+}
+
+static bool test_phone_stop_latches_final_rest_spot_without_rollback() {
+    arm_set_c();
+    unsigned n = 0;
+    phone_say(11, n, 0, 0);
+    idle(20);
+    hold(11, &n, 100, 0, 1200);
+    CHECK(driveSpeed > 0.05f);
+
+    // Release while wheels are already rolling forward at 0.15 m/s; keep coasting ~200 ms while braking.
+    for (int i = 0; i < 6; ++i) {
+        inject_wheel_speeds(0.15f, 0.15f);
+        step_world(10, baseSetpoint);
+        step_world(10, baseSetpoint);
+    }
+    phone_say(11, n, 0, 0);
+    for (int i = 0; i < 10; ++i) {
+        inject_wheel_speeds(0.15f, 0.15f);
+        step_world(10, baseSetpoint);
+        step_world(10, baseSetpoint);
+    }
+    CHECK(motorOutputEnabled);
+    CHECK(driveSpeed == 0.0f);
+    CHECK(driveBrakingToStop);
+
+    // Slow down to rest at the new spot; stop target must re-latch there with ~0 error.
+    for (int i = 0; i < 12; ++i) {
+        inject_wheel_speeds(0.0f, 0.0f);
+        step_world(10, baseSetpoint);
+        step_world(10, baseSetpoint);
+    }
+    CHECK(motorOutputEnabled);
+    CHECK(!driveBrakingToStop);
+    CHECK(std::fabs(positionHold.error_m) < 0.01f);
+    return leave_set_c();
+}
+
 int main() {
     std::printf("=== PC .ino Simulation Tests ===\n\n");
     RUN_TEST(test_boot_clean_no_false_fault);
@@ -2216,6 +2285,8 @@ int main() {
     RUN_TEST(test_phone_and_usb_never_mix_and_arming_starts_clean);
     RUN_TEST(test_phone_turns_the_right_way_and_only_with_set_c);
     RUN_TEST(test_drive_ramp_reverses_only_after_stopping);
+    RUN_TEST(test_yaw_gyro_damping_opposes_spin);
+    RUN_TEST(test_phone_stop_latches_final_rest_spot_without_rollback);
 
     std::printf("\nResults: Total=%d Passed=%d Failed=%d\n",
                 g_run, g_run - g_failed, g_failed);

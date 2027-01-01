@@ -37,7 +37,7 @@ class Esp:
         async for m in s:
             r = self.ask(me, m.data); k += 1
             if r == 0: break
-            if r in (1, 2, 3): await s.send_str({1: 'OK', 2: 'N', 3: 'B'}[r])
+            if r in (1, 2, 3, 4): await s.send_str({1: 'OK', 2: 'N', 3: 'B', 4: 'H'}[r])
             elif k % 5 == 0 and m.data[0] == 'D': await s.send_str(f"S,{m.data.split(',')[2]},37.4,1,0")
         self.ask(me, 'CLOSE')
         return s
@@ -130,7 +130,26 @@ def test_frozen_page_then_catch_up(exe):
         await page.evaluate("()=>{const e=performance.now()+800;while(performance.now()<e);}")  # the phone hangs, finger down
         t = time.monotonic(); await asyncio.sleep(.4)
         assert moving(esp.cmds(t)) == [], 'must let go and press again'
+        assert 'Signal stalled' in await page.inner_text('#state')
+        assert not await page.get_by_role('button', name='Forward').evaluate("b=>b.classList.contains('on')")
         await touch('End'); await asyncio.sleep(.1); await touch('Start', 'Forward'); await asyncio.sleep(.2); assert esp.cmds(0)[-1] == (100, 0)
+    with_phone(exe, check)
+
+
+def test_opposing_buttons_cancel_and_do_not_resume_on_single_release(exe):
+    async def check(esp, page, touch, *_):
+        await touch('Start', 'Forward'); await asyncio.sleep(.2)
+        assert esp.cmds(0)[-1] == (100, 0)
+        t = time.monotonic()
+        await touch('Start', 'Forward', 'Back'); await asyncio.sleep(.2)
+        assert esp.cmds(t)[-1] == (0, 0)
+        assert not await page.get_by_role('button', name='Forward').evaluate("b=>b.classList.contains('on')")
+        assert not await page.get_by_role('button', name='Back').evaluate("b=>b.classList.contains('on')")
+        # Release Back while keeping Forward finger down: must NOT resume Forward.
+        t = time.monotonic()
+        await touch('Move', 'Forward'); await asyncio.sleep(.25)
+        assert moving(esp.cmds(t)) == []
+        await touch('End')
     with_phone(exe, check)
 
 

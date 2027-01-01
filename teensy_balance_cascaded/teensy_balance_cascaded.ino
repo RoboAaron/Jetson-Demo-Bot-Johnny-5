@@ -138,14 +138,16 @@ PID balancePID(&pidAngleInput, &pidAngleOutput, &pidAngleSetpoint, Kp, Ki, 0.0, 
 // YAW CONTROL: Prevents unwanted rotation (from single-loop)
 double yawSetpoint = 0.0;    // Target yaw angle (degrees) - initialized when balancing starts
 double yawInput;             // Current yaw angle (degrees)
-double yawOutput;            // Yaw PID output: differential current (Amps)
+double pidYawOutput = 0.0;   // Raw yaw PID output before gyro rate damping (Amps)
+volatile float yawOutput = 0.0f;  // Final yaw differential current after damping & clamp (Amps, atomic 32-bit)
+const float YAW_RATE_DAMPING_A_PER_DPS = 0.020f;  // Gyro yaw-rate damping (~zeta 0.85)
 
 // Yaw PID Gains - DISABLED BY DEFAULT
 double Kp_yaw = 0.0;   // Proportional gain for yaw (0 = disabled)
 double Ki_yaw = 0.0;   // Integral gain for yaw (0 = disabled)
 double Kd_yaw = 0.0;   // Derivative gain for yaw (0 = disabled)
 
-PID yawPID(&yawInput, &yawOutput, &yawSetpoint, Kp_yaw, Ki_yaw, Kd_yaw, DIRECT);
+PID yawPID(&yawInput, &pidYawOutput, &yawSetpoint, Kp_yaw, Ki_yaw, Kd_yaw, DIRECT);
 bool yawControlEnabled = false;  // DISABLED BY DEFAULT
 
 // Velocity measurement from encoders
@@ -223,7 +225,9 @@ static DriveLink phoneDrive = {};
 enum DriveOwner : uint8_t { DRIVER_NONE = 0, DRIVER_PHONE, DRIVER_USB };
 static DriveOwner driveOwner = DRIVER_NONE;
 static float driveSpeed = 0.0f;     // m/s asked of position hold right now, after the ramp
-static float driveTurnRate = 0.0f;  // rad/s, + left. Phone only: STEER= on USB is still ignored
+static volatile float driveTurnRate = 0.0f;  // rad/s, + left. Phone only: STEER= on USB is still ignored
+static bool driveBrakingToStop = false;
+static float driveBrakeDir = 0.0f;
 static uint8_t vescLeftRxMem[256];
 static uint8_t vescRightRxMem[256];
 static VescPollState vescLeftPoll = {}, vescRightPoll = {};
@@ -556,11 +560,15 @@ static void forceImmediateMotorStop(uint32_t faultReason) {
   drive_link_stop(&phoneDrive);
   driveOwner = DRIVER_NONE;
   driveSpeed = driveTurnRate = 0.0f;
+  driveBrakingToStop = false;
+  driveBrakeDir = 0.0f;
   noInterrupts();
   leftMotorCurrent = 0.0f;
   rightMotorCurrent = 0.0f;
   motorCurrent = 0.0f;
   pidMotorCurrent = 0.0;
+  pidYawOutput = 0.0;
+  yawOutput = 0.0f;
   motorCommandPending = false;
   interrupts();
   motor_stop_request_retries(&motorStopState);
@@ -595,6 +603,8 @@ static inline void rearmVelocityPID() {
   lastAngleSetpointFromVel = 0.0f;
   pos_hold_reset(&positionHold, robotPositionM());
   driveSpeed = 0.0f;
+  driveBrakingToStop = false;
+  driveBrakeDir = 0.0f;
   velocityInput = velocitySetpoint;
   // PID_v1 only re-initializes its integrator on a MANUAL -> AUTOMATIC transition.
   velocityPID.SetMode(MANUAL);
@@ -602,7 +612,8 @@ static inline void rearmVelocityPID() {
 }
 
 static inline void rearmYawPID() {
-  yawOutput = 0.0;
+  pidYawOutput = 0.0;
+  yawOutput = 0.0f;
   yawSetpoint = yaw;  // hold current yaw as new target after rearm
   yawInput = yaw;
   // PID_v1 only clears its history on a MANUAL -> AUTOMATIC transition.
@@ -670,13 +681,18 @@ void runAngleControlISR() {
     while (yawErr < -180.0f) yawErr += 360.0f;
     yawInput = yawSetpoint - yawErr;
     yawPID.Compute();
-    yawCorr = (float)yawOutput;
+    // BNO085 is mounted upside down: -gyroYawRaw matches +d(yaw)/dt (CCW positive).
+    const float yawRateDegS = -gyroYawRaw * (180.0f / PI);
+    const float yawRateTargetDegS = driveTurnRate * (180.0f / PI);
+    const float yawDamp = (Kp_yaw > 0.0) ? (YAW_RATE_DAMPING_A_PER_DPS * (yawRateTargetDegS - yawRateDegS)) : 0.0f;
+    yawCorr = (float)pidYawOutput + yawDamp;
     if (isnan(yawCorr) || isinf(yawCorr)) yawCorr = 0.0f;
     float maxYawOutput = turn_current_cap(maxCurrent);
     yawCorr = constrain(yawCorr, -maxYawOutput, maxYawOutput);
     yawOutput = yawCorr;
   } else {
-    yawOutput = 0.0;
+    pidYawOutput = 0.0;
+    yawOutput = 0.0f;
   }
 
   // Apply motor direction signs to balance output FIRST, then add true
@@ -1515,6 +1531,7 @@ static bool performManualImuHardwareReset() {
   firstImuDataTime = 0;
   imuWorking = ok;
   gyroRollRate = 0.0f;
+  gyroYawRaw = 0.0f;
   prevLoopStartMs = millis();
   startupResetGraceUntilMs = prevLoopStartMs + 3000UL;
   imuSettledSinceBoot = false;
@@ -1749,7 +1766,9 @@ void loop() {
   if (cmd_timeout_update(&cmdTimeoutState, millis(), motorOutputEnabled)) {
     if (driveOwner != DRIVER_PHONE && cmd_timeout_should_zero_setpoints(&cmdTimeoutState)) {
       velocitySetpoint = 0.0;
+      noInterrupts();
       yawSetpoint = yaw;
+      interrupts();
       Serial.println("⚠️  COMMAND TIMEOUT: No #VEL for 250ms, zeroing travel setpoints (balance preserved)");
     }
   }
@@ -2016,6 +2035,7 @@ void loop() {
       firstImuDataReceived = false;
       firstImuDataTime = 0;
       gyroRollRate = 0.0f;
+      gyroYawRaw = 0.0f;
       if (expectedStartupReset) {
         Serial.println("\nℹ️  BNO085 startup reset acknowledged — queuing report re-enable...");
       } else {
@@ -2109,7 +2129,16 @@ void loop() {
       if (positionHoldEnabled) {
         const float before = driveSpeed;
         driveSpeed = drive_ramp(driveSpeed, (float)velocitySetpoint, velocityFeedback, VELOCITY_PID_SAMPLE_TIME_MS / 1000.0f);
-        if (before != 0.0f && driveSpeed == 0.0f) pos_hold_stop_here(&positionHold, robotPositionM());
+        if (before != 0.0f && driveSpeed == 0.0f) {
+          pos_hold_stop_here(&positionHold, robotPositionM());
+          driveBrakingToStop = (fabsf(velocityFeedback) >= VELOCITY_DEADBAND);
+          driveBrakeDir = (before > 0.0f) ? 1.0f : -1.0f;
+        } else if (driveSpeed != 0.0f) {
+          driveBrakingToStop = false;
+        } else if (driveBrakingToStop && velocityFeedback * driveBrakeDir <= VELOCITY_DEADBAND) {
+          pos_hold_stop_here(&positionHold, robotPositionM());
+          driveBrakingToStop = false;
+        }
         angleSetpointFromVel = pos_hold_step(&positionHold, robotPositionM(), driveSpeed,
                                              (float)velocityInput, (float)Kp_vel,
                                              VELOCITY_PID_SAMPLE_TIME_MS / 1000.0f, POS_HOLD_LEAN_MAX_DEG);
@@ -2188,7 +2217,8 @@ void loop() {
       leftMotorCurrent = 0.0f;
       rightMotorCurrent = 0.0f;
       angleSetpointFromVel = 0.0;  // Reset velocity PID output
-      yawOutput = 0.0;             // keep yaw PID output double clean for next rearm (4-8)
+      pidYawOutput = 0.0;          // keep yaw PID output double clean for next rearm (4-8)
+      yawOutput = 0.0f;
 
       static unsigned long lastSafetyDebug = 0;
       if (millis() - lastSafetyDebug > 1000) {
@@ -2243,7 +2273,8 @@ void loop() {
     pidMotorCurrent = 0.0;  // keep PID output double clean for next rearm (4-8)
     leftMotorCurrent = 0.0f;
     rightMotorCurrent = 0.0f;
-    yawOutput = 0.0;
+    pidYawOutput = 0.0;
+    yawOutput = 0.0f;
     angleSetpointFromVel = 0.0;
   }
 

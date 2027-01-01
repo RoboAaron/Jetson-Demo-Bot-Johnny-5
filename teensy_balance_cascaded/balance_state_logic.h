@@ -833,11 +833,12 @@ static inline bool cmd_timeout_should_zero_setpoints(const CommandTimeoutState* 
 }
 
 /* ── Wheel overspeed cutoff ──────────────────────────────────────────
- * Checked per wheel, because opposite wheel speeds cancel in the average. Two
- * consecutive replies are required so one odd ERPM reading cannot drop the
- * robot (each wheel is polled every VESC_POLL_INTERVAL_MS). */
+ * Checked per wheel, because opposite wheel speeds cancel in the average.
+ * Eight consecutive replies (~160 ms at 50 Hz) are required so brief
+ * single-wheel slip or an odd ERPM reading cannot drop the robot (each wheel
+ * is polled every VESC_POLL_INTERVAL_MS). */
 #define WHEEL_OVERSPEED_LIMIT_MPS 2.0f
-#define WHEEL_OVERSPEED_CONFIRM_SAMPLES 2u
+#define WHEEL_OVERSPEED_CONFIRM_SAMPLES 8u
 
 static inline bool wheel_overspeed_update(uint8_t* count, float speed_mps, bool motors_armed) {
     if (!motors_armed || !(fabsf(speed_mps) > WHEEL_OVERSPEED_LIMIT_MPS)) {

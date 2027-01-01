@@ -32,7 +32,7 @@ button.on{background:#2c7be5;border-color:#8dbbff}
 <button id="kill">Hold for motors off (robot falls)</button>
 <script>
 const KEY='%KEY%',$=s=>document.querySelector(s),held=new Map();
-let ws=null,ready=false,count=0,heard=0,killTimer=0,retry=0;
+let ws=null,ready=false,count=0,heard=0,killTimer=0,retry=0,stalledUntil=0;
 const now=()=>Math.round(performance.now());
 function show(text,ok){$('#state').textContent=text;$('#state').className=ok?'ok':'';$('#pad').className=ok?'':'off'}
 function paint(){const on=new Set(held.values());document.querySelectorAll('#pad button').forEach(b=>b.classList.toggle('on',on.has(b)))}
@@ -42,6 +42,13 @@ function send(){
   if(!ready||ws.readyState!==1)return;
   let v=0,w=0;
   for(const b of new Set(held.values())){v+=+(b.dataset.v||0);w+=+(b.dataset.w||0)}
+  if(held.size){
+    let drop=false;
+    for(const[id,b]of[...held]){
+      if((v===0&&b.dataset.v)||(w===0&&b.dataset.w)){held.delete(id);drop=true}
+    }
+    if(drop)paint();
+  }
   if((v||w)&&ws.bufferedAmount>0)return;   // Wi-Fi is stuck: do not queue up movement
   if(v||w)count++;
   ws.send(`D,${count},${now()},${v},${w}`);
@@ -59,8 +66,9 @@ function connect(){
     if(f[0]==='OK'){ready=true;send()}
     else if(f[0]==='N'){location.reload()}
     else if(f[0]==='B'){letGoAll();show('Someone else is driving')}
+    else if(f[0]==='H'){stalledUntil=now()+2500;held.clear();paint();show('Signal stalled — let go and press again')}
     else if(f[0]==='S'){
-      show('Connected',true);
+      if(now()>=stalledUntil)show('Connected',true);
       $('#delay').textContent=`Delay: ${now()-f[1]} ms`;
       $('#batt').textContent=f[2]==='-'?'Battery: no data':`Battery: ${f[2]} V${f[3]==='3'?', critical':f[3]==='2'?', low':''}${f[4]==='1'?', motors on':', motors off'}`;
     }
@@ -71,6 +79,7 @@ function hangUp(){letGoAll();ready=false;clearTimeout(retry);if(ws){const s=ws;w
 document.querySelectorAll('#pad button').forEach(b=>b.addEventListener('pointerdown',e=>{
   if(b.hasPointerCapture(e.pointerId))b.releasePointerCapture(e.pointerId);
   if(!ready||e.button)return;
+  if(stalledUntil){stalledUntil=0;show('Connected',true)}
   held.set(e.pointerId,b);paint();send();
 }));
 addEventListener('pointermove',e=>{
