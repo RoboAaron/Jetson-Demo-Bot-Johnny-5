@@ -86,6 +86,7 @@ python3 robot_tuning_gui.py
 1. **Connect to the robot**
    - Select the Teensy from the **Device** dropdown (e.g. `/dev/ttyACM0` on Linux). Click **Refresh** if the port is missing.
    - Click **Connect**. Status should turn green (**Connected**).
+   - Closing or disconnecting does **not** disarm the robot. If it is armed, the GUI asks whether to disarm first (hold the robot: it will fall), leave it balancing, or go back.
 
 2. **Logging**
    - Use **Toggle Log** to start/stop saving a timestamped log file. Logs are written to `tuning_code/logs/robot_log_YYYYMMDD_HHMMSS.txt`.
@@ -96,7 +97,7 @@ python3 robot_tuning_gui.py
    - **Angle setpoint**: Use the **Angle Setpoint** ▼/▲ (or keys `z`/`Z`) to set target pitch (e.g. 0° for upright).
    - **Angle PID**: Use ▼/▲ on Angle Kp, Ki, Kd (or `p`/`P`, `i`/`I`, `d`/`D`) to tune stand/floor balance. Follow `teensy_balance_cascaded/TUNING_RECOMMENDATIONS.md`.
    - **Max Current**: ▼/▲ (or `m`/`M`) to limit motor current.
-   - **Velocity loop** (after angle loop is stable): Click **Toggle (v)** (or press `v`) to enable. Use **Vel Setpoint** ▼/▲ (or `6`/`V`) to change target velocity; **Stop (0)** sets velocity to 0.
+   - **Velocity loop** (after angle loop is stable): Click **Toggle (v)** (or press `v`) to enable. Press `k` to keep it on after a restart; arming with it off shows a warning. Use **Vel Setpoint** ▼/▲ (or `6`/`V`) to change target velocity; **Stop (0)** sets velocity to 0.
    - **Velocity PID**: Vel Kp / Vel Ki ▼/▲ (or `w`/`W`, `e`/`E`) when tuning the velocity loop.
 
 4. **Save to robot**
@@ -227,6 +228,17 @@ The GUI automatically saves all raw serial data to timestamped log files:
 [14:30:15.173] 📊 I2C Stats: Success=1234 (99.5%), Fail=6, Total=1240
 [14:30:15.223] R:0.12,P:-0.05,Y:114.26,Pos:0.00,VelSet:0.00,VelAct:0.00,Curr:0.00,Bal:OK,Log:OFF
 ...
+```
+
+## Run report (run_report.py)
+
+Start here for logs from Dec 27, 2026 onward. It reports each armed run: settings, shaking, rolling, turning, sensor
+errors and safety trips, then compares runs. It also reads the 500 Hz `fast_*.csv` recordings.
+
+```bash
+python3 tuning_code/run_report.py              # newest robot log
+python3 tuning_code/run_report.py --last 3     # newest three, compared
+python3 tuning_code/run_report.py 173023       # part of a file name
 ```
 
 ## Log evaluation (log_evaluator.py)

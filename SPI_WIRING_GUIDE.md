@@ -1,5 +1,7 @@
 # BNO085 SPI Wiring Guide - Teensy 4.1
 
+> **Do not wire from this guide as written (2026-12-28).** The two data wires are reversed: `SDA` is MISO (sensor out) and `ADO`/`DI` is MOSI (sensor in). On the Teensy, `SDA` goes to Pin 12 and `ADO`/`DI` to Pin 11. Some `PS1` instructions below are also wrong: `PS0` and `PS1` must both be 3.3 V. Pin 13 is currently the status LED, so SPI also needs a firmware change. See [IMU connection](docs/PROJECT_GOALS_AND_ROADMAP.md#5-imu-connection).
+
 **Date**: January 2025  
 **Branch**: `feature/spi-migration`  
 **Status**: ✅ Wiring Complete (2025-01-XX)

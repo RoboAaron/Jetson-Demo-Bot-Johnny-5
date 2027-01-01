@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Two-level electronics stack for Johnny-5: Teensy below, two ADuM1201 isolators and the ESP32 above.
+
+Two printed parts, base and upper_deck. Both print flat, no supports. Plain M3 nuts, no heat-set inserts.
+The base replaces the April 2026 Teensy mount and has exactly the same outline, because on the robot there is
+a Jetson behind it, a threaded rod at one end and power cables at the other. Height is the free direction.
+Coordinates: wood deck is z = 0, Teensy board centred on x = y = 0, long side along x.
+Run: python3 electronics_stack.py <output folder>     (needs cadquery)
+"""
+import sys
+from pathlib import Path
+import cadquery as cq
+
+# ===================== PARAMETERS (mm) =====================
+# Teensy breakout board and its fixings, from teensy_breakout_mount.py (April 2026)
+pcb_len, pcb_wid, pcb_t = 65.9, 40.54, 1.54
+pcb_hole_in = 1.1
+m16_bore, m16_nut_af, m16_nut_t, m16_screw = 2.1, 3.4, 1.3, 6.0
+
+# Base
+length = 93.9            # same outline as the old mount
+base_t = 4.0
+pcb_z = 12.0             # breakout board height, same as the old mount
+deck_z = 38.0            # underside of the upper deck. Teensy with USB plug is about 33.5, estimated
+jetson_top = 71.65       # AGX Orin dev kit height with feet (NVIDIA). It sits on the same wood deck; stay below it
+post_x0, post_y0 = 35.5, 8.0     # inner corner of each post. The gap between posts is for the USB plug
+post_cx, post_cy = 41.2, 14.1    # deck screws
+wood_x, wood_y = 41.0, 11.0      # wood screws: one at each end on the centre line, one inside each long side
+wood_bore, wood_head = 4.0, 8.6  # flat head wood screw up to #6, countersunk flush
+m3_bore, nut_af, nut_t, nut_drop = 3.4, 5.8, 2.8, 6.0    # M3 nut slides in from the end of the base
+
+# Upper deck
+deck_t = 3.0
+iso_len, iso_wid, iso_t, iso_lift = 21.0, 10.0, 1.6, 5.0
+iso_x, iso_y = (-14.0, 14.0), -13.0      # end to end. Teensy plugs meet in the middle, motor controller plugs at the outer ends
+rail_len = 10.0
+esp_len, esp_wid, esp_t = 59.69, 22.86, 1.6    # SparkFun WRL-20168, from SparkFun's board file
+esp_hole_in = 2.54
+esp_usb_x, esp_y = -29.7, 6.5
+esp_lift = 5.0           # header pins must point up or be left off
+m25_bore, m25_nut_af, m25_nut_t = 2.8, 5.3, 2.2
+fit = 0.3
+# ===========================================================
+
+hl, hw = length / 2, pcb_wid / 2
+deck_top = deck_z + deck_t
+
+
+def box(x0, x1, y0, y1, z0, z1):
+    x0, x1 = sorted((x0, x1)); y0, y1 = sorted((y0, y1))
+    return cq.Workplane('XY').box(x1 - x0, y1 - y0, z1 - z0, centered=False).translate((x0, y0, z0))
+
+
+def cyl(x, y, z0, z1, d):
+    return cq.Workplane('XY').workplane(offset=z0).center(x, y).circle(d / 2).extrude(z1 - z0)
+
+
+def hexagon(x, y, z0, z1, af):
+    return cq.Workplane('XY').workplane(offset=z0).center(x, y).polygon(6, af / .8660254).extrude(z1 - z0)
+
+
+CORNERS = [(sx, sy) for sx in (1, -1) for sy in (1, -1)]
+
+
+def base():
+    b = box(-hl, hl, -hw, hw, 0, base_t).cut(box(-26, 26, -14.2, 14.2, -1, base_t + 1))
+    for sx, sy in CORNERS:
+        b = b.union(box(sx * post_x0, sx * hl, sy * post_y0, sy * hw, 0, deck_z))
+        b = b.union(box(sx * (pcb_len / 2 - 8), sx * 36, sy * (hw - 6), sy * hw, 0, pcb_z))   # board support, joined to the post
+    for sy in (1, -1):
+        b = b.union(cyl(0, sy * wood_y, 0, base_t, 15).intersect(box(-20, 20, 0, sy * hw, 0, base_t)))
+    for e in (1, -1):
+        b = b.edges(cq.selectors.BoxSelector((e * hl - .5, -hw - 1, -1), (e * hl + .5, -hw + 1, deck_z + 1))).edges('|Z').fillet(2)
+        b = b.edges(cq.selectors.BoxSelector((e * hl - .5, hw - 1, -1), (e * hl + .5, hw + 1, deck_z + 1))).edges('|Z').fillet(2)
+    for x, y in ((wood_x, 0), (-wood_x, 0), (0, wood_y), (0, -wood_y)):
+        b = b.cut(cyl(x, y, -1, base_t + 1, wood_bore))
+        k = (wood_head - wood_bore) / 2
+        b = b.cut(cq.Workplane('XY').workplane(offset=base_t - k).center(x, y).circle(wood_bore / 2).workplane(offset=k).circle(wood_head / 2).loft())
+    for sx, sy in CORNERS:
+        x, y = sx * (pcb_len / 2 - pcb_hole_in), sy * (hw - pcb_hole_in)
+        b = b.cut(cyl(x, y, -1, pcb_z + 1, m16_bore))
+        b = b.cut(hexagon(x, y, -1, pcb_z - (m16_screw - pcb_t - m16_nut_t), m16_nut_af))     # nut goes in from below
+        x, y = sx * post_cx, sy * post_cy
+        z = deck_z - nut_drop - nut_t
+        b = b.cut(cyl(x, y, z - 4, deck_z + 1, m3_bore))
+        b = b.cut(box(x - sx * nut_af / 2, sx * (hl + 1), y - nut_af / 2, y + nut_af / 2, z, z + nut_t))
+    for sy in (1, -1):                                       # zip tie points on the long rails, tie recessed underneath
+        for x in (-15, 15):
+            for dx in (-3.5, 3.5):
+                b = b.cut(box(x + dx - 1.25, x + dx + 1.25, sy * 15.7, sy * 18.7, -1, 20))
+            b = b.cut(box(x - 4.75, x + 4.75, sy * 15.7, sy * 18.7, -1, 1.5))
+    return b
+
+
+def upper_deck():
+    d = box(-hl, hl, -hw, hw, deck_z, deck_top).edges('|Z').fillet(2)
+    for x in iso_x:
+        for s in (1, -1):
+            w = iso_wid / 2 + fit / 2
+            x0, x1 = x - rail_len / 2, x + rail_len / 2
+            d = d.union(box(x0, x1, iso_y + s * (w - 1.2), iso_y + s * (w + 2), deck_top, deck_top + iso_lift))
+            d = d.union(box(x0, x1, iso_y + s * w, iso_y + s * (w + 2), deck_top, deck_top + iso_lift + iso_t + 1.4))
+        d = d.cut(box(x - 2, x + 2, iso_y + w + 2, iso_y + w + 3.8, 0, 200))   # zip tie: through here and round the deck edge
+    top = deck_top + esp_lift; e = esp_wid / 2; hx = esp_usb_x + esp_hole_in
+    for s in (1, -1):
+        y = esp_y + s * (e - esp_hole_in)
+        d = d.union(cyl(hx, y, deck_z, top, 6)).cut(cyl(hx, y, 0, 200, m25_bore)).cut(hexagon(hx, y, deck_z - 1, deck_z + m25_nut_t, m25_nut_af))
+    xe = esp_usb_x + esp_len; c = top + esp_t + fit; o = e + fit + 2
+    for s in (1, -1):                                        # antenna end slides under two small lips
+        Y = lambda v: esp_y + s * v
+        d = d.union(box(xe - 4, xe + fit + 2, Y(e - 3), Y(o), deck_z, top))
+        d = d.union(box(xe - 4, xe + fit + 2, Y(e + fit), Y(o), deck_z, c + 1.6))
+        d = d.union(box(xe + fit, xe + fit + 2, Y(e - 3), Y(o), deck_z, c + 1.6))
+        d = d.union(box(xe - 4, xe + fit + 2, Y(e - 1), Y(o), c, c + 1.6))
+    d = d.cut(box(-20, 16, 0, 12, 0, 200))                   # wires down to the Teensy, under the ESP32
+    d = d.cut(box(-6, 6, 14.8, 30, 0, 200))                  # and at the back edge
+    for x in (-37, 37):                                      # zip tie points at the ends for the cables that leave the stack
+        for y in (-3.5, 3.5):
+            d = d.cut(box(x - 2, x + 2, y - 1, y + 1, 0, 200))
+    for sx, sy in CORNERS:
+        d = d.cut(cyl(sx * post_cx, sy * post_cy, 0, 200, m3_bore))
+    return d
+
+
+def boards():
+    """Stand-ins for the real boards, for the fit check and the picture."""
+    out = {}
+    t = pcb_z + pcb_t
+    out['teensy_board'] = box(-pcb_len / 2, pcb_len / 2, -hw, hw, pcb_z, t)
+    out['teensy_tall'] = box(-31, 31, -14, 14, t, t + 19.5).union(box(-29, 29, -hw, hw, t, t + 11))
+    out['teensy_usb'] = box(31, 70, -6.5, 6.5, t + 9, t + 20)
+    for i, x in enumerate(iso_x):
+        z = deck_top + iso_lift
+        g = box(x - iso_len / 2, x + iso_len / 2, iso_y - iso_wid / 2, iso_y + iso_wid / 2, z, z + iso_t)
+        for s in (1, -1):
+            c = x + s * (iso_len / 2 - 1.8)
+            g = g.union(box(c - 2.9, c + 2.9, iso_y - 6.2, iso_y + 6.2, z + iso_t, z + iso_t + 16)).union(box(c - 1, c + 1, iso_y - 4.5, iso_y + 4.5, z - 2.5, z))
+        out[f'isolator_{i + 1}'] = g.union(box(x - 2.5, x + 2.5, iso_y - 2, iso_y + 2, z + iso_t, z + iso_t + 1.75))
+    z = deck_top + esp_lift; xb = esp_usb_x; e = esp_wid / 2
+    p = box(xb, xb + esp_len, esp_y - e, esp_y + e, z, z + esp_t).edges('|Z').fillet(2.54)
+    p = p.union(box(xb + 34, xb + 58.5, esp_y - 9, esp_y + 9, z + esp_t, z + esp_t + 3.2)).union(box(xb - 1, xb + 7, esp_y - 4.5, esp_y + 4.5, z + esp_t, z + esp_t + 3.2))
+    p = p.union(box(xb + 4, xb + 19, esp_y - 6, esp_y + 6, z - 1.6, z))
+    for s in (1, -1):
+        p = p.cut(cyl(xb + esp_hole_in, esp_y + s * (e - esp_hole_in), 0, 200, 3.048))
+    out['esp32'] = p
+    for s in (1, -1):                                        # jumper plugs on upward header pins: 2.5 header + 14 plug
+        out[f'esp32_plugs_{s}'] = box(xb + 8, xb + 50, esp_y + s * (e - 2.6), esp_y + s * e, z + esp_t + 3.3, z + esp_t + 16.5)
+    for i, (sx, sy) in enumerate(CORNERS):                   # room for screw heads and a driver
+        out[f'deck_screw_{i}'] = cyl(sx * post_cx, sy * post_cy, deck_top + .01, deck_top + 30, 6)
+        out[f'board_screw_{i}'] = cyl(sx * (pcb_len / 2 - pcb_hole_in), sy * (hw - pcb_hole_in), t + .01, deck_z - .1, 3)
+    return out
+
+
+# Room to drive the wood screws. Only needed before the breakout board and upper deck go on
+def drivers():
+    return {f'wood_screw_{i}': cyl(x, y, base_t + .01, deck_z + 30, 8.6) for i, (x, y) in enumerate(((wood_x, 0), (-wood_x, 0), (0, wood_y), (0, -wood_y)))}
+
+
+def parts():
+    return {'base': base(), 'upper_deck': upper_deck()}
+
+
+if __name__ == '__main__':
+    out = Path(sys.argv[1] if len(sys.argv) > 1 else '.'); out.mkdir(parents=True, exist_ok=True)
+    for n, s in parts().items():
+        b = s.val().BoundingBox(); s = s.translate((0, 0, -b.zmin))
+        cq.exporters.export(s, str(out / f'{n}.stl'), tolerance=.05); cq.exporters.export(s, str(out / f'{n}.step'))
+        print(f'{n}: {b.xlen:.1f} x {b.ylen:.1f} x {b.zlen:.1f} mm, {s.val().Volume() / 1000 * 1.27:.0f} g solid PETG, pieces {s.solids().size()}')

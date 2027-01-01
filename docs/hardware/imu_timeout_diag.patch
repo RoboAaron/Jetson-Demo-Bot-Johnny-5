@@ -1,0 +1,99 @@
+--- a/teensy_balance_cascaded/teensy_balance_cascaded.ino
++++ b/teensy_balance_cascaded/teensy_balance_cascaded.ino
+@@ -49,6 +49,11 @@
+ const unsigned long IMU_DATA_TIMEOUT_MS = 100;
+ volatile bool imuDataFresh = false;
+ bool imuTimeoutActive = false;
++// Set to 1 to allow one bounded RST pulse on timeout (motors remain disarmed).
++#define IMU_DIAG_PULSE_RST_ON_TIMEOUT 0
++static uint8_t imuActiveAddress = 0;
++static bool imuTimeoutDiagLogged = false;
++static unsigned long lastDiagRstPulseMs = 0;
+ float pitch = 0.0;
+ volatile float yaw = 0.0f;
+ volatile float roll = 0.0f;
+@@ -534,10 +539,64 @@
+   }
+ }
+ 
++// Minimal disarmed-only timeout diagnostics.
++// NOTE: Do NOT call sh2_getProdIds() in loop(): in Adafruit_BNO08x/src/sh2.c,
++// getProdIdOp leaves timeout_us == 0, so opProcess() hangs forever on a wedged IMU.
++static void runImuTimeoutDiag(unsigned long staleMs, unsigned long rvCnt, unsigned long failCnt) {
++  const int intLvl = digitalRead(BNO085_INT_PIN);
++  // Read-only pin sample via LPI2C SION (never call pinMode on 18/19).
++  const int sdaLvl = digitalRead(18);
++  const int sclLvl = digitalRead(19);
++
++  uint8_t i2cAck = 255;
++  if (imuActiveAddress != 0) {
++    Wire.beginTransmission(imuActiveAddress);
++    i2cAck = Wire.endTransmission();
++  }
++
++  // Bypass bnoHintAsserted() for exactly one read to catch an open H_INTN wire.
++  sh2_SensorValue_t diagVal;
++  bool forcedGot = bno08x.getSensorEvent(&diagVal);
++  bool forcedRst = bno08x.wasReset();
++
++  Serial.printf(
++    "IMU_DIAG: ms=%lu addr=0x%02X staleMs=%lu int=%d sda=%d scl=%d i2cAck=%u "
++    "forcedGot=%d sid=0x%02X forcedRst=%d rv=%lu fail=%lu\n",
++    millis(), imuActiveAddress, staleMs, intLvl, sdaLvl, sclLvl,
++    (unsigned)i2cAck, forcedGot ? 1 : 0,
++    forcedGot ? (unsigned)diagVal.sensorId : 0U,
++    forcedRst ? 1 : 0, rvCnt, failCnt);
++
++  if (forcedRst) {
++    imuVelocity = 0.0f;
++    gyroRollRate = 0.0f;
++    lastGyroMicros = 0;
++    requestImuReportRecover(true);
++  }
++
++#if IMU_DIAG_PULSE_RST_ON_TIMEOUT
++  if (!forcedGot && !forcedRst && !motorOutputEnabled && safetyCutoffActive &&
++      BNO085_RST_PIN >= 0 && (millis() - lastDiagRstPulseMs >= 5000UL)) {
++    lastDiagRstPulseMs = millis();
++    digitalWrite(BNO085_RST_PIN, LOW);
++    delay(10);
++    digitalWrite(BNO085_RST_PIN, HIGH);
++    Serial.println("IMU_DIAG: pulsed RST (10 ms LOW; motors remain disarmed)");
++  }
++#endif
++}
++
+ bool initializeIMUAtAddress(uint8_t address) {
+   if (!bno08x.begin_I2C(address)) return false;
+ 
++  imuActiveAddress = address;
+   Serial.printf("   ✅ IMU initialized at 0x%02X\n", address);
++  if (bno08x.prodIds.numEntries > 0) {
++    const sh2_ProductId_t &pid = bno08x.prodIds.entry[0];
++    Serial.printf("   ℹ️  BNO085 boot prodId: resetCause=%u sw=%u.%u.%u (entries=%u)\n",
++                  pid.resetCause, pid.swVersionMajor, pid.swVersionMinor,
++                  pid.swVersionPatch, bno08x.prodIds.numEntries);
++  }
+   if (!enableIMUReports()) return false;
+ 
+   imuWorking = true;
+@@ -798,6 +857,7 @@
+           imuReadCount++;
+           lastIMUUpdate = millis();
+           imuDataFresh = true;
++          imuTimeoutDiagLogged = false;
+           if (imuTimeoutActive) {
+             imuTimeoutActive = false;
+             // Require a complete settle interval before safety can clear.
+@@ -894,6 +954,11 @@
+           motorCommandPending = true;
+           // Timeout: fail-closed and keep HINT-gated polling. Do not
+           // enableReport — that write stalled ~100 ms on a sick bus.
++          if (!imuTimeoutDiagLogged) {
++            imuTimeoutDiagLogged = true;
++            const unsigned long staleMs = (lastIMUUpdate > 0) ? (millis() - lastIMUUpdate) : millis();
++            runImuTimeoutDiag(staleMs, imuReadCount, imuFailCount);
++          }
+         }
+ 
+         static unsigned long lastIMUWarning = 0;

@@ -19,6 +19,7 @@ from matplotlib.animation import FuncAnimation
 from datetime import datetime
 import os
 
+from fast_recording import RecordingReceiver
 from teensy_comms import enumerate_serial_devices
 
 # Constants
@@ -35,6 +36,7 @@ class SerialReader:
         self.thread = None
         self.lock = threading.Lock()
         self.log_dir = log_dir or "logs"  # Default to "logs" in current directory
+        self.recording = RecordingReceiver(self.log_dir)
         self.debug = debug
         self.debug_log_file = None
         self._init_debug_log()
@@ -91,21 +93,28 @@ class SerialReader:
             # Common parameters
             'angle_setpoint': 0.0,
             'max_current': 6.0,
-            'min_current': 0.3,
             'deadband': 0.0,
             'velocity_damping': 0.0,
             'drive_offset': 0.0,
             # Velocity control (Phase 1)
             'velocity_setpoint': 0.0,  # Target velocity in m/s
-            'vel_scale': 1.0,          # IMU velocity estimator scale (n/N)
             'use_vel_loop': False,   # Velocity loop ON/OFF (cascaded mode)
-            'motor_output_enabled': True,  # Dry-run motor output state (o toggle)
-            'fine_adjust': False   # When True, firmware uses smaller step sizes for live param keys
+            'motor_output_enabled': None,  # UNKNOWN until authoritative firmware status arrives
+            'fine_adjust': False,  # When True, firmware uses smaller step sizes for live param keys
+            'wobble_filter': None,  # None until firmware reports it
+            'shake_filter': None,   # None until firmware reports it
+            'shake_filter_hz': None,  # From the reply to 'q'
+            'dither_amp': None,    # Amps; 0 = off, None until firmware reports it
+            'imu_bus': None,       # Latest "I2C:" health line as a dict
+            'wheels': None         # Latest "WHEELS:" line as a dict
         }
         
         # Control direction state
         self.roll_sign_inverted = False
         self.motor_directions_swapped = True
+        # Latest containment / IMU_DIAG readout (updated only on non-R: event lines)
+        self.last_safety_event = ""
+        self.last_imu_diag = ""
         
         # Plot data (circular buffers)
         self.plot_data = {
@@ -267,14 +276,14 @@ class SerialReader:
             self.log_file.write(f"# Baud Rate: {DEFAULT_BAUD}\n")
             self.log_file.write("#\n")
             self.log_file.write("# Data Format:\n")
-            self.log_file.write("#   R:Roll(°), P:Pitch(°), Y:Yaw(°), Err:RollError(°), YawErr:YawError(°),\n")
-            self.log_file.write("#   RollOut:RollPID_Output(A), YawOut:YawPID_Output(A), Left:LeftMotor(A), Right:RightMotor(A),\n")
-            self.log_file.write("#   Setpt:Setpoint(°), Drive:DriveOffset(°), Mode:ControlMode, Yaw:YawControl, Log:LoggingStatus\n")
+            self.log_file.write("#   R:Roll(°), P:Pitch(°), Y:Yaw(°), AI:FilteredAngle(°), Err:RollError(°), YawErr:YawError(°),\n")
+            self.log_file.write("#   RollOut:RollPID_Output(A), YawOut:YawPID_Output(A), Left/Right: computed demand(A),\n")
+            self.log_file.write("#   Setpt:Setpoint(°), Mode:ControlMode, Yaw:YawControl, Log:LoggingStatus, Seq, Ms, LoopUs, MaxLoopUs\n")
             self.log_file.write("#\n")
-            self.log_file.write("# Motor Commands:\n")
-            self.log_file.write("#   Curr value is the motor current command sent to VESCs (important for PID tuning!)\n")
-            self.log_file.write("#   Lines with '*** MOTOR CMD:' highlight motor command data\n")
-            self.log_file.write("#   Lines with '>>> COMMAND:' show commands sent from GUI to robot\n")
+            self.log_file.write("# Motor Commands & Containment Diagnostics:\n")
+            self.log_file.write("#   Left/Right in R: lines are COMPUTED current demands, NOT measured VESC motor current.\n")
+            self.log_file.write("#   Lines with 'IMU_DIAG:' are passive post-stop snapshots (int/sda/scl/ages/bootRst/txL/txR).\n")
+            self.log_file.write("#   Lines with '>>> COMMAND:' show commands sent from GUI (#ARM, #DISARM, #CLEAR, #KILL, tuning keys).\n")
             self.log_file.write("#\n")
             self.log_file.write("# " + "="*70 + "\n\n")
             self.log_file.flush()
@@ -364,7 +373,8 @@ class SerialReader:
                     try:
                         timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
                         cmd_name = self._get_command_name(cmd)
-                        self.log_file.write(f"[{timestamp}] >>> COMMAND: {cmd_name} (char: '{cmd}')\n")
+                        cmd_disp = cmd.strip()
+                        self.log_file.write(f"[{timestamp}] >>> COMMAND: {cmd_name} (cmd: '{cmd_disp}')\n")
                         self.log_file.flush()
                     except:
                         pass
@@ -390,10 +400,8 @@ class SerialReader:
             'w': 'Decrease Velocity Kp', 'W': 'Increase Velocity Kp',
             'e': 'Decrease Velocity Ki', 'E': 'Increase Velocity Ki',
             'r': 'Velocity Kd (disabled - PI only)', 'R': 'Velocity Kd (disabled - PI only)',
-            'n': 'Decrease VEL_SCALE', 'N': 'Increase VEL_SCALE',
             # Motor settings
             'm': 'Decrease Max Current', 'M': 'Increase Max Current',
-            'q': 'Decrease Min Current', 'Q': 'Increase Min Current',
             'z': 'Decrease Angle Setpoint', 'Z': 'Increase Angle Setpoint',
             # Save/Load Settings
             'k': 'Save Settings', 'K': 'Save Settings',
@@ -404,8 +412,24 @@ class SerialReader:
             'h': 'Decrease Yaw Kd', 'H': 'Increase Yaw Kd',
             'f': 'Toggle Yaw Control', 'F': 'Toggle Yaw Control',
             # Other controls
+            '7': 'Toggle Dither',
+            'n': 'Toggle Wobble Filter',
+            'q': 'Check Shake Filter',
+            '1': 'Load Gain Set A',
+            '3': 'Load Gain Set C',
+            '4': 'Toggle Position Hold',
+            '8': 'Switch IMU Bus Speed (100/400 kHz)',
+            '9': 'Toggle Wheel Match',
+            '5': 'Forget Wheel Match',
             'd': 'Toggle Diagnostic Mode',
-            'o': 'Toggle Motor Output (dry-run)', 'O': 'Toggle Motor Output (dry-run)',
+            'o': 'Disarm Motor Output (o - disarm only)', 'O': 'Disarm Motor Output (o - disarm only)',
+            '#ARM': 'Arm Motor Output (#ARM)', '#ARM\n': 'Arm Motor Output (#ARM)',
+            '#DISARM': 'Disarm Motor Output (#DISARM)', '#DISARM\n': 'Disarm Motor Output (#DISARM)',
+            '#CLEAR': 'Clear Fault Latches (#CLEAR)', '#CLEAR\n': 'Clear Fault Latches (#CLEAR)',
+            '#REC_HOLD\n': 'Keep Last 20 s of 500 Hz Recording',
+            '#REC_GET\n': 'Download 500 Hz Recording',
+            '#REC_CLEAR\n': 'Discard 500 Hz Recording',
+            '#KILL': 'Remote Kill Latch (#KILL)', '#KILL\n': 'Remote Kill Latch (#KILL)',
             't': 'Toggle Fine Adjust', 'T': 'Toggle Fine Adjust',
             'x': 'Show All Tuning Values', 'X': 'Show All Tuning Values',
             '@': 'Sync GUI with firmware parameters',
@@ -510,6 +534,8 @@ class SerialReader:
                     line = line.strip()
                     if not line:
                         continue
+                    if self.recording.feed(line):
+                        continue  # bulk 500 Hz data goes to its own CSV
                     if self.log_file and self.log_enabled:
                         try:
                             timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
@@ -546,6 +572,10 @@ class SerialReader:
 
     def _process_line(self, line):
         """Process a line of serial data"""
+        shake = re.search(r'Shake Filter: always ON \((\d+) Hz', line)
+        if shake:
+            with self.lock:
+                self.tuning_values['shake_filter_hz'] = int(shake.group(1))
         # Initialize dictionaries for updates (do this first!)
         tuning_updates = {}
         comm_updates = {}
@@ -561,6 +591,14 @@ class SerialReader:
         # Per-second effective gains (firmware GAINS: line)
         if line.startswith('GAINS:'):
             self._parse_gains_data(line)
+            return
+
+        # Per-second IMU bus health (firmware I2C: line)
+        if line.startswith('I2C:'):
+            self._parse_i2c_data(line)
+            return
+        if line.startswith('WHEELS:'):
+            self._parse_wheels_data(line)
             return
         
         # Do regex parsing OUTSIDE the lock to minimize lock time
@@ -580,7 +618,8 @@ class SerialReader:
             r'RollOut:([-\d.]+),YawOut:([-\d.]+),'
             r'Left:([-\d.]+),Right:([-\d.]+),'
             r'Setpt:([-\d.]+),Mode:(\w+),Yaw:(\w+),Log:(\w+)'
-            r'(?:,GyroRate:([-\d.]+))?',
+            r'(?:,GyroRate:([-\d.]+))?'
+            r'(?:.*?,Arm:([01]))?',
             line
         )
         if match:
@@ -608,6 +647,8 @@ class SerialReader:
             tuning_updates['velocity_setpoint'] = float(match.group(9))
             tuning_updates['velocity_pid_output'] = float(match.group(10))
             tuning_updates['yaw_control_enabled'] = (match.group(17) == "ON")
+            if match.group(20) is not None:
+                tuning_updates['motor_output_enabled'] = (match.group(20) == '1')
         else:
             # Old cascaded format (no RawVel)
             match = re.search(r'R:([-\d.]+),P:([-\d.]+),Y:([-\d.]+),Err:([-\d.]+),YawErr:([-\d.]+),Vel:([-\d.]+),VelSet:([-\d.]+),VelPID:([-\d.]+),RollOut:([-\d.]+),YawOut:([-\d.]+),Left:([-\d.]+),Right:([-\d.]+),Setpt:([-\d.]+),Mode:(\w+),Yaw:(\w+),Log:(\w+)', line)
@@ -832,8 +873,6 @@ class SerialReader:
             # Other specific patterns
             (r'Max Current:\s+([\d.]+)A', 'max_current'),
             (r'Max Current\s*=\s*([\d.]+)A', 'max_current'),
-            (r'Min Current:\s+([\d.]+)A', 'min_current'),
-            (r'Min Current\s*=\s*([\d.]+)A', 'min_current'),
             (r'Angle Filter Alpha\s*=\s*([\d.]+)', 'angle_filter_alpha'),
             (r'Angle Filter Alpha:\s+([\d.]+)', 'angle_filter_alpha'),
             (r'Angle Setpoint:\s+([-\d.]+)', 'angle_setpoint'),
@@ -843,13 +882,12 @@ class SerialReader:
             (r'Deadband\s*=\s*([\d.]+)°', 'deadband'),
             (r'Drive Offset:\s+([-\d.]+)°', 'drive_offset'),
             (r'Drive Offset\s*=\s*([-\d.]+)°', 'drive_offset'),
-            (r'VEL_SCALE\s*=\s*([-\d.]+)', 'vel_scale'),
             (r'Yaw Setpoint:\s+([-\d.]+)°', 'yaw_setpoint'),
             (r'Yaw Control:\s+(\w+)', 'yaw_control_enabled'),  # Will parse "ENABLED" or "DISABLED"
             (r'useVelocityLoop:\s+(\w+)', 'use_vel_loop'),     # "ON" or "OFF"
             (r'Velocity loop\s+(\w+)', 'use_vel_loop'),        # "ENABLED" or "DISABLED" (after pressing v)
-            (r'Motor Output:\s+(\w+)', 'motor_output_enabled'), # "ENABLED" or "DISABLED"
-            (r'Motor output\s+(\w+)', 'motor_output_enabled'),  # "ENABLED" or "DISABLED" (after pressing o)
+            (r'Motor Output:\s+(ENABLED|DISABLED|ON|OFF)\b', 'motor_output_enabled'), # authoritative only
+            (r'Motor output\s+(ENABLED|DISABLED|ON|OFF)\b', 'motor_output_enabled'),  # legacy (after pressing o)
             (r'Fine Adjust:\s+(\w+)', 'fine_adjust'),  # "ON" or "OFF" (after pressing t)
             # Legacy patterns for backward compatibility (deprecated - should not match if Roll/Yaw/Velocity labels are present)
             # Use negative lookbehind to prevent matching if Roll/Yaw/Velocity prefix exists
@@ -913,14 +951,53 @@ class SerialReader:
         if match:
             with self.lock:
                 self.roll_sign_inverted = (match.group(1) == "INVERTED")
+
+        # Stage 2 containment: skip string scans on high-frequency R: lines
+        new_safety_event = None
+        new_imu_diag = None
+        if not line.startswith('R:'):
+            if line.startswith('IMU_DIAG:'):
+                stripped = line.strip()
+                tuning_updates['motor_output_enabled'] = False
+                new_imu_diag = stripped
+                new_safety_event = stripped
+            elif any(tag in line for tag in (
+                'TIP-OVER LATCH',
+                'REMOTE KILL (#KILL)',
+                'OVERSPEED',
+                'LOOP STALL',
+                'VESC LINK LOST',
+                'IMU COMMUNICATION LOST',
+                'IMU GYROSCOPE STALE',
+            )):
+                tuning_updates['motor_output_enabled'] = False
+                new_safety_event = line.strip()
+            elif ('Motor Output: ARM REJECTED' in line or
+                  '#CLEAR REJECTED' in line or
+                  '#IMU_RESET REJECTED' in line or
+                  'REJECTED while armed' in line):
+                # Do NOT overwrite motor_output_enabled on ARM REJECTED; wait for authoritative Arm:0/1.
+                new_safety_event = line.strip()
+            elif 'ARMED WITH VELOCITY LOOP OFF' in line or 'BATTERY LOW' in line:
+                # Warnings only: the motors are still on.
+                new_safety_event = line.strip()
+            elif ('Fault latches cleared' in line or
+                  'IMU_RESET:' in line or
+                  'Motor Output: ENABLED' in line or
+                  'Motor Output: DISABLED' in line):
+                new_safety_event = line.strip()
         
         # Now update data structures with minimal lock time
-        if tuning_updates or comm_updates:
+        if tuning_updates or comm_updates or new_safety_event is not None or new_imu_diag is not None:
             with self.lock:
                 if tuning_updates:
                     self.tuning_values.update(tuning_updates)
                 if comm_updates:
                     self.comm_stats.update(comm_updates)
+                if new_safety_event is not None:
+                    self.last_safety_event = new_safety_event
+                if new_imu_diag is not None:
+                    self.last_imu_diag = new_imu_diag
     
     def _parse_key_value_line(self, line, prefix, key_map, bool_keys=()):
         """Parse PREFIX:key=value,... into tuning_values using key_map."""
@@ -950,7 +1027,7 @@ class SerialReader:
         """Parse GAINS: line into displayed angle/motor/velocity-loop state.
 
         Example:
-          GAINS:Kp=1.50,Ki=0.00,Kd=0.060,Setpt=-0.84,MaxI=2.0,Filt=0.25,VelLoop=0,Dither=0.08@40Hz
+          GAINS:Kp=1.50,Ki=0.00,Kd=0.060,Setpt=-0.84,MaxI=2.0,Filt=0.25,VelLoop=0,Notch=0,Dither=0.08@40Hz
         """
         key_map = {
             'Kp': 'Kp',
@@ -960,19 +1037,39 @@ class SerialReader:
             'MaxI': 'max_current',
             'Filt': 'angle_filter_alpha',
             'VelLoop': 'use_vel_loop',
+            'Dither': 'dither_amp',
+            'Notch': 'wobble_filter',
+            'Shake': 'shake_filter',
         }
         gains_updates = self._parse_key_value_line(
-            line, 'GAINS:', key_map, bool_keys=('use_vel_loop',)
+            line.split('@', 1)[0], 'GAINS:', key_map, bool_keys=('use_vel_loop', 'wobble_filter', 'shake_filter')
         )
         if gains_updates:
             with self.lock:
                 self.tuning_values.update(gains_updates)
 
+    def _parse_i2c_data(self, line):
+        """Parse I2C:khz=400,rv=200,...,timeouts=0 into tuning_values['imu_bus']."""
+        keys = ('khz', 'rv', 'gyro', 'readUs', 'maxReadUs', 'busy', 'step',
+                'empty', 'bad', 'resets', 'timeouts')
+        stats = self._parse_key_value_line(line, 'I2C:', {k: k for k in keys})
+        if stats:
+            with self.lock:
+                self.tuning_values['imu_bus'] = stats
+
+    def _parse_wheels_data(self, line):
+        """Parse WHEELS:hzL=50,hzR=50,match=1,trim=0.120,... into tuning_values['wheels']."""
+        keys = ('hzL', 'hzR', 'match', 'trim', 'diff', 'velKp', 'velKi', 'yawKp', 'hold', 'pos', 'posErr', 'posTrim')
+        stats = self._parse_key_value_line(line, 'WHEELS:', {k: k for k in keys})
+        if stats:
+            with self.lock:
+                self.tuning_values['wheels'] = stats
+
     def _parse_sync_data(self, line):
         """Parse SYNC line from firmware and update all tuning values
         Format: SYNC:Kp=1.50,Ki=0.00,Kd=0.03,Kp_vel=1.00,Ki_vel=0.00,Kd_vel=0.00,
                 Kp_yaw=0.00,Ki_yaw=0.00,Kd_yaw=0.00,setpoint=-0.70,maxCurrent=6.50,
-                minCurrent=0.00,angleFilterAlpha=0.25,velScale=1.00,
+                angleFilterAlpha=0.25,
                 velSetpoint=0.00,yawEnabled=1,fineAdjust=0,useVelLoop=0
         """
         self._debug_log(f"Parsing SYNC data: {line[:80]}...")
@@ -988,9 +1085,7 @@ class SerialReader:
             'Kd_yaw': 'Kd_yaw',
             'setpoint': 'angle_setpoint',
             'maxCurrent': 'max_current',
-            'minCurrent': 'min_current',
             'angleFilterAlpha': 'angle_filter_alpha',
-            'velScale': 'vel_scale',
             'velSetpoint': 'velocity_setpoint',
             'yawEnabled': 'yaw_control_enabled',
             'fineAdjust': 'fine_adjust',
@@ -1032,7 +1127,9 @@ class SerialReader:
                 'connected': self.connected,
                 'last_update': self.last_data_time,
                 'roll_sign_inverted': self.roll_sign_inverted,
-                'motor_directions_swapped': self.motor_directions_swapped
+                'motor_directions_swapped': self.motor_directions_swapped,
+                'last_safety_event': self.last_safety_event,
+                'last_imu_diag': self.last_imu_diag
             }
 
 
@@ -1083,19 +1180,21 @@ class RobotTuningGUI:
         self.small_font = ("DejaVu Sans", base_size - 1)
         self.button_font = ("DejaVu Sans", base_size + 1)
         
-        # Window geometry: use a reasonable fraction of the screen
-        win_w = min(int(screen_w * 0.75), 1800)
-        win_h = min(int(screen_h * 0.80), 1100)
-        # Ensure minimum usable size
-        win_w = max(win_w, 1200)
-        win_h = max(win_h, 750)
+        # Window geometry: responsive across laptop and ultrawide displays
+        win_w = min(int(screen_w * 0.80), 1800, max(840, screen_w - 40))
+        win_h = min(int(screen_h * 0.82), 1050, max(560, screen_h - 60))
+        win_w = max(win_w, min(840, screen_w))
+        win_h = max(win_h, min(560, screen_h))
+        self.root.minsize(min(840, screen_w), min(560, screen_h))
         # Center on screen
-        x = (screen_w - win_w) // 2
-        y = max(0, (screen_h - win_h) // 2 - 30)
+        x = max(0, (screen_w - win_w) // 2)
+        y = max(0, (screen_h - win_h) // 2 - 20)
         self.root.geometry(f"{win_w}x{win_h}+{x}+{y}")
         
         # Store scale info for widgets that need manual sizing
         self.base_font_size = base_size
+        self._plot_resize_job = None
+        self._last_arm_status_shown = object()
         
         print(f"Display: {screen_w}x{screen_h}, tk_scaling={tk_scale:.2f}, ui_scale={ui_scale:.2f}x, font_base={base_size}pt, window={win_w}x{win_h}")
 
@@ -1116,53 +1215,72 @@ class RobotTuningGUI:
         self.refresh_devices()
         self.start_updates()
     
+    def _set_split_ratio(self, plot_fraction):
+        """Set draggable PanedWindow sash to give plot_fraction of total width."""
+        try:
+            self.main_paned.update_idletasks()
+            total_w = self.main_paned.winfo_width()
+            if total_w > 200:
+                self.main_paned.sashpos(0, int(total_w * plot_fraction))
+        except Exception:
+            pass
+
     def setup_ui(self):
-        """Setup the user interface with improved layout"""
+        """Setup the user interface with resizable split pane and responsive scaling"""
         pad = 5  # Standard padding
         
-        # Top toolbar: Connection controls
+        # Top toolbar: Connection controls + layout presets
         toolbar = ttk.Frame(self.root, padding=str(pad))
         toolbar.pack(fill=tk.X)
         
-        # Device selection (left side)
-        ttk.Label(toolbar, text="Device:", font=self.medium_font).pack(side=tk.LEFT, padx=pad)
+        # Device selection (flexible width so toolbar fits narrow windows)
+        ttk.Label(toolbar, text="Device:", font=self.medium_font).pack(side=tk.LEFT, padx=(pad, 2))
         self.device_var = tk.StringVar()
         self.device_combo = ttk.Combobox(
-            toolbar, textvariable=self.device_var, width=52, state="readonly", font=self.default_font
+            toolbar, textvariable=self.device_var, width=34, state="readonly", font=self.default_font
         )
-        self.device_combo.pack(side=tk.LEFT, padx=pad)
+        self.device_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=pad)
         self.device_combo.bind('<<ComboboxSelected>>', self._on_device_selected)
         
-        tk.Button(toolbar, text="Refresh", command=self.refresh_devices, width=10,
-                  font=self.button_font, padx=6, pady=3).pack(side=tk.LEFT, padx=pad)
-        self.connect_btn = tk.Button(toolbar, text="Connect", command=self.toggle_connection, width=12,
-                                     font=self.button_font, padx=6, pady=3)
-        self.connect_btn.pack(side=tk.LEFT, padx=pad)
+        tk.Button(toolbar, text="Refresh", command=self.refresh_devices,
+                  font=self.button_font, padx=6, pady=3).pack(side=tk.LEFT, padx=2)
+        self.connect_btn = tk.Button(toolbar, text="Connect", command=self.toggle_connection,
+                                     font=self.button_font, padx=8, pady=3)
+        self.connect_btn.pack(side=tk.LEFT, padx=2)
         
-        # Status indicators (right side)
+        # Status indicators
         self.status_label = ttk.Label(toolbar, text="Disconnected", foreground="red", font=self.medium_font)
-        self.status_label.pack(side=tk.LEFT, padx=pad * 3)
+        self.status_label.pack(side=tk.LEFT, padx=pad * 2)
         
-        self.log_status_label = ttk.Label(toolbar, text="Logging: OFF", foreground="gray", font=self.medium_font)
-        self.log_status_label.pack(side=tk.LEFT, padx=pad)
+        self.log_status_label = ttk.Label(toolbar, text="Log: OFF", foreground="gray", font=self.medium_font)
+        self.log_status_label.pack(side=tk.LEFT, padx=2)
         
-        tk.Button(toolbar, text="Toggle Log", command=self.toggle_logging, width=12,
-                  font=self.button_font, padx=6, pady=3).pack(side=tk.LEFT, padx=pad)
+        tk.Button(toolbar, text="Toggle Log", command=self.toggle_logging,
+                  font=self.button_font, padx=6, pady=3).pack(side=tk.LEFT, padx=2)
+
+        # Quick split-pane presets (draggable sash also available between panes)
+        preset_frame = ttk.Frame(toolbar)
+        preset_frame.pack(side=tk.RIGHT, padx=(pad, 0))
+        ttk.Label(preset_frame, text="Layout:", font=self.small_font, foreground="gray").pack(side=tk.LEFT, padx=(0, 2))
+        tk.Button(preset_frame, text="Wide Plot", font=self.small_font, padx=4, pady=2,
+                  command=lambda: self._set_split_ratio(0.68)).pack(side=tk.LEFT, padx=1)
+        tk.Button(preset_frame, text="50/50", font=self.small_font, padx=4, pady=2,
+                  command=lambda: self._set_split_ratio(0.50)).pack(side=tk.LEFT, padx=1)
+        tk.Button(preset_frame, text="Wide Controls", font=self.small_font, padx=4, pady=2,
+                  command=lambda: self._set_split_ratio(0.38)).pack(side=tk.LEFT, padx=1)
         
-        # Status message area (for parameter update feedback)
-        self.status_msg_label = ttk.Label(toolbar, text="", foreground="gray", font=self.small_font, width=30)
-        self.status_msg_label.pack(side=tk.LEFT, padx=pad * 2)
+        # Status message bar (separate compact row so toolbar never clips)
+        self.status_msg_label = ttk.Label(self.root, text="", foreground="gray", font=self.small_font, anchor=tk.W)
+        self.status_msg_label.pack(fill=tk.X, padx=pad * 2, pady=(0, 2))
         self.status_msg_timeout = None
         
-        # Main content area - use grid for better control
-        main_frame = ttk.Frame(self.root)
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=pad, pady=pad)
+        # Main content area: draggable horizontal PanedWindow (drag divider to resize)
+        self.main_paned = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
+        self.main_paned.pack(fill=tk.BOTH, expand=True, padx=pad, pady=pad)
         
-        # Left side: IMU Data and Plot (takes more space)
-        left_frame = ttk.LabelFrame(main_frame, text="IMU Data & Monitoring", padding="10")
-        left_frame.grid(row=0, column=0, sticky="nsew", padx=pad)
-        main_frame.columnconfigure(0, weight=2)  # Left side gets 2x space
-        main_frame.rowconfigure(0, weight=1)
+        # Left pane: IMU Data and Plot
+        left_frame = ttk.LabelFrame(self.main_paned, text="IMU Data & Monitoring", padding="8")
+        self.main_paned.add(left_frame, weight=3)
         
         # Top section: IMU values in a grid for compact display
         imu_grid = ttk.Frame(left_frame)
@@ -1205,10 +1323,9 @@ class RobotTuningGUI:
         # Plot (takes remaining space)
         self.setup_plot(left_frame)
         
-        # Right side: Tuning Parameters - scrollable so controls are never cut off
-        right_outer = ttk.LabelFrame(main_frame, text="Tuning Parameters", padding="4")
-        right_outer.grid(row=0, column=1, sticky="nsew", padx=pad)
-        main_frame.columnconfigure(1, weight=1)
+        # Right pane: Tuning Parameters — scrollable & resizable
+        right_outer = ttk.LabelFrame(self.main_paned, text="Tuning Parameters (drag divider to resize)", padding="4")
+        self.main_paned.add(right_outer, weight=2)
 
         tuning_canvas = tk.Canvas(right_outer, highlightthickness=0)
         tuning_scrollbar = ttk.Scrollbar(right_outer, orient="vertical", command=tuning_canvas.yview)
@@ -1225,44 +1342,62 @@ class RobotTuningGUI:
 
         def _on_canvas_resize(event):
             tuning_canvas.itemconfig(tuning_win_id, width=event.width)
+            if hasattr(self, 'safety_event_label'):
+                self.safety_event_label.configure(wraplength=max(220, event.width - 24))
         tuning_canvas.bind("<Configure>", _on_canvas_resize)
 
-        # Mouse-wheel scroll: Button-4/5 for Linux, MouseWheel for Windows/macOS
-        tuning_canvas.bind("<Button-4>", lambda e: tuning_canvas.yview_scroll(-1, "units"))
-        tuning_canvas.bind("<Button-5>", lambda e: tuning_canvas.yview_scroll(1, "units"))
-        tuning_canvas.bind("<MouseWheel>", lambda e: tuning_canvas.yview_scroll(-1 * (e.delta // 120), "units"))
+        # Mouse-wheel scrolling across all sidebar children when pointer is over sidebar
+        def _scroll_up(event):
+            tuning_canvas.yview_scroll(-1, "units")
+        def _scroll_down(event):
+            tuning_canvas.yview_scroll(1, "units")
+        def _scroll_wheel(event):
+            tuning_canvas.yview_scroll(-1 * (event.delta // 120), "units")
+        def _bind_sidebar_wheel(_event):
+            self.root.bind_all("<Button-4>", _scroll_up)
+            self.root.bind_all("<Button-5>", _scroll_down)
+            self.root.bind_all("<MouseWheel>", _scroll_wheel)
+        def _unbind_sidebar_wheel(_event):
+            self.root.unbind_all("<Button-4>")
+            self.root.unbind_all("<Button-5>")
+            self.root.unbind_all("<MouseWheel>")
+        right_outer.bind("<Enter>", _bind_sidebar_wheel)
+        right_outer.bind("<Leave>", _unbind_sidebar_wheel)
 
         self.setup_tuning_controls(tuning_inner)
         
-        # Bottom toolbar: Action buttons
+        # Bottom toolbar: Action buttons (compact padding so buttons fit narrow windows)
         action_frame = ttk.Frame(self.root, padding=str(pad))
         action_frame.pack(fill=tk.X)
         
-        for text, cmd, width in [
-            ("Show All Values", self.show_tuning_values, 16),
-            ("Sync Params", self.sync_params, 13),
-            ("Load Settings", lambda: self.serial_reader.send_command('g'), 14),
-            ("Toggle Stream", lambda: self.serial_reader.send_command(' '), 14),
-            ("Open Logs", self.open_log_folder, 12),
-            ("Help", self.show_help, 10),
+        for text, cmd in [
+            ("Show All Values", self.show_tuning_values),
+            ("Sync Params", self.sync_params),
+            ("Load Settings", lambda: self.serial_reader.send_command('g')),
+            ("Toggle Stream", lambda: self.serial_reader.send_command(' ')),
+            ("Open Logs", self.open_log_folder),
+            ("Help", self.show_help),
         ]:
-            tk.Button(action_frame, text=text, command=cmd, width=width,
-                      font=self.button_font, padx=6, pady=4).pack(side=tk.LEFT, padx=pad)
+            tk.Button(action_frame, text=text, command=cmd,
+                      font=self.button_font, padx=8, pady=4).pack(side=tk.LEFT, padx=3)
 
-        tk.Button(action_frame, text="💾 Save Settings (k)", width=18,
+        tk.Button(action_frame, text="💾 Save Settings (k)",
                   command=lambda: self.serial_reader.send_command('k'),
-                  font=self.button_font, padx=6, pady=4,
+                  font=self.button_font, padx=8, pady=4,
                   background="#27ae60", foreground="white",
                   activebackground="#1e8449", activeforeground="white"
-                  ).pack(side=tk.LEFT, padx=pad)
+                  ).pack(side=tk.LEFT, padx=3)
+
+        # Open with a balanced split so both plot and sidebar fit cleanly
+        self.root.after(120, lambda: self._set_split_ratio(0.54))
     
     def setup_plot(self, parent):
-        """Setup matplotlib plot with DPI-aware sizing"""
+        """Setup matplotlib plot with DPI-aware sizing and debounced resize"""
         # Use 100 DPI for sharper rendering on HiDPI; matplotlib respects this
         plot_dpi = 100
         plot_fontsize = max(10, self.base_font_size - 1)
         
-        self.fig, self.ax = plt.subplots(figsize=(7, 4.5), dpi=plot_dpi)
+        self.fig, self.ax = plt.subplots(figsize=(6.5, 4.0), dpi=plot_dpi)
         self.ax.set_xlabel("Time (s)", fontsize=plot_fontsize)
         self.ax.set_ylabel("Value", fontsize=plot_fontsize)
         self.ax.set_title("Real-time Data", fontsize=plot_fontsize + 2, fontweight='bold')
@@ -1275,7 +1410,24 @@ class RobotTuningGUI:
         self.ax.legend(fontsize=plot_fontsize - 1, loc='upper right')
         
         self.canvas = FigureCanvasTkAgg(self.fig, parent)
-        self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True, pady=4)
+        canvas_widget = self.canvas.get_tk_widget()
+        canvas_widget.pack(fill=tk.BOTH, expand=True, pady=4)
+
+        def _do_plot_refit():
+            self._plot_resize_job = None
+            try:
+                self.canvas.draw_idle()
+                self.fig.tight_layout(pad=1.0)
+            except Exception:
+                pass
+
+        def _on_plot_configure(_event):
+            if self._plot_resize_job is not None:
+                self.root.after_cancel(self._plot_resize_job)
+            self._plot_resize_job = self.root.after(120, _do_plot_refit)
+
+        # add="+" keeps Matplotlib's built-in FigureCanvasTkAgg.resize() handler intact
+        canvas_widget.bind("<Configure>", _on_plot_configure, add="+")
     
     def setup_tuning_controls(self, parent):
         """Setup tuning parameter controls with larger, more readable layout"""
@@ -1286,19 +1438,19 @@ class RobotTuningGUI:
         self.fine_adjust_state = False
 
         # Global step-size mode (firmware `t`) — applies to all ↑/↓ params, not Angle PID only
-        fine_frame = ttk.LabelFrame(parent, text="Adjustment Mode", padding="8")
-        fine_frame.pack(fill=tk.X, pady=4)
-        ttk.Label(fine_frame, text="Fine Adjust:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
+        fine_frame = ttk.LabelFrame(parent, text="Adjustment Mode", padding="6")
+        fine_frame.pack(fill=tk.X, pady=3)
+        ttk.Label(fine_frame, text="Fine Adjust:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
         ttk.Checkbutton(
             fine_frame,
-            text="Enable (smaller steps for all ↑/↓ params) (t)",
+            text="Enable smaller steps (t)",
             variable=self.fine_adjust_enabled,
             command=self.toggle_fine_adjust
-        ).pack(side=tk.LEFT, padx=3)
+        ).pack(side=tk.LEFT, padx=2)
         
         # Angle PID Control (Inner Loop)
-        pid_frame = ttk.LabelFrame(parent, text="Angle PID Control (Inner Loop)", padding="8")
-        pid_frame.pack(fill=tk.X, pady=4)
+        pid_frame = ttk.LabelFrame(parent, text="Angle PID Control (Inner Loop)", padding="6")
+        pid_frame.pack(fill=tk.X, pady=3)
         
         self.create_param_control(pid_frame, "Kp", 'p', 'P', 'Kp', 0.5)
         self.create_param_control(pid_frame, "Ki", 'i', 'I', 'Ki', 0.05)
@@ -1308,117 +1460,240 @@ class RobotTuningGUI:
         
         # Diagnostic Mode Toggle
         diag_frame = ttk.Frame(pid_frame)
-        diag_frame.pack(fill=tk.X, pady=3)
-        ttk.Label(diag_frame, text="Mode:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
-        self.mode_label = ttk.Label(diag_frame, text="PID", font=self.medium_font, width=12, anchor=tk.CENTER)
-        self.mode_label.pack(side=tk.LEFT, padx=6)
-        tk.Button(diag_frame, text="Toggle (d)", font=self.button_font, padx=8, pady=2,
-                 command=lambda: self.serial_reader.send_command('d')).pack(side=tk.LEFT, padx=3)
+        diag_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(diag_frame, text="Mode:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.mode_label = ttk.Label(diag_frame, text="PID", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.mode_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(diag_frame, text="Toggle (d)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('d')).pack(side=tk.LEFT, padx=2)
         
         # Yaw PID Control (Rotation Control)
-        yaw_frame = ttk.LabelFrame(parent, text="Yaw PID Control (Rotation)", padding="8")
-        yaw_frame.pack(fill=tk.X, pady=4)
+        yaw_frame = ttk.LabelFrame(parent, text="Yaw PID Control (Rotation)", padding="6")
+        yaw_frame.pack(fill=tk.X, pady=3)
         
         self.create_param_control(yaw_frame, "Yaw Kp", 'y', 'Y', 'Kp_yaw', 0.5)
         self.create_param_control(yaw_frame, "Yaw Ki", 'u', 'U', 'Ki_yaw', 0.05)
         self.create_param_control(yaw_frame, "Yaw Kd", 'h', 'H', 'Kd_yaw', 0.05)
         
         yaw_toggle_frame = ttk.Frame(yaw_frame)
-        yaw_toggle_frame.pack(fill=tk.X, pady=3)
-        ttk.Label(yaw_toggle_frame, text="Yaw Control:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
-        self.yaw_control_label = ttk.Label(yaw_toggle_frame, text="ENABLED", font=self.medium_font, width=12, anchor=tk.CENTER)
-        self.yaw_control_label.pack(side=tk.LEFT, padx=6)
-        tk.Button(yaw_toggle_frame, text="Toggle (f)", font=self.button_font, padx=8, pady=2,
-                 command=lambda: self.serial_reader.send_command('f')).pack(side=tk.LEFT, padx=3)
+        yaw_toggle_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(yaw_toggle_frame, text="Yaw Control:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.yaw_control_label = ttk.Label(yaw_toggle_frame, text="ENABLED", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.yaw_control_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(yaw_toggle_frame, text="Toggle (f)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('f')).pack(side=tk.LEFT, padx=2)
         
         # Velocity Control (Phase 1: Cascaded Control)
-        velocity_frame = ttk.LabelFrame(parent, text="Velocity Control (Phase 1)", padding="8")
-        velocity_frame.pack(fill=tk.X, pady=4)
+        velocity_frame = ttk.LabelFrame(parent, text="Velocity Control (Phase 1)", padding="6")
+        velocity_frame.pack(fill=tk.X, pady=3)
         
         # Velocity Setpoint Control
-        self.create_param_control(velocity_frame, "Vel Setpoint (m/s)", '6', 'V', 'velocity_setpoint', 0.1)
+        self.create_param_control(velocity_frame, "Vel Setpoint", '6', 'V', 'velocity_setpoint', 0.1)
 
         # Velocity loop enable/disable toggle
         vel_loop_frame = ttk.Frame(velocity_frame)
-        vel_loop_frame.pack(fill=tk.X, pady=3)
-        ttk.Label(vel_loop_frame, text="Velocity Loop:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
+        vel_loop_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(vel_loop_frame, text="Vel Loop:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
         self.velocity_loop_status_label = ttk.Label(vel_loop_frame, text="OFF", font=self.medium_font, width=8, anchor=tk.CENTER)
-        self.velocity_loop_status_label.pack(side=tk.LEFT, padx=6)
+        self.velocity_loop_status_label.pack(side=tk.LEFT, padx=4)
         tk.Button(
             vel_loop_frame,
             text="Toggle (v)",
             font=self.button_font,
-            padx=8,
+            padx=6,
             pady=2,
             command=lambda: self.serial_reader.send_command('v')
-        ).pack(side=tk.LEFT, padx=3)
+        ).pack(side=tk.LEFT, padx=2)
         
         # Current Velocity Display
         vel_display_frame = ttk.Frame(velocity_frame)
-        vel_display_frame.pack(fill=tk.X, pady=3)
-        ttk.Label(vel_display_frame, text="Current Velocity:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
-        self.velocity_display_label = ttk.Label(vel_display_frame, text="0.00 m/s", font=self.medium_font, width=12, anchor=tk.CENTER)
-        self.velocity_display_label.pack(side=tk.LEFT, padx=6)
+        vel_display_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(vel_display_frame, text="Current Vel:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.velocity_display_label = ttk.Label(vel_display_frame, text="0.00 m/s", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.velocity_display_label.pack(side=tk.LEFT, padx=4)
         
         # Velocity Stop Button
-        tk.Button(vel_display_frame, text="Stop (0)", font=self.button_font, padx=8, pady=2,
-                 command=lambda: self.serial_reader.send_command('0')).pack(side=tk.LEFT, padx=3)
+        tk.Button(vel_display_frame, text="Stop (0)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('0')).pack(side=tk.LEFT, padx=2)
         
         # Velocity PID Tuning (P-only for initial tuning, Kd always 0)
         self.create_param_control(velocity_frame, "Vel Kp", 'w', 'W', 'Kp_vel', 0.05)
         self.create_param_control(velocity_frame, "Vel Ki", 'e', 'E', 'Ki_vel', 0.01)
-        self.create_param_control(velocity_frame, "VEL_SCALE", 'n', 'N', 'vel_scale', 0.1)
         # Note: Keep Ki=0 for initial tuning (P-only). Vel Kd is always 0 (PI only controller)
         vel_kd_frame = ttk.Frame(velocity_frame)
-        vel_kd_frame.pack(fill=tk.X, pady=3)
-        ttk.Label(vel_kd_frame, text="Vel Kd:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
-        vel_kd_label = ttk.Label(vel_kd_frame, text="0.00 (PI only)", font=self.medium_font, width=12, anchor=tk.CENTER)
-        vel_kd_label.pack(side=tk.LEFT, padx=6)
+        vel_kd_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(vel_kd_frame, text="Vel Kd:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        vel_kd_label = ttk.Label(vel_kd_frame, text="0.00 (PI)", font=self.medium_font, width=10, anchor=tk.CENTER)
+        vel_kd_label.pack(side=tk.LEFT, padx=4)
         self.param_labels['Kd_vel'] = vel_kd_label  # Display only, not adjustable
         
         # Motor Settings
-        motor_frame = ttk.LabelFrame(parent, text="Motor Settings", padding="8")
-        motor_frame.pack(fill=tk.X, pady=4)
+        motor_frame = ttk.LabelFrame(parent, text="Motor Settings", padding="6")
+        motor_frame.pack(fill=tk.X, pady=3)
         
-        self.create_param_control(motor_frame, "Max Current (A)", 'm', 'M', 'max_current', 0.5)
-        self.create_param_control(motor_frame, "Min Current (A)", 'q', 'Q', 'min_current', 0.1)
+        self.create_param_control(motor_frame, "Max Current", 'm', 'M', 'max_current', 0.5)
         # Angle Setpoint: Target roll angle for balance (typically -3° to +3°, not necessarily 0°)
-        self.create_param_control(motor_frame, "Angle Setpoint (°)", 'z', 'Z', 'angle_setpoint', 0.1)
+        self.create_param_control(motor_frame, "Angle Setpt", 'z', 'Z', 'angle_setpoint', 0.1)
         
-        # Motor output enable/disable (dry-run mode)
+        # Dither and IMU bus speed (test switches; both return to defaults at power-up)
+        dither_frame = ttk.Frame(motor_frame)
+        dither_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(dither_frame, text="Dither:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.dither_status_label = ttk.Label(dither_frame, text="--", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.dither_status_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(dither_frame, text="Toggle (7)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('7')).pack(side=tk.LEFT, padx=2)
+
+        # Calculated gain sets (disarmed only; not saved, so 'Load Settings' undoes them)
+        gain_set_frame = ttk.Frame(motor_frame)
+        gain_set_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(gain_set_frame, text="Gain Set:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        for text, key in (("Set A (1)", '1'), ("Set C (3)", '3')):
+            tk.Button(gain_set_frame, text=text, font=self.button_font, padx=6, pady=2,
+                     command=lambda k=key: self.load_gain_set(k)).pack(side=tk.LEFT, padx=2)
+
+        # Position hold: returns to where it was armed (disarmed only, off at power-up)
+        hold_frame = ttk.Frame(motor_frame)
+        hold_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(hold_frame, text="Position Hold:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.position_hold_label = ttk.Label(hold_frame, text="--", font=self.medium_font, width=20, anchor=tk.CENTER)
+        self.position_hold_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(hold_frame, text="Toggle (4)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('4')).pack(side=tk.LEFT, padx=2)
+
+        # Wobble filter: keeps Kd from feeding the 22 Hz shake (on at power-up)
+        wobble_frame = ttk.Frame(motor_frame)
+        wobble_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(wobble_frame, text="Wobble Filter:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.wobble_status_label = ttk.Label(wobble_frame, text="--", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.wobble_status_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(wobble_frame, text="Toggle (n)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('n')).pack(side=tk.LEFT, padx=2)
+
+        # Shake filter: 25 Hz low-pass on the damping signal (always on, no switch)
+        shake_frame = ttk.Frame(motor_frame)
+        shake_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(shake_frame, text="Shake Filter:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.shake_status_label = ttk.Label(shake_frame, text="--", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.shake_status_label.pack(side=tk.LEFT, padx=4)
+        # Not sent automatically: firmware before 2026-12-29 20:53 uses 'q' as an on/off switch
+        tk.Button(shake_frame, text="Check (q)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('q')).pack(side=tk.LEFT, padx=2)
+
+        imu_bus_frame = ttk.Frame(motor_frame)
+        imu_bus_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(imu_bus_frame, text="IMU Bus:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.imu_bus_status_label = ttk.Label(imu_bus_frame, text="--", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.imu_bus_status_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(imu_bus_frame, text="100/400 (8)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('8')).pack(side=tk.LEFT, padx=2)
+        self.imu_bus_stats_label = ttk.Label(motor_frame, text="", font=self.medium_font,
+                                             wraplength=360, justify=tk.LEFT, anchor=tk.W)
+        self.imu_bus_stats_label.pack(fill=tk.X, padx=3)
+
+        # Wheel match: learns the left/right drag difference ('k' saves it)
+        wheel_match_frame = ttk.Frame(motor_frame)
+        wheel_match_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(wheel_match_frame, text="Wheel Match:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.wheel_match_status_label = ttk.Label(wheel_match_frame, text="--", font=self.medium_font, width=8, anchor=tk.CENTER)
+        self.wheel_match_status_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(wheel_match_frame, text="Toggle (9)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('9')).pack(side=tk.LEFT, padx=2)
+        tk.Button(wheel_match_frame, text="Forget (5)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('5')).pack(side=tk.LEFT, padx=2)
+        self.wheel_match_stats_label = ttk.Label(motor_frame, text="", font=self.medium_font,
+                                                 wraplength=360, justify=tk.LEFT, anchor=tk.W)
+        self.wheel_match_stats_label.pack(fill=tk.X, padx=3)
+
+        # 500 Hz recorder: records every armed run and saves itself after the motors stop
+        rec_frame = ttk.Frame(motor_frame)
+        rec_frame.pack(fill=tk.X, pady=2)
+        ttk.Label(rec_frame, text="500 Hz Rec:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        tk.Button(rec_frame, text="Keep last 20 s", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('#REC_HOLD\n')).pack(side=tk.LEFT, padx=2)
+        tk.Button(rec_frame, text="Save", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('#REC_GET\n')).pack(side=tk.LEFT, padx=2)
+        self.rec_status_label = ttk.Label(motor_frame, text="", font=self.medium_font,
+                                          wraplength=360, justify=tk.LEFT, anchor=tk.W)
+        self.rec_status_label.pack(fill=tk.X, padx=3)
+
+        # Motor output explicit containment controls (Stage 2) — status + full-width button row
         motor_out_frame = ttk.Frame(motor_frame)
-        motor_out_frame.pack(fill=tk.X, pady=3)
-        ttk.Label(motor_out_frame, text="Motor Output:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
-        self.motor_output_status_label = ttk.Label(motor_out_frame, text="ENABLED", font=self.medium_font, width=12, anchor=tk.CENTER)
-        self.motor_output_status_label.pack(side=tk.LEFT, padx=6)
-        tk.Button(motor_out_frame, text="Toggle (o)", font=self.button_font, padx=8, pady=2,
-                 command=lambda: self.serial_reader.send_command('o')).pack(side=tk.LEFT, padx=3)
+        motor_out_frame.pack(fill=tk.X, pady=(4, 2))
+        ttk.Label(motor_out_frame, text="Motor Output:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
+        self.motor_output_status_label = ttk.Label(motor_out_frame, text="UNKNOWN", foreground="gray", font=self.medium_font, width=10, anchor=tk.CENTER)
+        self.motor_output_status_label.pack(side=tk.LEFT, padx=4)
+        tk.Button(motor_out_frame, text="IMU Reset", font=self.button_font, padx=6, pady=1,
+                 command=lambda: self.serial_reader.send_command('#IMU_RESET\n')).pack(side=tk.RIGHT, padx=2)
+
+        motor_btn_row = ttk.Frame(motor_frame)
+        motor_btn_row.pack(fill=tk.X, pady=(2, 3))
+        tk.Button(motor_btn_row, text="ARM (#ARM)", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('#ARM\n')).pack(side=tk.LEFT, padx=2, fill=tk.X, expand=True)
+        tk.Button(motor_btn_row, text="DISARM", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('#DISARM\n')).pack(side=tk.LEFT, padx=2, fill=tk.X, expand=True)
+        tk.Button(motor_btn_row, text="CLEAR", font=self.button_font, padx=6, pady=2,
+                 command=lambda: self.serial_reader.send_command('#CLEAR\n')).pack(side=tk.LEFT, padx=2, fill=tk.X, expand=True)
+        tk.Button(motor_btn_row, text="KILL", font=self.button_font, padx=6, pady=2,
+                 fg="white", bg="#b91c1c", activebackground="#991b1b", activeforeground="white",
+                 command=lambda: self.serial_reader.send_command('#KILL\n')).pack(side=tk.LEFT, padx=2, fill=tk.X, expand=True)
+        self._last_safety_event_shown = None
+        self.safety_event_label = ttk.Label(
+            motor_frame,
+            text="Last Event: (none — motors boot DISARMED)",
+            font=self.small_font if hasattr(self, 'small_font') else self.medium_font,
+            foreground="gray",
+            wraplength=360,
+            justify=tk.LEFT,
+            anchor=tk.W
+        )
+        self.safety_event_label.pack(fill=tk.X, padx=3, pady=(0, 3))
+
+        # Raw Serial Cmd input (for smoke tests like 'o', '#VEL=0.', '#KILL', '#CLEAR', '#ARM')
+        raw_frame = ttk.Frame(motor_frame)
+        raw_frame.pack(fill=tk.X, pady=(2, 2))
+        ttk.Label(raw_frame, text="Raw Cmd:", font=self.small_font).pack(side=tk.LEFT, padx=2)
+        self.raw_cmd_var = tk.StringVar()
+        raw_entry = ttk.Entry(raw_frame, textvariable=self.raw_cmd_var, font=self.default_font)
+        raw_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+
+        def _send_raw(_event=None):
+            txt = self.raw_cmd_var.get()
+            if not txt:
+                return
+            payload = (txt + "\n") if txt.startswith('#') and not txt.endswith('\n') else txt
+            self.serial_reader.send_command(payload)
+            self.show_status_message(f"Sent: {txt}", duration=2000, color="blue")
+            self.raw_cmd_var.set("")
+
+        raw_entry.bind("<Return>", _send_raw)
+        tk.Button(raw_frame, text="Send", font=self.small_font, padx=6, pady=1,
+                 command=_send_raw).pack(side=tk.LEFT, padx=2)
     
     def create_param_control(self, parent, label, dec_cmd, inc_cmd, param_key, step):
-        """Create a parameter control row with larger, more readable controls"""
+        """Create a parameter control row with compact, unclipped layout"""
         frame = ttk.Frame(parent)
         frame.pack(fill=tk.X, pady=2)
         
         # Label
-        ttk.Label(frame, text=f"{label}:", font=self.medium_font, width=18).pack(side=tk.LEFT, padx=3)
+        ttk.Label(frame, text=f"{label}:", font=self.medium_font, width=14).pack(side=tk.LEFT, padx=2)
         
-        # Value display — medium font keeps rows compact while still readable
-        value_label = ttk.Label(frame, text="--", font=self.medium_font, width=10, anchor=tk.CENTER)
-        value_label.pack(side=tk.LEFT, padx=6)
+        # Value display
+        value_label = ttk.Label(frame, text="--", font=self.medium_font, width=8, anchor=tk.CENTER)
+        value_label.pack(side=tk.LEFT, padx=4)
         self.param_labels[param_key] = value_label
         
         # Buttons - use tk.Button for reliable font/size control on all platforms
-        btn_font = (self.button_font[0], self.button_font[1] + 2)  # Slightly larger for arrow symbols
+        btn_font = (self.button_font[0], self.button_font[1] + 1)
         if dec_cmd:
-            tk.Button(frame, text=" ▼ ", font=btn_font, padx=8, pady=2,
-                     command=lambda: self.adjust_param(dec_cmd, param_key, -step)).pack(side=tk.LEFT, padx=3)
+            tk.Button(frame, text=" ▼ ", font=btn_font, padx=6, pady=1,
+                     command=lambda: self.adjust_param(dec_cmd, param_key, -step)).pack(side=tk.LEFT, padx=2)
         else:
-            # Placeholder to keep alignment
-            ttk.Label(frame, text="", width=5).pack(side=tk.LEFT, padx=3)
+            ttk.Label(frame, text="", width=4).pack(side=tk.LEFT, padx=2)
         
         if inc_cmd:
-            tk.Button(frame, text=" ▲ ", font=btn_font, padx=8, pady=2,
-                     command=lambda: self.adjust_param(inc_cmd, param_key, step)).pack(side=tk.LEFT, padx=3)
+            tk.Button(frame, text=" ▲ ", font=btn_font, padx=6, pady=1,
+                     command=lambda: self.adjust_param(inc_cmd, param_key, step)).pack(side=tk.LEFT, padx=2)
     
     def adjust_param(self, cmd, param_key, step):
         """Adjust a parameter"""
@@ -1486,6 +1761,8 @@ class RobotTuningGUI:
     def toggle_connection(self):
         """Connect or disconnect"""
         if self.serial_reader.connected:
+            if not self.confirm_leave_robot("Disconnect"):
+                return
             self.serial_reader.disconnect()
             self.connect_btn.config(text="Connect", bg="SystemButtonFace")
             self.status_label.config(text="Disconnected", foreground="red")
@@ -1525,6 +1802,34 @@ class RobotTuningGUI:
                 self.serial_reader.send_command('@')
                 self.show_status_message("Stream ON + syncing…", duration=2500, color="blue")
     
+    def confirm_leave_robot(self, action):
+        """Ask before losing contact with an armed robot. Returns True if it is OK to go ahead.
+
+        Leaving does not disarm it, and disarming makes it fall, so the choice is the user's.
+        """
+        if self.serial_reader.get_data()['tuning'].get('motor_output_enabled') is not True:
+            return True
+        choice = messagebox.askyesnocancel(
+            "Robot is still armed",
+            "The robot is still ARMED. It keeps balancing after you leave, and you can't stop it from here.\n\n"
+            f"Yes: disarm, then {action.lower()}. HOLD THE ROBOT FIRST, it will fall.\n"
+            f"No: {action.lower()} and leave it balancing.\n"
+            "Cancel: go back.",
+            icon='warning', default='cancel')
+        if choice is None:
+            return False
+        if choice is False:
+            return True
+        self.serial_reader.send_command('#DISARM\n')
+        deadline = time.time() + 1.5
+        while time.time() < deadline:
+            if self.serial_reader.get_data()['tuning'].get('motor_output_enabled') is False:
+                return True
+            time.sleep(0.05)
+        messagebox.showerror("Not disarmed", "The robot did not confirm that it disarmed. Staying connected.\n\n"
+                             "Hold the robot and press KILL, or switch off the battery.")
+        return False
+
     def toggle_logging(self):
         """Toggle logging on/off"""
         enabled = self.serial_reader.toggle_logging()
@@ -1560,6 +1865,11 @@ class RobotTuningGUI:
         else:
             messagebox.showinfo("Not Connected", "Please connect to robot first")
     
+    def load_gain_set(self, key):
+        """Load a gain set, then refresh every displayed gain from the robot."""
+        self.serial_reader.send_command(key)
+        self.serial_reader.send_command('@')
+
     def sync_params(self):
         """Request parameter sync from firmware to update GUI with actual values"""
         if self.serial_reader.connected:
@@ -1584,7 +1894,6 @@ Velocity Control (Phase 1 Cascaded):
   w/W - Decrease/Increase Velocity Kp
   e/E - Decrease/Increase Velocity Ki
   r/R - Velocity Kd (disabled - PI only controller, always 0)
-  n/N - Decrease/Increase VEL_SCALE
   0 - Stop (set velocity setpoint to 0.0)
 
 Yaw PID (Rotation):
@@ -1595,7 +1904,6 @@ Yaw PID (Rotation):
 
 Motor Settings:
   m/M - Decrease/Increase Max Current
-  q/Q - Decrease/Increase Min Current
   z/Z - Decrease/Increase Angle Setpoint
   t/T - Toggle Fine Adjust (smaller steps for all ↑/↓ params when ON)
 
@@ -1733,7 +2041,7 @@ GUI Features:
                 formatted = f"{value:.2f}"
             elif key in ['Kd', 'Kd_yaw']:
                 formatted = f"{value:.3f}"
-            elif key in ['max_current', 'min_current']:
+            elif key in ['max_current']:
                 formatted = f"{value:.1f}A"
             elif key in ['angle_setpoint', 'drive_offset']:
                 formatted = f"{value:.2f}°"
@@ -1779,12 +2087,90 @@ GUI Features:
             vel_loop_color = "green" if use_vel_loop else "gray"
             self.velocity_loop_status_label.config(text=vel_loop_text, foreground=vel_loop_color)
 
-        # Update motor output status (dry-run toggle)
+        # Update dither and IMU bus readouts
+        if hasattr(self, 'dither_status_label'):
+            dither_amp = tuning.get('dither_amp')
+            if dither_amp is not None:
+                self.dither_status_label.config(text="ON" if dither_amp > 0 else "OFF",
+                                                foreground="green" if dither_amp > 0 else "gray")
+        if hasattr(self, 'wobble_status_label'):
+            wobble = tuning.get('wobble_filter')
+            if wobble is not None:
+                self.wobble_status_label.config(text="ON" if wobble else "OFF",
+                                                foreground="green" if wobble else "gray")
+        if hasattr(self, 'shake_status_label'):
+            shake = tuning.get('shake_filter')
+            if shake is not None:
+                hz = tuning.get('shake_filter_hz')
+                self.shake_status_label.config(text=(f"ON {hz} Hz" if hz else "ON") if shake else "OFF",
+                                               foreground="green" if shake else "gray")
+        if hasattr(self, 'imu_bus_status_label'):
+            bus = tuning.get('imu_bus')
+            if bus:
+                faults = bus.get('bad', 0) + bus.get('resets', 0) + bus.get('timeouts', 0)
+                self.imu_bus_status_label.config(text=f"{bus.get('khz', 0):.0f} kHz")
+                self.imu_bus_stats_label.config(
+                    text=(f"IMU {bus.get('rv', 0):.0f}/s, gyro {bus.get('gyro', 0):.0f}/s, "
+                          f"busy {bus.get('busy', 0):.0f}%, empty {bus.get('empty', 0):.0f}, "
+                          f"faults {faults:.0f}"),
+                    foreground="red" if faults else "black")
+
+        if hasattr(self, 'wheel_match_status_label'):
+            wheels = tuning.get('wheels')
+            if wheels:
+                if 'hold' in wheels:
+                    hold_on = bool(wheels['hold'])
+                    self.position_hold_label.config(
+                        text=f"ON, off by {wheels.get('posErr', 0):+.2f} m" if hold_on else "OFF",
+                        foreground="green" if hold_on else "gray")
+                match_on = bool(wheels.get('match', 0))
+                self.wheel_match_status_label.config(text="ON" if match_on else "OFF",
+                                                     foreground="green" if match_on else "gray")
+                self.wheel_match_stats_label.config(
+                    text=(f"Learned {wheels.get('trim', 0):+.3f} A, applying {wheels.get('diff', 0):+.3f} A, "
+                          f"updates L {wheels.get('hzL', 0):.0f}/s R {wheels.get('hzR', 0):.0f}/s"))
+
+        if hasattr(self, 'rec_status_label'):
+            if self.serial_reader.recording.take_ready():
+                self.serial_reader.send_command('#REC_GET\n')
+            self.rec_status_label.config(text=self.serial_reader.recording.status)
+
+        # Update motor output status from authoritative Arm:0/1 / ENABLED / DISABLED (UNKNOWN until reported)
         if hasattr(self, 'motor_output_status_label'):
-            motor_enabled = tuning.get('motor_output_enabled', True)
-            motor_text = "ENABLED" if motor_enabled else "DISABLED"
-            motor_color = "green" if motor_enabled else "orange"
-            self.motor_output_status_label.config(text=motor_text, foreground=motor_color)
+            motor_enabled = tuning.get('motor_output_enabled', None)
+            if motor_enabled != self._last_arm_status_shown:
+                self._last_arm_status_shown = motor_enabled
+                if motor_enabled is True:
+                    self.motor_output_status_label.config(text="ENABLED", foreground="green")
+                elif motor_enabled is False:
+                    self.motor_output_status_label.config(text="DISABLED", foreground="orange")
+                else:
+                    self.motor_output_status_label.config(text="UNKNOWN", foreground="gray")
+
+        # Update last safety/IMU_DIAG event label only when text changes (zero steady-state Tk overhead)
+        if hasattr(self, 'safety_event_label'):
+            event_text = data.get('last_safety_event') or ""
+            if event_text != self._last_safety_event_shown:
+                self._last_safety_event_shown = event_text
+                if event_text:
+                    is_fault = (event_text.startswith('IMU_DIAG:') or
+                                'REJECTED' in event_text or
+                                'VELOCITY LOOP OFF' in event_text or
+                                'BATTERY LOW' in event_text or
+                                'LATCH' in event_text or
+                                'STALL' in event_text or
+                                'LOST' in event_text or
+                                'STALE' in event_text or
+                                'KILL' in event_text)
+                    self.safety_event_label.config(
+                        text=f"Last Event: {event_text}",
+                        foreground="#b91c1c" if is_fault else "#15803d"
+                    )
+                else:
+                    self.safety_event_label.config(
+                        text="Last Event: (none — motors boot DISARMED)",
+                        foreground="gray"
+                    )
         
         # Sync fine adjust checkbox with firmware state
         if hasattr(self, 'fine_adjust_enabled'):
@@ -1952,6 +2338,8 @@ def main():
     def on_closing():
         """Handle window close event"""
         if app.serial_reader.connected:
+            if not app.confirm_leave_robot("Close"):
+                return
             app.serial_reader.disconnect()
         root.destroy()
     

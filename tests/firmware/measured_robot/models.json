@@ -1,0 +1,146 @@
+[
+ {
+  "J": 0.548,
+  "friction": 0.18,
+  "delay_ms": 3.94,
+  "flex_hz": 60.5,
+  "flex_gain": 14.9,
+  "flex_damping": 0.2
+ },
+ {
+  "J": 0.616,
+  "friction": 0.148,
+  "delay_ms": 3.7,
+  "flex_hz": 54.2,
+  "flex_gain": 17.4,
+  "flex_damping": 0.093
+ },
+ {
+  "J": 0.527,
+  "friction": 0.2,
+  "delay_ms": 3.72,
+  "flex_hz": 56.7,
+  "flex_gain": 16.6,
+  "flex_damping": 0.15
+ },
+ {
+  "J": 0.477,
+  "friction": 0.171,
+  "delay_ms": 2.19,
+  "flex_hz": 50.3,
+  "flex_gain": 13.2,
+  "flex_damping": 0.139
+ },
+ {
+  "J": 0.504,
+  "friction": 0.284,
+  "delay_ms": 2.83,
+  "flex_hz": 52.5,
+  "flex_gain": 14.2,
+  "flex_damping": 0.138
+ },
+ {
+  "J": 0.596,
+  "friction": 0.174,
+  "delay_ms": 3.49,
+  "flex_hz": 53.5,
+  "flex_gain": 16.3,
+  "flex_damping": 0.086
+ },
+ {
+  "J": 0.696,
+  "friction": 0.27,
+  "delay_ms": 3.02,
+  "flex_hz": 55.6,
+  "flex_gain": 15.2,
+  "flex_damping": 0.182
+ },
+ {
+  "J": 0.681,
+  "friction": 0.141,
+  "delay_ms": 3.98,
+  "flex_hz": 60.7,
+  "flex_gain": 15.6,
+  "flex_damping": 0.188
+ },
+ {
+  "J": 0.498,
+  "friction": 0.323,
+  "delay_ms": 2.78,
+  "flex_hz": 53.5,
+  "flex_gain": 14.4,
+  "flex_damping": 0.093
+ },
+ {
+  "J": 0.521,
+  "friction": 0.27,
+  "delay_ms": 2.78,
+  "flex_hz": 55.4,
+  "flex_gain": 17.3,
+  "flex_damping": 0.089
+ },
+ {
+  "J": 0.677,
+  "friction": 0.12,
+  "delay_ms": 3.17,
+  "flex_hz": 53.2,
+  "flex_gain": 15.3,
+  "flex_damping": 0.066
+ },
+ {
+  "J": 0.488,
+  "friction": 0.229,
+  "delay_ms": 1.8,
+  "flex_hz": 55.0,
+  "flex_gain": 13.2,
+  "flex_damping": 0.055
+ },
+ {
+  "J": 0.56,
+  "friction": 0.227,
+  "delay_ms": 2.72,
+  "flex_hz": 51.9,
+  "flex_gain": 13.8,
+  "flex_damping": 0.075
+ },
+ {
+  "J": 0.508,
+  "friction": 0.161,
+  "delay_ms": 3.18,
+  "flex_hz": 57.6,
+  "flex_gain": 15.7,
+  "flex_damping": 0.113
+ },
+ {
+  "J": 0.53,
+  "friction": 0.319,
+  "delay_ms": 2.06,
+  "flex_hz": 54.4,
+  "flex_gain": 14.3,
+  "flex_damping": 0.08
+ },
+ {
+  "J": 0.61,
+  "friction": 0.288,
+  "delay_ms": 3.38,
+  "flex_hz": 50.4,
+  "flex_gain": 12.9,
+  "flex_damping": 0.081
+ },
+ {
+  "J": 0.694,
+  "friction": 0.343,
+  "delay_ms": 2.11,
+  "flex_hz": 53.5,
+  "flex_gain": 13.0,
+  "flex_damping": 0.174
+ },
+ {
+  "J": 0.697,
+  "friction": 0.22,
+  "delay_ms": 2.87,
+  "flex_hz": 51.0,
+  "flex_gain": 12.1,
+  "flex_damping": 0.118
+ }
+]

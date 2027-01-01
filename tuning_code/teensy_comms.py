@@ -21,7 +21,7 @@ Telemetry formats parsed (all start with 'R:'):
 
 Jetson motion command sent TO the Teensy:
   #VEL=<m/s>,STEER=<rad/s>    (newline terminated)
-  Requires Teensy firmware support — see firmware/teensy_balance_cascaded/.
+  Requires Teensy firmware support — see teensy_balance_cascaded/.
 
 Optional callbacks (called from the reader thread, not the main thread):
   on_disconnect()          fired when the link goes away unexpectedly
@@ -216,18 +216,18 @@ class TeensyComms:
             # Common
             'angle_setpoint': 0.0,
             'max_current': 6.0,
-            'min_current': 0.3,
             'deadband': 0.0,
             'velocity_damping': 0.0,
             'drive_offset': 0.0,
             'velocity_setpoint': 0.0,
-            'vel_scale': 1.0,
             'use_vel_loop': False,
             'fine_adjust': False,
+            'motor_output_enabled': None,  # Unknown until authoritative firmware status arrives
         }
 
         self.roll_sign_inverted = False
         self.motor_directions_swapped = True
+        self.last_imu_diag = None
 
         # Circular history buffers (useful for GUI plots and offline analysis)
         self.history = {
@@ -443,9 +443,8 @@ class TeensyComms:
     # ------------------------------------------------------------------
 
     def send_command(self, cmd):
-        """Send a single-character tuning command (GUI protocol).
+        """Send a command string (single char or framed '#...' line).
 
-        cmd: single ASCII character, e.g. 'P', 'p', 'k'.
         Returns True if sent successfully.
         """
         if self.ser and self.ser.is_open:
@@ -455,8 +454,9 @@ class TeensyComms:
                 if self.log_file and self.log_enabled:
                     try:
                         ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+                        cmd_disp = cmd.strip()
                         self.log_file.write(
-                            f"[{ts}] >>> COMMAND: {self._command_name(cmd)} ('{cmd}')\n"
+                            f"[{ts}] >>> COMMAND: {self._command_name(cmd)} ('{cmd_disp}')\n"
                         )
                         self.log_file.flush()
                     except Exception:
@@ -466,11 +466,46 @@ class TeensyComms:
                 return False
         return False
 
+    @staticmethod
+    def format_containment_command(action: str) -> str:
+        """Format a Stage 2 framed containment command."""
+        mapping = {
+            'ARM': '#ARM\n',
+            'DISARM': '#DISARM\n',
+            'CLEAR': '#CLEAR\n',
+            'IMU_RESET': '#IMU_RESET\n',
+            'KILL': '#KILL\n',
+        }
+        key = action.strip().upper()
+        if key not in mapping:
+            raise ValueError(f"Unknown containment command action: {action!r}")
+        return mapping[key]
+
+    def send_arm(self) -> bool:
+        """Send explicit framed #ARM command."""
+        return self.send_command(self.format_containment_command('ARM'))
+
+    def send_disarm(self) -> bool:
+        """Send explicit framed #DISARM command."""
+        return self.send_command(self.format_containment_command('DISARM'))
+
+    def send_clear(self) -> bool:
+        """Send explicit framed #CLEAR command (does not arm motors)."""
+        return self.send_command(self.format_containment_command('CLEAR'))
+
+    def send_imu_reset(self) -> bool:
+        """Send explicit framed #IMU_RESET command (disarmed-only hardware reset)."""
+        return self.send_command(self.format_containment_command('IMU_RESET'))
+
+    def send_kill(self) -> bool:
+        """Send explicit framed #KILL emergency latch command."""
+        return self.send_command(self.format_containment_command('KILL'))
+
     def send_jetson_command(self, vel_mps: float, steer_rads: float) -> bool:
         """Send a Jetson velocity+steering setpoint to the Teensy.
 
         Sends: #VEL=<vel_mps>,STEER=<steer_rads>\n
-        The Teensy firmware parses '#' lines (see firmware/teensy_balance_cascaded/).
+        The Teensy firmware parses '#' lines (see teensy_balance_cascaded/).
 
         Args:
             vel_mps:    forward velocity in m/s  (negative = reverse)
@@ -514,8 +549,13 @@ class TeensyComms:
             'y': 'Decrease Yaw Kp',     'Y': 'Increase Yaw Kp',
             'u': 'Decrease Yaw Ki',     'U': 'Increase Yaw Ki',
             'h': 'Decrease Yaw Kd',     'H': 'Increase Yaw Kd',
-            'n': 'Toggle Yaw Control',  'N': 'Toggle Yaw Control',
+            'f': 'Toggle Yaw Control',
             'd': 'Toggle Diagnostic',
+            'n': 'Toggle Wobble Filter',
+            '1': 'Load Gain Set A',     '3': 'Load Gain Set C',
+            '4': 'Toggle Position Hold',
+            '7': 'Toggle Dither',       '8': 'Switch IMU Bus Speed (100/400 kHz)',
+            '9': 'Toggle Wheel Match',  '5': 'Forget Wheel Match',
             't': 'Toggle Fine Adjust',  'T': 'Toggle Fine Adjust',
             'x': 'Show Tuning Values',  'X': 'Show Tuning Values',
             ' ': 'Toggle Data Stream',
@@ -523,9 +563,20 @@ class TeensyComms:
             's': 'Stop Logging',        'S': 'Stop Logging',
             'b': 'Download Log',        'B': 'Download Log',
             'c': 'Clear Log Buffer',    'C': 'Clear Log Buffer',
-            'q': 'Reduce I2C Speed',    'Q': 'Reduce I2C Speed',
+            'o': 'Disarm Motor Output (legacy o)',
+            'O': 'Disarm Motor Output (legacy o)',
+            '#ARM': 'Arm Motor Output (#ARM)',
+            '#ARM\n': 'Arm Motor Output (#ARM)',
+            '#DISARM': 'Disarm Motor Output (#DISARM)',
+            '#DISARM\n': 'Disarm Motor Output (#DISARM)',
+            '#CLEAR': 'Clear Fault Latches (#CLEAR)',
+            '#CLEAR\n': 'Clear Fault Latches (#CLEAR)',
+            '#IMU_RESET': 'Manual IMU Hardware Reset (#IMU_RESET)',
+            '#IMU_RESET\n': 'Manual IMU Hardware Reset (#IMU_RESET)',
+            '#KILL': 'Remote Kill Latch (#KILL)',
+            '#KILL\n': 'Remote Kill Latch (#KILL)',
         }
-        return names.get(cmd, f"Unknown: '{cmd}'")
+        return names.get(cmd, names.get(cmd.strip(), f"Unknown: '{cmd.strip()}'"))
 
     # ------------------------------------------------------------------
     # Reader thread
@@ -672,6 +723,29 @@ class TeensyComms:
             self._parse_gains_data(line)
             return
 
+        if line.startswith('IMU_DIAG:'):
+            diag = self._parse_imu_diag(line)
+            with self.lock:
+                self.last_imu_diag = diag
+                self.tuning_values['motor_output_enabled'] = False
+            return
+
+        # Firmware containment status / fault latch lines
+        if re.search(r'Motor Output:\s+ENABLED\b', line):
+            tuning_updates['motor_output_enabled'] = True
+        elif re.search(r'Motor Output:\s+DISABLED\b', line):
+            tuning_updates['motor_output_enabled'] = False
+        elif any(tag in line for tag in (
+            'TIP-OVER LATCH',
+            'REMOTE KILL (#KILL)',
+            'OVERSPEED',
+            'LOOP STALL',
+            'VESC LINK LOST',
+            'IMU COMMUNICATION LOST',
+            'IMU GYROSCOPE STALE',
+        )):
+            tuning_updates['motor_output_enabled'] = False
+
         # --- Current cascaded stream (optional AI + RawVel + optional GyroRate) ---
         # Groups: 1R 2P 3Y 4AI? 5Err 6YawErr 7Vel 8RawVel 9VelSet 10VelPID
         #         11RollOut 12YawOut 13Left 14Right 15Setpt 16Mode 17Yaw 18Log 19GyroRate?
@@ -683,7 +757,8 @@ class TeensyComms:
             r'RollOut:([-\d.]+),YawOut:([-\d.]+),'
             r'Left:([-\d.]+),Right:([-\d.]+),'
             r'Setpt:([-\d.]+),Mode:(\w+),Yaw:(\w+),Log:(\w+)'
-            r'(?:,GyroRate:([-\d.]+))?',
+            r'(?:,GyroRate:([-\d.]+))?'
+            r'(?:.*?,Arm:([01]))?',
             line
         )
         if m:
@@ -709,6 +784,8 @@ class TeensyComms:
             tuning_updates['velocity_setpoint'] = float(m.group(9))
             tuning_updates['velocity_pid_output'] = float(m.group(10))
             tuning_updates['yaw_control_enabled'] = (m.group(17) == "ON")
+            if m.group(20) is not None:
+                tuning_updates['motor_output_enabled'] = (m.group(20) == '1')
         if not m:
             # Old cascaded format (no RawVel)
             m = re.search(
@@ -949,9 +1026,7 @@ class TeensyComms:
             'Kp_vel': 'Kp_vel', 'Ki_vel': 'Ki_vel', 'Kd_vel': 'Kd_vel',
             'Kp_yaw': 'Kp_yaw', 'Ki_yaw': 'Ki_yaw', 'Kd_yaw': 'Kd_yaw',
             'setpoint': 'angle_setpoint', 'maxCurrent': 'max_current',
-            'minCurrent': 'min_current',
             'angleFilterAlpha': 'angle_filter_alpha',
-            'velScale': 'vel_scale',
             'velSetpoint': 'velocity_setpoint',
             'yawEnabled': 'yaw_control_enabled',
             'fineAdjust': 'fine_adjust',
@@ -981,6 +1056,31 @@ class TeensyComms:
     # Thread-safe state accessor
     # ------------------------------------------------------------------
 
+    def _parse_imu_diag(self, line):
+        """Parse passive post-stop IMU_DIAG: key=val ... snapshot line."""
+        diag = {}
+        payload = line.split('IMU_DIAG:', 1)[1].strip()
+        for token in payload.split():
+            if '=' not in token:
+                continue
+            k, v = token.split('=', 1)
+            k = k.strip()
+            v = v.strip()
+            if v.startswith('0x') or v.startswith('0X'):
+                try:
+                    diag[k] = int(v, 16)
+                    continue
+                except ValueError:
+                    pass
+            try:
+                if '.' in v:
+                    diag[k] = float(v)
+                else:
+                    diag[k] = int(v)
+            except ValueError:
+                diag[k] = v
+        return diag
+
     def get_data(self):
         """Return a snapshot of all current state (thread-safe).
 
@@ -993,6 +1093,7 @@ class TeensyComms:
             last_update – timestamp of last R: line received
             roll_sign_inverted      – bool
             motor_directions_swapped – bool
+            last_imu_diag           – dict or None
         """
         with self.lock:
             return {
@@ -1004,4 +1105,5 @@ class TeensyComms:
                 'last_update': self.last_data_time,
                 'roll_sign_inverted': self.roll_sign_inverted,
                 'motor_directions_swapped': self.motor_directions_swapped,
+                'last_imu_diag': dict(self.last_imu_diag) if self.last_imu_diag else None,
             }

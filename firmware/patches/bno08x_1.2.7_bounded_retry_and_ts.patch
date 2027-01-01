@@ -1,0 +1,45 @@
+# Adafruit_BNO08x 1.2.7 local safety patch
+# WARNING: Updating Adafruit_BNO08x via Arduino Library Manager overwrites this patch.
+# Fixes:
+#   1. src/shtp.c: cap status==0 write retry loop at 3 attempts (returns SH2_ERR_IO).
+#   2. src/sh2.c: set getProdIdOp.timeout_us = 200000 (prevents infinite wait).
+#   3. src/Adafruit_BNO08x.cpp: populate *t_us = hal_getTimeUs(self) in i2chal_read().
+#
+# Apply inside ~/Arduino/libraries/Adafruit_BNO08x/ with: patch -p1 < bno08x_1.2.7_bounded_retry_and_ts.patch
+
+--- a/src/shtp.c
++++ b/src/shtp.c
+@@ -307,8 +307,9 @@
+ 
+         // Transmit (try repeatedly while HAL write returns 0)
+         status = pShtp->pHal->write(pShtp->pHal, pShtp->outTransfer, lenField);
+-        while (status == 0)
++        for (int tries = 0; status == 0; )
+         {
++            if (++tries >= 3) { status = SH2_ERR_IO; break; }
+             shtp_service(pShtp);
+             status = pShtp->pHal->write(pShtp->pHal, pShtp->outTransfer, lenField);
+         }
+--- a/src/sh2.c
++++ b/src/sh2.c
+@@ -745,6 +745,7 @@
+ }
+ 
+ const sh2_Op_t getProdIdOp = {
++    .timeout_us = 200000,
+     .start = getProdIdStart,
+     .rx = getProdIdRx,
+ };
+--- a/src/Adafruit_BNO08x.cpp
++++ b/src/Adafruit_BNO08x.cpp
+@@ -383,6 +383,10 @@
+   Serial.println();
+   */
+ 
++  if (t_us) {
++    *t_us = hal_getTimeUs(self);
++  }
++
+   return packet_size;
+ }
+ 
