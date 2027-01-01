@@ -75,6 +75,16 @@ wire hits a part, bends too tightly, misses its hole or overlaps another wire.
   **no plug or cable may pass the edge of the 8 x 8 in plates.** The build checks this.
 - **That uses the whole depth** ([top view](out/deck2_top.png)): about 21 mm for right-angle plugs on the far side of the Jetson, Jetson 110, 24 mm for right-angle USB-A plugs, stack 43, and 5 mm
   to spare. The plug sizes are estimates. Straight plugs do not fit. The cables leave the USB-A plugs sideways, toward the wheel that the Teensy's and ESP32's USB sockets face.
+- **Jetson ports** (read off NVIDIA's labelled pictures in its [hardware layout guide](https://docs.nvidia.com/jetson/agx-orin-devkit/user-guide/latest/hardware_layout.html), within about 4 mm):
+
+  | Side of the Jetson | Faces | Ports, and what uses them |
+  |---|---|---|
+  | 40-pin side | Front, Teensy stack | Two USB-A at the button end: Teensy, ESP32. USB-C at the other end: keep free for flashing |
+  | Button side | Left wheel | Power, recovery, reset |
+  | Port side | Rear | From the button end: barrel jack (19 V) with USB-C above it (camera), Ethernet, two USB-A (LiDAR, microphone), DisplayPort, micro-USB |
+  | Black cover with the logo | Right wheel | PCIe slot behind the cover, no plugs |
+
+- **Jetson power** crosses under the middle plate and comes up at the left rear, because the barrel jack is at the button end of the rear side.
 - **Nine cable holes,** all 19 mm (3/4 in) with a grommet. Fit small plugs through first: a USB-C plug passes, a USB-A or XT90 plug does not.
 
 **Not drawn yet:** the battery XT90 plugs and the spare length of their leads, balance leads, the main switch, and the leads already on the motors.

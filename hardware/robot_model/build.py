@@ -167,7 +167,7 @@ def deck_view(meshes):
     p = R['plates']['middle']; B = {n: m.bounds for n, (_, m) in meshes.items()}
     fig, ax = plt.subplots(figsize=(8.5, 9)); rect = lambda x, y, w, h, **k: ax.add_patch(plt.Rectangle((x, y), w, h, **k))
     rect(-p['y'] / 2, -p['x'] / 2, p['y'], p['x'], fc='#eef0f3', ec='#444', lw=2)
-    for n, c, t in (('jetson', '#8d93a1', 'Jetson\n110 x 110 mm'), ('usb_a_plugs', '#e07b20', 'USB-A'), ('jetson_rear_plugs', '#e07b20', 'Plugs on the far side'), ('stack_base', '#5a9e6f', 'Teensy and ESP32 stack'),
+    for n, c, t in (('jetson', '#8d93a1', 'Jetson\n110 x 110 mm'), ('usb_a_plugs', '#e07b20', 'USB-A'), ('barrel_plug', '#c62828', ''), ('usb_a_rear_plugs', '#e07b20', 'USB-A'), ('stack_base', '#5a9e6f', 'Teensy and ESP32 stack'),
                     ('teensy_usb', '#333', ''), ('esp32_usb', '#333', '')):
         (x0, y0, _), (x1, y1, _) = B[n]; rect(-y1, x0, y1 - y0, x1 - x0, fc=c, ec='#333'); ax.text(-(y0 + y1) / 2, (x0 + x1) / 2, t, ha='center', va='center', fontsize=10)
     for x, y in R['holes'][0]['at']:
@@ -175,6 +175,8 @@ def deck_view(meshes):
     for n in ('usb_teensy', 'usb_esp32'):
         q = wires.points(R['wires'][n]); ax.plot(-q[:, 1], q[:, 0], color='#1478c8', lw=4, alpha=.7)
     e = p['x'] / 2; J, T = B['jetson'], B['stack_base']
+    ax.text(-J[1][1] + 3, J[0][0] + 3, 'Barrel plug, USB-C above it', ha='left', va='bottom', fontsize=9, color='white'); ax.text(-J[1][1] + 3, (J[0][0] + J[1][0]) / 2, 'Buttons', rotation=90, va='center', fontsize=9, color='white')
+    q = wires.points(R['wires']['jetson_19v']); q = q[q[:, 2] > p['top']]; ax.plot(-q[:, 1], q[:, 0], color='#c62828', lw=4, alpha=.7)
     for a, b in ((-e, J[0][0]), (J[0][0], J[1][0]), (J[1][0], T[0][0]), (T[0][0], T[1][0]), (T[1][0], e)):
         ax.annotate('', (e + 8, a), (e + 8, b), arrowprops=dict(arrowstyle='<->', shrinkA=0, shrinkB=0)); ax.text(e + 12, (a + b) / 2, f'{b - a:.0f} mm', va='center', fontsize=11)
     ax.text(0, e + 5, 'FRONT', ha='center', weight='bold'); ax.set_title('Deck 2 from above. Plug sizes are estimates, measure before drilling', pad=14)

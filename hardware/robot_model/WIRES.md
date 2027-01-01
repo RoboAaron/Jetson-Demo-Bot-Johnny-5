@@ -16,7 +16,7 @@ Cut length = drawn path + 15% + 60 mm for terminals and a service loop. **Cut on
 | Motor controller plus | 60 A fuse | Motor controller | 1 x 12 AWG | 170 mm (7 in) | Stays on its level |
 | Motor controller minus | Bus bar minus | Motor controller | 1 x 12 AWG | 120 mm (5 in) | Stays on its level |
 | Buck converter input with 10 A inline fuse | Bus bars | Buck converter | 2 x 16 AWG, twisted | 120 mm (5 in) | Stays on its level |
-| Jetson 19 V | Buck converter | Jetson barrel plug | 2 x 16 AWG, twisted | 170 mm (7 in) | middle plate |
+| Jetson 19 V | Buck converter | Jetson barrel plug | 2 x 16 AWG, twisted | 310 mm (12 in) | middle plate |
 | Left motor phases | Motor controller | Left axle | 3 x 16 AWG, twisted | 190 mm (7 in) | Stays on its level |
 | Right motor phases | Motor controller | Right axle | 3 x 16 AWG, twisted | 280 mm (11 in) | Stays on its level |
 | Left motor Hall | Motor controller, left side | Left axle | 5 x 24-26 AWG, twisted | 230 mm (9 in) | Stays on its level |
@@ -25,11 +25,11 @@ Cut length = drawn path + 15% + 60 mm for terminals and a service loop. **Cut on
 | Right motor controller signals | Motor controller, right side | Right isolator | 4 x 24-26 AWG, twisted | 420 mm (17 in) | middle plate |
 | IMU | IMU | Teensy terminals | 6 x 24-26 AWG, twisted | 340 mm (13 in) | lower plate, middle plate |
 | Teensy 5 V, only if USB power is not steady enough (planned) | 5 V converter | Teensy terminals | 2 x 18 AWG, twisted | 160 mm (6 in) | middle plate |
-| Teensy USB | Jetson, USB-A by the 40-pin header | Teensy | USB cable | 170 mm (7 in) | Stays on its level |
-| ESP32 USB | Jetson, USB-A by the 40-pin header | ESP32 | USB cable | 190 mm (7 in) | Stays on its level |
-| LiDAR | LiDAR | Jetson, rear, through its USB board | 4 x 24-26 AWG, twisted | 340 mm (13 in) | Stays on its level |
-| Microphone USB | Microphone | Jetson, rear | USB cable | 320 mm (13 in) | upper plate |
-| Camera USB | Mast | Jetson, rear | USB cable | 410 mm (16 in) | upper plate |
+| Teensy USB | Jetson, USB-A by the 40-pin header | Teensy | USB cable | 160 mm (6 in) | Stays on its level |
+| ESP32 USB | Jetson, USB-A by the 40-pin header | ESP32 | USB cable | 170 mm (7 in) | Stays on its level |
+| LiDAR | LiDAR | Jetson rear USB-A, through its USB board | 4 x 24-26 AWG, twisted | 380 mm (15 in) | Stays on its level |
+| Microphone USB | Microphone | Jetson rear USB-A | USB cable | 360 mm (14 in) | upper plate |
+| Camera USB | Mast | Jetson rear USB-C, above the barrel jack | USB cable | 390 mm (15 in) | upper plate |
 | Stop button (planned) | Stop button | Main fuse area | 2 x 18 AWG, twisted | 530 mm (21 in) | middle plate, upper plate |
 
 ## Cable holes
@@ -42,7 +42,7 @@ All are 19 mm (3/4 in) with a rubber grommet, so one step bit does them all. x i
 | middle | 75, 14 | IMU |
 | middle | 56, 64 | Left motor controller signals, Teensy 5 V |
 | middle | 56, -64 | Right motor controller signals |
-| middle | -57, -76 | 19 V to the Jetson |
+| middle | -57, 71 | 19 V to the Jetson |
 | middle | 75, -75 | Stop button |
 | upper | 75, -75 | Stop button |
 | upper | -75, 75 | Camera |
