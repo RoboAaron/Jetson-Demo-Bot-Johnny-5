@@ -69,12 +69,12 @@ wire hits a part, bends too tightly, misses its hole or overlaps another wire.
 - **Battery power stays in the lower bay.** Only the Jetson's 19 V goes up, and the Teensy's 5 V if its converter is added, through the middle plate.
 - **Motor wires** leave the front of the motor controller and drop to each axle. Twist the three phases together.
 - **Signals** come up beside each end of the Teensy stack, left to left and right to right.
-- **The IMU cable** runs under the lower plate and up the front centre, about 40 mm from the nearest motor wire. It needs a cover underneath.
+- **The IMU cable** runs under the lower plate and up through the open middle of the Teensy base, about 30 mm from the nearest motor wire. It needs a cover underneath.
 - **LiDAR, microphone and camera cables** come down right beside a rear post, so they block none of the LiDAR's view.
-- **Turn the Jetson a quarter turn, so its 40-pin side faces the left wheel,** the same side as the USB sockets of the Teensy and ESP32. On the wood robot (2027-01-01) the 40-pin side
-  faces the Teensy stack, so the stack blocks the two USB-A ports, and the button side faces the wheel. After the turn the buttons face the rear, and the side with the PCIe cover should
-  face the stack. Check that it has no sockets you need. Use right-angle USB-A plugs and short cables. There is 46 mm for plugs there, but only 11 mm at the rear.
-  Leaving it as it is would need about 25 mm between the Jetson and the stack and 25 mm behind the Jetson. That uses the whole 8 in depth.
+- **The Jetson stays as it is on the wood robot:** 40-pin side toward the Teensy stack, button side toward a wheel. Turning it would put the barrel plug past the edge of the deck, and
+  **no plug or cable may pass the edge of the 8 x 8 in plates.** The build checks this.
+- **That uses the whole depth** ([top view](out/deck2_top.png)): about 21 mm for right-angle plugs on the far side of the Jetson, Jetson 110, 24 mm for right-angle USB-A plugs, stack 43, and 5 mm
+  to spare. The plug sizes are estimates. Straight plugs do not fit. The cables leave the USB-A plugs sideways, toward the wheel that the Teensy's and ESP32's USB sockets face.
 - **Nine cable holes,** all 19 mm (3/4 in) with a grommet. Fit small plugs through first: a USB-C plug passes, a USB-A or XT90 plug does not.
 
 **Not drawn yet:** the battery XT90 plugs and the spare length of their leads, balance leads, the main switch, and the leads already on the motors.
@@ -92,7 +92,7 @@ wire hits a part, bends too tightly, misses its hole or overlaps another wire.
 
 - With a 25 mm bumper the robot comes to rest leaning about 30 deg on its bumper, instead of on the plate edge at 40 deg. The motor cutoff is 25 deg, so it does not interfere.
 - 8 in plates with 25 mm bumpers are 10 in deep. The usual airline limit is 9 in outside.
-  **Either make the bumpers clip off, or cut the plates 7 in deep.** The Jetson and Teensy stack need about 6.3 in, so 7 in is possible, but the parts under the middle plate would have to be laid out again.
+  **Make the bumpers clip off.** Plates 7 in deep are too short for the Jetson, the Teensy stack and their plugs.
 - FAA: each battery is 92.5 Wh, under the 100 Wh limit. They fly in the cabin with their terminals covered. Bigger packs would need airline approval.
 
 ## Decide or measure before drilling

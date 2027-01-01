@@ -51,8 +51,8 @@ PETG, 0.2 mm layers, 4 walls, no supports, both parts flat side down as exported
 1. Power off and unplug the batteries. Photograph the wiring.
 2. Unscrew the Teensy breakout board from the old mount. Leave its wires in the terminals. Remove the old mount.
 3. Screw the base to the wood. The wood screw holes are the same as in the first print.
-4. Set the breakout board on the base with the Teensy's USB facing the same wheel as the Jetson's 40-pin side
-   (turn the Jetson first, see [LAYOUT.md](../robot_model/LAYOUT.md#wiring)). Face the ESP32's USB the same way. Slide an M1.6 nut in sideways under each corner with tweezers, then put the screw in.
+4. Set the breakout board on the base with the Teensy's USB and the ESP32's USB facing the same wheel.
+   The USB-A plugs sit between the Jetson and this stack, so leave about 24 mm there ([LAYOUT.md](../robot_model/LAYOUT.md#wiring)). Slide an M1.6 nut in sideways under each corner with tweezers, then put the screw in.
    Start all four before tightening any. Snug is enough.
 5. Slide the M3 nuts into the slots at the ends of the posts.
 6. Take the ESP32 off the upper deck. For each isolator, run a zip tie over the chip, down the small slot beside the rail, and back round the deck's front edge. Snug, not tight:

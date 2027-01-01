@@ -160,6 +160,28 @@ def coupon(name, pts, d, size, label):
     cq.exporters.export(s, str(OUT / 'coupons' / f'{name}.stl'), tolerance=.05)
 
 
+def deck_view(meshes):
+    """Top view of the middle plate, front at the top, with the distances that must be checked on the robot."""
+    import matplotlib; matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    p = R['plates']['middle']; B = {n: m.bounds for n, (_, m) in meshes.items()}
+    fig, ax = plt.subplots(figsize=(8.5, 9)); rect = lambda x, y, w, h, **k: ax.add_patch(plt.Rectangle((x, y), w, h, **k))
+    rect(-p['y'] / 2, -p['x'] / 2, p['y'], p['x'], fc='#eef0f3', ec='#444', lw=2)
+    for n, c, t in (('jetson', '#8d93a1', 'Jetson\n110 x 110 mm'), ('usb_a_plugs', '#e07b20', 'USB-A'), ('jetson_rear_plugs', '#e07b20', 'Plugs on the far side'), ('stack_base', '#5a9e6f', 'Teensy and ESP32 stack'),
+                    ('teensy_usb', '#333', ''), ('esp32_usb', '#333', '')):
+        (x0, y0, _), (x1, y1, _) = B[n]; rect(-y1, x0, y1 - y0, x1 - x0, fc=c, ec='#333'); ax.text(-(y0 + y1) / 2, (x0 + x1) / 2, t, ha='center', va='center', fontsize=10)
+    for x, y in R['holes'][0]['at']:
+        ax.add_patch(plt.Circle((-y, x), R['posts']['d'] / 2, fc='#bbb', ec='#333'))
+    for n in ('usb_teensy', 'usb_esp32'):
+        q = wires.points(R['wires'][n]); ax.plot(-q[:, 1], q[:, 0], color='#1478c8', lw=4, alpha=.7)
+    e = p['x'] / 2; J, T = B['jetson'], B['stack_base']
+    for a, b in ((-e, J[0][0]), (J[0][0], J[1][0]), (J[1][0], T[0][0]), (T[0][0], T[1][0]), (T[1][0], e)):
+        ax.annotate('', (e + 8, a), (e + 8, b), arrowprops=dict(arrowstyle='<->', shrinkA=0, shrinkB=0)); ax.text(e + 12, (a + b) / 2, f'{b - a:.0f} mm', va='center', fontsize=11)
+    ax.text(0, e + 5, 'FRONT', ha='center', weight='bold'); ax.set_title('Deck 2 from above. Plug sizes are estimates, measure before drilling', pad=14)
+    ax.set_xlim(-e - 8, e + 42); ax.set_ylim(-e - 6, e + 14); ax.set_aspect('equal'); ax.axis('off')
+    fig.savefig(OUT / 'deck2_top.png', dpi=130, bbox_inches='tight'); plt.close(fig)
+
+
 def blockers(name):
     b = [f'missing: {m}' for m in R['missing'].get(name, [])]
     if R['plates'][name]['material_status'] != 'decided':
@@ -273,7 +295,7 @@ def main():
     coupon('lidar_stl19p', LIDAR_HOLES, 2.8, (62, 58), 'LIDAR')
     coupon('imu_bno085', IMU_HOLES, 2.8, (32, 30), 'IMU')
     coupon('camera_oak_d_pro', [(-VESA / 2, 0), (VESA / 2, 0)], 4.4, (90, 16), 'OAK-D PRO')
-    rows = layout_check.checks(R, {n: t for n, (_, t) in m.items()}); parts_md(rows); wires.write_md(R, HERE / 'WIRES.md'); picture(m); picture(m, True)
+    rows = layout_check.checks(R, {n: t for n, (_, t) in m.items()}); parts_md(rows); wires.write_md(R, HERE / 'WIRES.md'); picture(m); picture(m, True); deck_view(m)
     solid_parts = {n: t for n, (_, t) in m.items() if not n.startswith('wire_')}
     tight, near = wires.check(R, solid_parts)
     print(f'{len(s)} separate parts')

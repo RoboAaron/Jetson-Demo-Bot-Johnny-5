@@ -71,6 +71,10 @@ def checks(R, meshes):
     other = {k: len(v - posts) / 10 for k, v in b.items() if not is_post(k) and len(v - posts) > 5}     # in line with a post costs nothing
     add('LiDAR view blocked by the posts', f'{len(posts) / 10:.0f} of 360 deg', 'Under 30 deg', len(posts) < 300)
     add('LiDAR view blocked by anything else', ', '.join(f'{k} {v:.0f} deg' for k, v in other.items()) or 'Nothing', 'Nothing', not other)
+    hx, hy = mid['x'] / 2 + .05, mid['y'] / 2 + .05
+    past = [n for n, m in meshes.items() if (n.startswith('wire_') or 'plug' in n or n in ('jetson', 'teensy_usb', 'esp32_usb')) and not n.startswith(('wire_motor', 'wire_hall'))
+            and (np.abs(m.bounds[:, 0]).max() > hx or np.abs(m.bounds[:, 1]).max() > hy)]
+    add('Plugs and cables past the edge of the plates', ', '.join(past) or 'None', 'None', not past)
     for d in (1.5, 3, 8):
         add(f'Leaning {d:g} deg, LiDAR sees the floor at', f'{(beam + WHEEL_R) / 1000 / np.tan(np.radians(d)):.1f} m', 'Software must ignore it', None)
     m = masses(R); mx = sum(g * x for _, g, x, _ in m) / 1e6; mz = sum(g * z for _, g, _, z in m) / 1e6
