@@ -19,7 +19,7 @@ IN = 25.4
 LOOK = {'jetson': '#8d93a1', 'stack_base': '#5a9e6f', 'usb_a_plugs': '#e07b20', 'switch': '#c9b458', 'bus_bar': '#c0504d', 'fuse_box': '#d08a3c', 'esc': '#7a8fd0', 'buck': '#9a7fb8',
         'battery_holder': '#f08040', 'isolator_mount': '#35b0a0', 'mast': '#555', 'mast_foot': '#777', 'button': '#aaa', 'clamp_left': '#bbb', 'clamp_right': '#bbb'}
 NAME = {'jetson': 'Jetson', 'stack_base': 'Teensy stack', 'usb_a_plugs': 'USB', 'switch': 'Anti-spark\nswitch', 'bus_bar': 'Bus bar', 'fuse_box': 'Fuse box', 'esc': 'Motor\ncontroller', 'buck': 'Buck\nconverter',
-        'battery_holder': 'Batteries', 'isolator_mount': 'Isolators\n(proposed)', 'mast_foot': 'Mast', 'button': 'Button', 'clamp_left': 'Axle\nclamp', 'clamp_right': 'Axle\nclamp'}
+        'battery_holder': 'Batteries', 'isolator_mount': 'Isolators', 'mast_foot': 'Mast', 'button': 'Button', 'clamp_left': 'Axle\nclamp', 'clamp_right': 'Axle\nclamp'}
 
 
 def spacing(B):
@@ -36,7 +36,7 @@ def spacing(B):
             ('Jetson to the right edge', J[0][1] + e, 'The switch, bus bar and fuse box fill this strip'),
             ('Anti-spark switch to the bus bar', W[0][0] - S[1][0], 'Full of cable'),
             ('Bus bar to the fuse box', F[0][0] - W[1][0], 'Full of cable'),
-            ('Isolators to the motor controller', B['esc'][0][1] - B['isolator_1'][1][1], 'Plugs and wire bends go here, in the proposed place'),
+            ('Isolator mount foot, past the front edge', B['isolator_mount'][1][0] - e, 'The motor controller wires come up here, round the edge'),
             ('Motor controller to the buck converter', B['esc'][0][0] - B['buck'][1][0], 'Least certain')]
 
 
@@ -60,17 +60,12 @@ def drawing(B):
     a.text(-e, P['upper']['top'] + 44, 'FRONT', weight='bold'); a.set_title('From the left side'); a.set_xlim(-e - 8, e + 50); a.set_ylim(-40, 300)
     for ax, title, below in ((axs[1], 'Deck 2 from above', False), (axs[2], 'Below deck 2, seen from above', True)):
         rect(ax, -e, -e, 2 * e, 2 * e, fc='#f4ead6', lw=2)
-        for n in (('battery_holder', 'clamp_left', 'clamp_right', 'buck', 'esc', 'isolator_mount') if below else ('jetson', 'stack_base', 'usb_a_plugs', 'switch', 'bus_bar', 'fuse_box')):
+        for n in (('battery_holder', 'clamp_left', 'clamp_right', 'buck', 'esc') if below else ('jetson', 'stack_base', 'usb_a_plugs', 'switch', 'bus_bar', 'fuse_box', 'isolator_mount')):
             (x0, y0, _), (x1, y1, _) = B[n]; rect(ax, -y1, x0, y1 - y0, x1 - x0, fc=LOOK[n], alpha=.25 if n == 'battery_holder' else .85)
             if n == 'battery_holder':
                 ax.text(-y1 + 2, x0 + 3, 'Batteries below', fontsize=9, color='#a04000')
-            elif n == 'isolator_mount':
-                ax.text(-(y0 + y1) / 2, x0 - 2, NAME[n], ha='center', va='top', fontsize=9)
             else:
                 ax.text(-(y0 + y1) / 2, (x0 + x1) / 2, NAME[n], ha='center', va='center', fontsize=9)
-        if below:
-            for n in ('isolator_1', 'isolator_2'):
-                (x0, y0, _), (x1, y1, _) = B[n]; rect(ax, -y1, x0, y1 - y0, x1 - x0, fc='#f4f4ef')
         for x, y in R['holes'][0]['at']:
             ax.add_patch(plt.Circle((-y, x), 6.3, fc='#bbb', ec='#333'))
         q = [h for h in b.holes_for('middle') if h[3] == 'Jetson']

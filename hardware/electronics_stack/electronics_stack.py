@@ -4,7 +4,8 @@
 The upper deck also has two channels for the isolators. They are empty now: the motor controller's wires are too short to reach them, so the
 isolators moved to isolator_mount.py.
 
-Two printed parts, base and upper_deck, and hole_check, a thin test piece. All print flat, no supports. Plain M3 nuts, no heat-set inserts.
+Two printed parts, base and upper_deck, and hole_check, a thin test piece. All print flat, no supports. Every machine screw and nut is from
+the M1 to M2.5 pan head kit on hand: M2.5 x 10 and M1.6 x 6. No heat-set inserts.
 The base replaces the April 2026 Teensy mount and has the same outline plus 1.2 mm at the board corners, because on the robot there is
 a Jetson behind it, a threaded rod at one end and power cables at the other. Height is the free direction.
 Either level can be turned end for end, so each USB socket can face either way.
@@ -33,7 +34,9 @@ post_x0, post_y0 = 35.5, 8.0     # inner corner of each post. The gap between po
 post_cx, post_cy = 41.2, 14.1    # deck screws
 wood_x, wood_y = 41.0, 11.0      # wood screws: one at each end on the centre line, one inside each long side
 wood_bore, wood_head = 4.0, 8.6  # flat head wood screw up to #6, countersunk flush
-m3_bore, nut_af, nut_t, nut_drop = 3.4, 5.8, 2.8, 6.0    # M3 nut slides in from the end of the base
+m25_bore, m25_nut_af = 2.8, 5.3  # M2.5 screw, and the slot for its nut (5.0 across the flats, 2.0 thick). Too narrow for the nut to turn
+nut_slot, nut_drop = 2.4, 4.0    # the nut slides in from the end of the base, 4 mm below the upper deck
+deck_screw = 10.0                # M2.5 x 10 pan head: 3 deck + 4 plastic + 2 nut, and 1 mm of thread past the nut
 
 # Upper deck
 deck_t = 3.0
@@ -45,7 +48,7 @@ esp_len, esp_wid, esp_t = 59.69, 22.86, 1.6    # SparkFun WRL-20168, from SparkF
 esp_hole_in = 2.54
 esp_usb_x, esp_y = -29.7, 6.5
 esp_lift = 5.0           # header pins must point up or be left off
-m25_bore, m25_nut_af, m25_nut_t = 2.8, 5.3, 2.2
+m25_nut_t = 2.2          # pocket under the deck for the ESP32's two nuts
 fit = 0.3
 # ===========================================================
 
@@ -93,9 +96,9 @@ def base():
         z = pcb_z - m16_grip                                  # nut slides in from the open middle of the long side
         b = b.cut(box(sx * (pcb_len / 2 - 9), x + sx * (m16_slide / 2 + 1.9), y - m16_nut_w / 2, y + m16_nut_w / 2, z - m16_nut_h, z))
         x, y = sx * post_cx, sy * post_cy
-        z = deck_z - nut_drop - nut_t
-        b = b.cut(cyl(x, y, z - 4, deck_z + 1, m3_bore))
-        b = b.cut(box(x - sx * nut_af / 2, sx * (hl + 1), y - nut_af / 2, y + nut_af / 2, z, z + nut_t))
+        z = deck_z - nut_drop - nut_slot
+        b = b.cut(cyl(x, y, z - 4, deck_z + 1, m25_bore))
+        b = b.cut(box(x - sx * 3, sx * (hl + 1), y - m25_nut_af / 2, y + m25_nut_af / 2, z, z + nut_slot))     # 3 = half the nut across its corners
     for sy in (1, -1):                                       # zip tie points on the long rails, tie recessed underneath
         for x in (-15, 15):
             for dx in (-3.5, 3.5):
@@ -140,7 +143,7 @@ def upper_deck():
     for y in (esp_y - 7, esp_y + 7):                         # zip tie round the ESP32's USB plug
         d = d.cut(box(-35, -32, y - .9, y + .9, 0, 200))
     for sx, sy in CORNERS:
-        d = d.cut(cyl(sx * post_cx, sy * post_cy, 0, 200, m3_bore))
+        d = d.cut(cyl(sx * post_cx, sy * post_cy, 0, 200, m25_bore))
     return d
 
 

@@ -27,10 +27,10 @@ Drive folder: `CAD/Teensy stack - print these`. Details: [electronics_stack/READ
 | Order | File (Drive name) | What it is for | Text to paste |
 |---|---|---|---|
 | 1 | [`hole_check.stl`](electronics_stack/hole_check.stl) (`1_hole_check.stl`) | Checks the Teensy board's holes before printing the base | Print 1 in PETG. 0.2 mm layers, no supports, 100% scale, flat side down. Then wait for my OK. |
-| 2 | [`base.stl`](electronics_stack/base.stl) (`2_base_v2.stl`) | New Teensy base. **Only after the hole check fits** | Print 1 in PETG. 0.2 mm layers, 4 walls, no supports, 100% scale, flat side down. |
-| Any time | [`isolator_mount.stl`](electronics_stack/isolator_mount.stl) (`3_isolator_mount.stl`) | Holds the two isolators | Print 1 in PETG. 0.2 mm layers, 4 walls, no supports, 100% scale, flat on its back as exported. |
+| 2 | [`base.stl`](electronics_stack/base.stl) (`2_base_v3.stl`) | New Teensy base, for M2.5 x 10 screws. **Only after the hole check fits** | Print 1 in PETG. 0.2 mm layers, 4 walls, no supports, 100% scale, flat side down. |
+| Any time | [`isolator_mount.stl`](electronics_stack/isolator_mount.stl) (`3_isolator_mount_v2.stl`) | Holds the two isolators at the front edge of deck 2. Version 1 is already on the robot | Print 1 in PETG. 0.2 mm layers, 4 walls, no supports, 100% scale, flat on its back as exported. |
 
-The upper deck is already printed and fits, so it does not need a reprint. [`upper_deck.stl`](electronics_stack/upper_deck.stl) (`optional_upper_deck_v2.stl`) only makes the zip ties easier to thread.
+The upper deck is already printed and fits, so it does not need a reprint. [`upper_deck.stl`](electronics_stack/upper_deck.stl) (`optional_upper_deck_v3.stl`) only has closer screw holes and easier zip tie slots.
 
 ## 3. Drill guides: wait, these are drafts
 

@@ -36,7 +36,7 @@ No hole can be drilled for these yet. The fourth column is only for cross-checki
 |---|---|---|
 | B | Jetson | Print the small Jetson test plate and hold it against the real Jetson. Then lay the paper sheet on the robot and check you like the position |
 | C | Teensy base | Lay the printed base on the paper sheet. Check the USB plugs clear the front left standoff |
-| D | Isolator mount | Hold it under deck 2 with everything plugged in, so the short motor controller wires reach |
+| D | Isolator mount | Stand it at the front edge with everything plugged in, so the short motor controller wires reach round the edge |
 | F | LiDAR | Screw size and how deep its threads are. Hold the LiDAR test plate against it |
 | A | Corner standoffs | Buy the standoffs first. Check they are 1/4-20 and 1/2 in wide or less |
 
@@ -59,7 +59,7 @@ Cable holes come last, once the parts above are fixed. Plan: 19 mm (3/4 in) with
 | A | Corner standoffs | 1, 2, 3 | 4 each | 17/64 in (6.75 mm) |  | 1/4-20 |  | Yes | Deck 2 takes a 1/4-20 stud that joins the lower and upper standoffs |
 | B | Jetson | 2 | 4 | 3.0 mm | Countersink underneath | M2.5 flat head x 55 or 60 mm | below | **Position not yet** | Flat head screws, heads flush underneath |
 | C | Teensy base | 2 | 4 | 2.5 mm (#39) | Tap M3 | M3 flat head x 5 mm, no longer | above | **Position not yet** | The motor controller is underneath, so the tip must not stick out |
-| D | Isolator mount | 2 | 2 | 2.5 mm (#39) | Tap M3 | M3 flat head x 5 mm, no longer | below | **Position not yet** | The fuse box is above, so the tip must not stick out |
+| D | Isolator mount | 2 | 2 | 2.5 mm (#39) | Tap M3 | M3 flat head x 5 mm, no longer | above | **Position not yet** | The motor controller is underneath, so the tip must not stick out |
 | E | IMU | 1 | 4 | 2.05 mm (#46) | Tap M2.5 | M2.5 x 8 mm, no longer | below | Yes | The battery holder is above. Nylon screws, 3 mm nylon spacers and a 0.5 mm washer under each head |
 | F | LiDAR | 3 | 3 | 3.0 mm |  | M2.5 | above | Yes | Threads into the LiDAR. Check the screw size and thread depth on the LiDAR itself |
 
@@ -83,9 +83,9 @@ Build each deck on the bench, then join them from the bottom up. To take the rob
 | 4 | Deck 1 | Fit the empty battery holder | I | No batteries yet |
 | 5 | Deck 2 | Fit the Jetson. Swap its four case screws for the long flat head ones, one at a time, from underneath | B | Every head is flush or below. Run a fingernail across it |
 | 6 | Deck 2 | Turn deck 2 over. Fit the motor controller on an insulating thermal pad, and the buck converter | J, K | They cover two Jetson screws, so those must already be right |
-| 7 | Deck 2 | Fit the isolator mount underneath and plug in the motor controller signal wires | D | Wires reach with slack |
-| 8 | Deck 2 | Turn it back. Screw down the empty Teensy base | C | No screw tip shows underneath |
-| 9 | Deck 2 | Fit the Teensy board, then the upper printed deck with the ESP32 |  | USB sockets face the left wheel |
+| 7 | Deck 2 | Turn it back. Screw down the empty Teensy base | C | No screw tip shows underneath |
+| 8 | Deck 2 | Fit the Teensy board, then the upper printed deck with the ESP32 |  | USB sockets face the left wheel |
+| 9 | Deck 2 | Screw down the isolator mount at the front edge, then plug in the motor controller signal wires round the edge | D | Wires reach with slack and do not rub on the metal edge |
 | 10 | Deck 2 | Fit the fuse box, bus bar and anti-spark switch, then the thick cables | L, M, N | Meter: no connection from battery plus or minus to the deck |
 | 11 | Deck 3 | Hang the LiDAR underneath | F | Arrow points the way the software expects |
 | 12 | Deck 3 | Fit the mast foot and the power button | P, Q | Mast foot does not rock |

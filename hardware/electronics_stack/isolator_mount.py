@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Upright holder for the two ADuM1201 isolators. Screws to deck 2 on its own, beside the Jetson, so the motor controller's short wires reach.
+"""Upright holder for the two ADuM1201 isolators. Stands at the front edge of deck 2, so the motor controller's short wires reach.
+
+Version 2. The user mounted the first print with the front of its foot past the deck's edge, which left the screw holes over the edge.
+Here the screws are back over the wood and outside the isolators, so a driver reaches them with the isolators and plugs in.
 
 One printed part. Prints flat on its back, no supports. The channels are the same as on the printed upper_deck, which fits the real boards.
 Motor controller plugs at the bottom, Teensy plugs at the top. All plugs point out of the front.
@@ -9,20 +12,23 @@ Run: python3 isolator_mount.py <output folder>     (needs cadquery)
 import sys
 from pathlib import Path
 import cadquery as cq
-from electronics_stack import box, iso_len, iso_wid, iso_t, iso_lift, rail_len, fit, wood_bore, wood_head
+from electronics_stack import box, iso_len, iso_wid, iso_t, iso_lift, rail_len, fit, wood_bore
 
 # ===================== PARAMETERS (mm) =====================
 width = 47.0
 height = 46.5
 plate_t = 4.0
 foot_d, foot_t = 31.0, 4.0
-iso_cx = (-10.0, 10.0)   # the two boards, side by side
+iso_cx = (-8.0, 8.0)     # the two boards, side by side
 iso_cz = 24.0            # middle of the boards. Leaves 8 mm under the lower plugs for wires
-rail_t = 2.0
+rail_t = 1.2
 tie_w, tie_h = 1.8, 4.4  # zip tie slots, for ties up to 2.5 mm wide (the slot is long so the tie can sit on the chip)
 tie_recess = 1.3         # tie is sunk into the back, so the back can sit against something flat
-screw_x, screw_y = 15.5, 22.6    # wood screws, in front of the bare sockets so a driver reaches them
-gusset_t, gusset = 3.5, 22.0
+screw_x, screw_y = 17.4, 12.0    # wood screws, between the isolators and the side ribs
+head_d = 7.6             # shallow cone: a #6 flat head sits flush, a pan head sits on its rim
+driver_d = 6.0           # shaft of a #2 Phillips screwdriver
+deck_edge = 23.5         # the deck's front edge in the photos, 20 to 24 mm from the back of the mount
+gusset_t, gusset = 2.4, 22.0
 header_h, plug_h = 7.0, 16.0     # JST-XH socket, and socket with plug, above the board
 # ===========================================================
 
@@ -52,10 +58,10 @@ def mount():
         for s in (1, -1):
             m = m.cut(box(c + s * 2, c + s * 4, 25, 28, -1, foot_t + 1))
         m = m.cut(box(c - 3, c + 3, 25, 28, -1, 1.5))
-    k = (wood_head - wood_bore) / 2
+    k = (head_d - wood_bore) / 2
     for x in (-screw_x, screw_x):
         m = m.cut(cq.Workplane('XY', origin=(x, screw_y, -1)).circle(wood_bore / 2).extrude(foot_t + 2))
-        m = m.cut(cq.Workplane('XY', origin=(x, screw_y, foot_t - k)).circle(wood_bore / 2).workplane(offset=k).circle(wood_head / 2).loft())
+        m = m.cut(cq.Workplane('XY', origin=(x, screw_y, foot_t - k)).circle(wood_bore / 2).workplane(offset=k).circle(head_d / 2).loft())
     for x, z, txt, size in ((0, 43.4, 'TEENSY', 4), (0, 7.5, 'MOTOR CTRL', 4)):
         m = m.cut(cq.Workplane('XZ', origin=(x, plate_t - .6, z)).text(txt, size, -2, kind='bold', halign='center', valign='center').mirror('YZ', (x, 0, 0)))
     return m
@@ -74,8 +80,8 @@ def boards(plugs=True):
 
 
 def drivers():
-    """Room for a screw head and a driver, with the boards in but unplugged."""
-    return {f'driver_{i}': cq.Workplane('XY', origin=(x, screw_y, foot_t + .01)).circle(4.3).extrude(80) for i, x in enumerate((-screw_x, screw_x))}
+    """Room for a screw head and the screwdriver, with the boards and plugs in."""
+    return {f'driver_{i}': cq.Workplane('XY', origin=(x, screw_y, foot_t + .01)).circle(3.6).extrude(3).faces('>Z').workplane().circle(driver_d / 2).extrude(80) for i, x in enumerate((-screw_x, screw_x))}
 
 
 HOLES = [(-screw_x, screw_y), (screw_x, screw_y)]
@@ -83,7 +89,7 @@ HOLES = [(-screw_x, screw_y), (screw_x, screw_y)]
 if __name__ == '__main__':
     out = Path(sys.argv[1] if len(sys.argv) > 1 else '.'); out.mkdir(parents=True, exist_ok=True)
     m = mount(); v = lambda a, b: a.intersect(b).val().Volume() if a.intersect(b).solids().size() else 0
-    bad = [n for n, b in {**boards(), **drivers()}.items() if v(m, b) > .01] + [f'{a}/{b}' for a, p in boards(False).items() for b, q in drivers().items() if v(p, q) > .01]
+    bad = [n for n, b in {**boards(), **drivers()}.items() if v(m, b) > .01] + [f'{a}/{b}' for a, p in boards().items() for b, q in drivers().items() if v(p, q) > .01]
     print('clashes:', bad or 'none')
     p = m.rotate((0, 0, 0), (1, 0, 0), 90); b = p.val().BoundingBox(); p = p.translate((0, 0, -b.zmin))      # on its back for printing
     cq.exporters.export(p, str(out / 'isolator_mount.stl'), tolerance=.05); cq.exporters.export(p, str(out / 'isolator_mount.step'))

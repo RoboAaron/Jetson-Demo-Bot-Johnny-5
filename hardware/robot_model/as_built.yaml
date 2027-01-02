@@ -31,8 +31,8 @@ parts:
   stack: {name: "Printed Teensy stack", kind: stack, at: [80.5, 20.5, "middle.top"], turn: -90, size: design, place: photo, note: "Drawn as designed. In the photos the upper deck is only resting on it"}
   switch: {name: "Anti-spark switch", kind: box, box: [41, 48, 20], tabs: [14, 74, 4], at: [-56, -53, "middle.top+10"], size: photo, place: photo, note: "Two screw tabs, left and right, 74 mm tip to tip"}
   bus_bar: {name: "Two-stud bus bar block", kind: box, box: [20, 80, 36], at: [13, -52, "middle.top+18"], size: photo, place: photo, note: "Studs side by side, one near the Jetson and one near the right edge. Without the ring terminals"}
-  fuse_box: {name: "Fuse box", kind: box, box: [31, 55, 44], at: [68, -57, "middle.top+22"], size: photo, place: photo, note: "Between the right end of the Teensy stack and the right edge"}
-  isolator_mount: {name: "Printed isolator mount, PROPOSED place", kind: isolator_mount, flip: true, at: [60, -99, "middle.under"], turn: 0, size: design, place: design, note: "Not fitted yet. Upside down under deck 2, right of the motor controller"}
+  fuse_box: {name: "Fuse box", kind: box, box: [31, 55, 44], at: [62, -57, "middle.top+22"], size: photo, place: photo, note: "Right behind the isolator mount"}
+  isolator_mount: {name: "Printed isolator mount", kind: isolator_mount, at: [78, -52, "middle.top"], turn: -90, size: design, place: photo, note: "On top of deck 2 at the front right, plugs facing forward, foot about 7 mm past the front edge. Version 2 is drawn; version 1 is on the robot"}
   mast_foot: {name: "Mast foot clamp", kind: box, box: [76, 36, 24], at: [0, 51, "upper.top+12"], size: photo, place: photo, note: "Oval, two screws on its long axis"}
   mast: {name: "Carbon mast", kind: rod, d: 32, h: 1350, at: [4, 51, "upper.top+24"], size: datasheet, place: photo, note: "5 cm left of centre"}
   button: {name: "Power button", kind: box, box: [42, 22, 22], at: [-88, -45, "upper.top+11"], size: photo, place: photo, note: "Held by a zip tie, sticks out about 7 mm past the rear edge"}

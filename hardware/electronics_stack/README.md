@@ -5,31 +5,32 @@
 Three parts: `base` holds the Teensy, `upper_deck` carries the ESP32, and `isolator_mount` stands on its own and holds the two isolators. About 64 mm tall with cables plugged in. The Jetson dev kit behind it is
 71.65 mm tall and sits on the same wood deck, so there is about 7.5 mm to spare. Keep wire loops within that.
 
-## Status, 2027-01-01
+## Status, 2027-01-02
 
-- **`base`, first print: does not fit.** The board's screw holes are about 2.0 mm in from its edges, not 1.1 mm, so the screws leaned and the nuts would not go on.
-  The new version moves the holes, makes them slots, and lets a 6 mm screw go right through its nut. **Not printed yet.** The 2.0 mm was measured from photos, so print
-  `hole_check` first.
-- **`upper_deck`, first print: fits, keep using it.** The new version only makes the zip ties easier to thread and adds a tie point for the ESP32's USB plug.
+Every machine screw and nut now comes from the M1 to M2.5 pan head kit on hand. No M3 screws are needed.
 
-- **`isolator_mount`, new 2027-01-01. Not printed yet.** The motor controller's wires were too short to reach the isolators on the upper deck. Same channels as the
-  upper deck, which fit. The upper deck does not need a reprint: leave its two isolator channels empty.
+- **`base`, version 3: not printed yet.** The upper deck now bolts on with **M2.5 x 10** screws and M2.5 nuts. The nut slots are smaller and higher, so the screw goes right through the nut with about
+  1 mm to spare. An older base does not work with these screws: its slots are too wide to hold an M2.5 nut and too low for a 10 mm screw. The board holes are still the 2.0 mm ones
+  measured from photos, so print `hole_check` first.
+- **`upper_deck`, first print: fits, keep using it.** Its 3.4 mm corner holes also take M2.5 screws, because the heads are about 5 mm wide. Version 3 has closer 2.8 mm holes and easier zip tie slots. Optional.
+- **`isolator_mount`, version 1: printed and on the robot.** It stands on deck 2 at the front right with the front of its foot past the deck's edge, so its two screw holes missed the wood and a new hole was made.
+- **`isolator_mount`, version 2: not printed yet.** Made for that position. See below.
 
 ## Isolator mount
 
 ![Isolator mount](isolator_mount.png)
 
-- 47 mm wide, 31 mm deep, 46.5 mm tall. With plugs and wire bends, keep about 40 mm of depth free.
+- **Where:** top of deck 2, front right, back against the fuse box, plugs facing forward. About 7 mm of the foot sticks out past the front edge, so the motor controller's wires come straight up in front of the deck.
+- **The screws are back over the wood:** 12 mm from the back of the mount and 34.8 mm apart, which leaves about 8 to 12 mm of wood in front of them. They sit outside the isolators, so a long #2 Phillips
+  screwdriver reaches them with the boards and plugs in place.
+- Same 47 mm width, 31 mm depth and 46.5 mm height as version 1, and the same channels for the isolators. The isolators sit 4 mm closer together.
+- The three zip tie points on the foot are past the edge of the deck, so a tie can go round the foot.
 - **Motor controller plugs at the bottom, Teensy plugs at the top.** The names are on the front. On the isolators, the Teensy side is marked 1 (`VDD1`, `GND1`).
 - **Print:** `isolator_mount.stl` in PETG, 0.2 mm layers, 4 walls, no supports, flat on its back as exported.
-- **Needs:** 2 flat head wood screws (#6 or smaller), 2 zip ties up to 2.5 mm wide, and up to 4 more for the wires.
-- **Fit it:** plug everything in and hold the mount where the motor controller's wires reach with some slack. Mark the two holes, then screw it down before the isolators go in.
-  Push each isolator into its channel, and run a zip tie over the chip, through the slots on both sides and round the back. Snug, not tight.
-- Tie the wires down too: slots above the isolators for the Teensy wires, and on the foot for the motor controller wires.
-- **Where, on the wood robot:** photos show the top of deck 2 is full. Proposed: **upside down under deck 2 at the front right,** back against the right edge, plugs facing the
-  motor controller ([drawing](../robot_model/out/as_built_spacing.png)). The motor controller row is then next to the deck, and the labels read upside down. The model leaves about 32 mm for plugs and bends, less
-  than the 40 mm above, so hold it there with everything plugged in before drilling. Keep it clear of the right motor's wires.
-- **Wood screws must not poke through the deck.** Each must be shorter than 4 mm plus the deck thickness.
+- **Needs:** 2 wood screws, #6 (flat or pan head), 2 zip ties up to 2.5 mm wide for the isolators, and a few more for the wires.
+- **Fit it:** stand it in place with the motor controller's wires plugged in and some slack. Mark both holes, take it away and drill small pilot holes, because the screws are near the edge of the plywood.
+  Screw it down, push in each isolator, and run a zip tie over each chip and round the back. Snug, not tight.
+- **Wood screws must not poke through the deck.** Each must be shorter than 4 mm plus the deck thickness: about 16 mm (5/8 in) for the 12 mm plywood.
 - Keep the two sides' wires apart, and never join their grounds here.
 
 ## Why it has this shape
@@ -40,7 +41,7 @@ Three parts: `base` holds the Teensy, `upper_deck` carries the ESP32, and `isola
 | Terminals and their wires on both long sides | Long sides stay open. Posts are only at the corners |
 | Teensy and ESP32 both on USB cables to the USB-A ports on the Jetson's 40-pin side | Both plugs at the same end, through a 16 mm gap between the posts. Either level can be turned end for end |
 | Held to a wood deck with wood screws | Four countersunk holes, so the heads sit flush |
-| No heat-set inserts | Plain M3 nuts slide into slots in the posts |
+| No heat-set inserts, and only screws from the kit on hand | Plain M2.5 nuts slide into slots in the posts |
 | Motor controller wiring kept apart from Teensy wiring | Isolators on their own mount: motor controller plugs low, Teensy plugs high |
 | ESP32 Wi-Fi | Antenna end is clear of the screws. Face the ESP32 side away from the Jetson |
 | Service | Four screws lift the whole upper deck off to reach the terminals |
@@ -60,10 +61,12 @@ PETG, 0.2 mm layers, 4 walls, no supports, both parts flat side down as exported
 
 ## Hardware
 
-- 4 M3 x 12 screws and 4 M3 nuts (upper deck)
-- 2 M2.5 x 10 (or x 12) screws and nuts (ESP32)
+All from the M1 to M2.5 pan head kit, except the wood screws and zip ties:
+
+- 4 M2.5 x 10 screws and 4 M2.5 nuts (upper deck to base). The 8 mm ones are too short
+- 2 M2.5 x 10 screws and 2 M2.5 nuts (ESP32)
+- 4 M1.6 x 6 screws and 4 M1.6 nuts (Teensy board to base)
 - 4 flat head wood screws, #6 or smaller. The old ones may fit
-- The 4 M1.6 x 6 screws and nuts from the old mount
 - A zip tie for each USB plug. Isolator mount hardware is listed above
 
 ## Assemble
@@ -74,9 +77,9 @@ PETG, 0.2 mm layers, 4 walls, no supports, both parts flat side down as exported
 4. Set the breakout board on the base with the Teensy's USB and the ESP32's USB facing the same wheel.
    The USB-A plugs sit between the Jetson and this stack, so leave about 24 mm there ([LAYOUT.md](../robot_model/LAYOUT.md#wiring)). Slide an M1.6 nut in sideways under each corner with tweezers, then put the screw in.
    Start all four before tightening any. Snug is enough.
-5. Slide the M3 nuts into the slots at the ends of the posts.
+5. Slide the M2.5 nuts into the slots at the ends of the posts.
 6. Slide the ESP32's antenna end under the lips, then screw down its USB end. The isolators go on their own mount.
-7. Connect the wires, then fit the upper deck with the four M3 screws. Unplug the ESP32's USB to reach the screw beside it.
+7. Connect the wires, then fit the upper deck with the four M2.5 x 10 screws. Snug is enough: these are small screws. Unplug the ESP32's USB to reach the screw beside it.
 8. With both USB cables plugged in, join the ESP32 and Teensy only by GND and the two signal wires. Do not join their 5 V pins.
 
 Sizes are at the top of `electronics_stack.py` and `isolator_mount.py`. Rebuild with `python3 electronics_stack.py .` and `python3 isolator_mount.py .` (needs `cadquery`).

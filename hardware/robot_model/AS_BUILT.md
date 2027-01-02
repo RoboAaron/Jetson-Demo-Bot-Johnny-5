@@ -22,8 +22,8 @@ Read from nine photos by solving the camera positions against a steel ruler. **D
 | Left end of the Teensy stack to the left edge | 34 mm (1.3 in) | The USB-A plug passes here |
 | Jetson to the right edge | 92 mm (3.6 in) | The switch, bus bar and fuse box fill this strip |
 | Anti-spark switch to the bus bar | 38 mm (1.5 in) | Full of cable |
-| Bus bar to the fuse box | 30 mm (1.2 in) | Full of cable |
-| Isolators to the motor controller | 33 mm (1.3 in) | Plugs and wire bends go here, in the proposed place |
+| Bus bar to the fuse box | 24 mm (0.9 in) | Full of cable |
+| Isolator mount foot, past the front edge | 7 mm (0.3 in) | The motor controller wires come up here, round the edge |
 | Motor controller to the buck converter | 44 mm (1.7 in) | Least certain |
 
 ## Parts
@@ -44,8 +44,8 @@ x is forward and y is left of the middle of the decks.
 | Printed Teensy stack | 80.5, 20.5 | design | photo | Drawn as designed. In the photos the upper deck is only resting on it |
 | Anti-spark switch | -56, -53 | photo | photo | Two screw tabs, left and right, 74 mm tip to tip |
 | Two-stud bus bar block | 13, -52 | photo | photo | Studs side by side, one near the Jetson and one near the right edge. Without the ring terminals |
-| Fuse box | 68, -57 | photo | photo | Between the right end of the Teensy stack and the right edge |
-| Printed isolator mount, PROPOSED place | 60, -99 | design | design | Not fitted yet. Upside down under deck 2, right of the motor controller |
+| Fuse box | 62, -57 | photo | photo | Right behind the isolator mount |
+| Printed isolator mount | 78, -52 | design | photo | On top of deck 2 at the front right, plugs facing forward, foot about 7 mm past the front edge. Version 2 is drawn; version 1 is on the robot |
 | Mast foot clamp | 0, 51 | photo | photo | Oval, two screws on its long axis |
 | Carbon mast | 4, 51 | datasheet | photo | 5 cm left of centre |
 | Power button | -88, -45 | photo | photo | Held by a zip tie, sticks out about 7 mm past the rear edge |
