@@ -28,7 +28,7 @@ holes:
   - {id: A, deck: [lower, middle, upper], for: Corner standoffs, screw: 1/4-20, thread: clear, from: posts, head: any, pattern: design, place: design, note: "Deck 2 takes a 1/4-20 stud that joins the lower and upper standoffs"}
   - {id: B, deck: [middle], for: Jetson, part: jetson, screw: M2.5 flat head, thread: clear, csk: true, head: bottom, pattern: datasheet, place: photo, length: [48, 60], note: "Flat head screws, heads flush underneath"}
   - {id: C, deck: [middle], for: Teensy base, part: stack_base, screw: M3 flat head, thread: tap, head: top, grip: 2.45, pattern: design, place: photo, note: "The motor controller is underneath, so the tip must not stick out"}
-  - {id: D, deck: [middle], for: Isolator mount, part: isolator_mount, screw: M3 flat head, thread: tap, head: top, grip: 2.95, pattern: design, place: photo, note: "The motor controller is underneath, so the tip must not stick out"}
+  - {id: D, deck: [middle], for: Isolator mount, part: isolator_mount, screw: M3 flat head, thread: tap, head: top, grip: 2.45, pattern: design, place: photo, note: "The motor controller is underneath, so the tip must not stick out"}
   - {id: E, deck: [lower], for: IMU, part: imu, screw: M2.5, thread: tap, head: bottom, grip: 5.1, pattern: datasheet, place: design, note: "The battery holder is above. Nylon screws, 3 mm nylon spacers and a 0.5 mm washer under each head"}
   - {id: F, deck: [upper], for: LiDAR, part: lidar, screw: M2.5, thread: clear, head: top, pattern: datasheet, place: design, note: "Threads into the LiDAR. Check the screw size and thread depth on the LiDAR itself"}
 

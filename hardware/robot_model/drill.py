@@ -152,7 +152,7 @@ def sheet(name, B):
         (x0, y0, z0), (x1, y1, z1) = B[m]; u = U.get(m); under = z1 <= b.R['plates'][name]['top'] - pl['t'] + 1
         ax.add_patch(plt.Rectangle((X(y1), Y(x0)), y1 - y0, x1 - x0, fc='none', ec='#c05a00' if u else '#7c8796', lw=1, ls=(0, (5, 3)) if under else '-', alpha=.9))
         lab = f"{u['id']}  {u['for']}\nmeasure holes" if u else {'imu': 'IMU', 'jetson': 'Jetson', 'stack_base': 'Teensy base', 'isolator_mount': 'Isolator mount', 'lidar': 'LiDAR'}[m]
-        at = {'battery_holder': (X(0), Y(-60)), 'esc': (X(-14), Y(44)), 'buck': (X(-3), Y(-80)), 'jetson': (X(62), Y(0)), 'fuse_box': (X(-52), Y((x0 + x1) / 2)), 'imu': (X(0), Y(0)), 'lidar': (X(0), Y(0)), 'isolator_mount': (X((y0 + y1) / 2), Y(x0) - 3)}.get(m, (X((y0 + y1) / 2), Y((x0 + x1) / 2)))
+        at = {'battery_holder': (X(0), Y(-60)), 'esc': (X(-14), Y(44)), 'buck': (X(-3), Y(-80)), 'jetson': (X(62), Y(0)), 'fuse_box': (X(-52), Y((x0 + x1) / 2)), 'imu': (X(0), Y(0)), 'lidar': (X(0), Y(0)), 'isolator_mount': (X((y0 + y1) / 2), Y(x0 + 8))}.get(m, (X((y0 + y1) / 2), Y((x0 + x1) / 2)))
         ax.text(*at, lab, ha='center', va='center', fontsize=7, color='#c05a00' if u else '#5b6675', rotation=90 if m == 'fuse_box' else 0)
     row = []
     for q in [v for v in H if v['deck'] == name]:
