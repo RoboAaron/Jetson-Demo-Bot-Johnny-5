@@ -13,23 +13,20 @@ Every machine screw and nut now comes from the M1 to M2.5 pan head kit on hand. 
   1 mm to spare. An older base does not work with these screws: its slots are too wide to hold an M2.5 nut and too low for a 10 mm screw. The board holes are still the 2.0 mm ones
   measured from photos, so print `hole_check` first.
 - **`upper_deck`, first print: fits, keep using it.** Its 3.4 mm corner holes also take M2.5 screws, because the heads are about 5 mm wide. Version 3 has closer 2.8 mm holes and easier zip tie slots. Optional.
-- **`isolator_mount`, version 1: printed and on the robot.** It stands on deck 2 at the front right with the front of its foot past the deck's edge, so its two screw holes missed the wood and a new hole was made.
-- **`isolator_mount`, version 2: not printed yet.** Made for that position. See below.
+- **`isolator_mount`: printed and on the robot, held by two screws. No reprint needed.** A second version with its screws further back was drawn on 2027-01-02 and dropped the same day, because the
+  mount is moving back onto the deck.
 
 ## Isolator mount
 
 ![Isolator mount](isolator_mount.png)
 
-- **Where:** top of deck 2, front right, back against the fuse box, plugs facing forward. About 7 mm of the foot sticks out past the front edge, so the motor controller's wires come straight up in front of the deck.
-- **The screws are back over the wood:** 12 mm from the back of the mount and 34.8 mm apart, which leaves about 8 to 12 mm of wood in front of them. They sit outside the isolators, so a long #2 Phillips
-  screwdriver reaches them with the boards and plugs in place.
-- Same 47 mm width, 31 mm depth and 46.5 mm height as version 1, and the same channels for the isolators. The isolators sit 4 mm closer together.
-- The three zip tie points on the foot are past the edge of the deck, so a tie can go round the foot.
+- **Where:** top of deck 2, front right, back against the fuse box, plugs facing forward, **whole foot on the deck**. Today about 7 mm of the foot is past the front edge. Moving the fuse box about 8 mm
+  toward the bus bar makes the room. Check that the ring terminals and cables between the fuse box and the bus bar are not squeezed. If they are, move the bus bar back too.
+- 47 mm wide, 31 mm deep, 46.5 mm tall. The plugs stop about 4 mm short of the front of the foot. Keep their wires inside the deck's edge where you can, and tie them to the slots on the foot.
 - **Motor controller plugs at the bottom, Teensy plugs at the top.** The names are on the front. On the isolators, the Teensy side is marked 1 (`VDD1`, `GND1`).
 - **Print:** `isolator_mount.stl` in PETG, 0.2 mm layers, 4 walls, no supports, flat on its back as exported.
-- **Needs:** 2 wood screws, #6 (flat or pan head), 2 zip ties up to 2.5 mm wide for the isolators, and a few more for the wires.
-- **Fit it:** stand it in place with the motor controller's wires plugged in and some slack. Mark both holes, take it away and drill small pilot holes, because the screws are near the edge of the plywood.
-  Screw it down, push in each isolator, and run a zip tie over each chip and round the back. Snug, not tight.
+- **Needs:** 2 wood screws, #6 or smaller, 2 zip ties up to 2.5 mm wide for the isolators, and a few more for the wires.
+- **Fit it:** screw it down before plugging in the isolators, because the plugs are above the screws. Run a zip tie over each chip, through the slots on both sides and round the back. Snug, not tight.
 - **Wood screws must not poke through the deck.** Each must be shorter than 4 mm plus the deck thickness: about 16 mm (5/8 in) for the 12 mm plywood.
 - Keep the two sides' wires apart, and never join their grounds here.
 

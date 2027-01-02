@@ -15,7 +15,8 @@ Checked for overlaps, wire space, LiDAR view, balance and stiffness by calculati
 - **The Jetson sits against the left edge,** not in the middle. Its USB-A plugs pass beside the left end of the Teensy stack, so they need no gap behind it. The strip on its right
   holds the anti-spark switch, bus bar and fuse box.
 - **The isolator mount stands at the front right corner of deck 2** (photos of 2027-01-02), between the Teensy stack and the rod, in front of the fuse box. Its foot sticks out about 7 mm past the
-  front edge, so the motor controller's short wires come straight up in front of the deck. The metal deck plan in `decks.yaml` copies this.
+  front edge today. **Decided:** move the fuse box toward the bus bar, so the mount sits fully on the deck. On the wood robot 8 mm is enough. The metal deck plan in `decks.yaml` sets it 8 mm in from the
+  edge, which leaves room for a small notch for the motor controller's wires, and moves the bus bar back as well.
 - **Still to decide:** copy the wood layout onto the metal plates (3 in lower gap), or keep the plan below (Jetson centred, 4 in lower gap).
 
 ## The idea: one job per level

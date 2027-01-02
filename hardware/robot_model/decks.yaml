@@ -11,9 +11,10 @@ posts: {d: 12.7, at: [[90, 90], [90, -90], [-90, 90], [-90, -90]]}
 move:            # small changes from the wood robot, so nothing passes the edge and nothing touches a standoff
   jetson: [-2, 45]
   stack: [79, 12]            # its USB plugs must stop short of the front left standoff
-  fuse_box: [62, -66]         # right behind the isolator mount
+  fuse_box: [46.6, -66]       # moved back toward the bus bar, so the isolator mount sits fully on the deck
+  bus_bar: [-1.5, -52]        # moved back too, to keep 20 mm for the cables between it and the fuse box
   usb_a_plugs: [62.2, 79]
-  isolator_mount: [78, -59.3]   # as mounted on the wood robot: on top, foot past the front edge. Just fits between the standoff and the Teensy stack
+  isolator_mount: [62.6, -59.3]   # on top at the front right, 8 mm in from the front edge. Just fits between the standoff and the Teensy stack
   button: [-78, -45]         # was 7 mm past the rear edge
 resize:          # from the product listing, in place of the size read from photos
   bus_bar: {box: [25.1, 74.9, 50], z: "middle.top+25", size: datasheet}
@@ -48,13 +49,13 @@ unknown:
 confirm:
   - {id: B, for: Jetson, check: "Print the small Jetson test plate and hold it against the real Jetson. Then lay the paper sheet on the robot and check you like the position"}
   - {id: C, for: Teensy base, check: "Lay the printed base on the paper sheet. Check the USB plugs clear the front left standoff"}
-  - {id: D, for: Isolator mount, check: "Stand it at the front edge with everything plugged in, so the short motor controller wires reach round the edge"}
+  - {id: D, for: Isolator mount, check: "Stand it at the front edge with everything plugged in, so the short motor controller wires reach"}
   - {id: F, for: LiDAR, check: "Screw size and how deep its threads are. Hold the LiDAR test plate against it"}
   - {id: A, for: Corner standoffs, check: "Buy the standoffs first. Check they are 1/4-20 and 1/2 in wide or less"}
 
 # No hole can be planned until the part is picked
 choose: ["5 V converter for the Teensy", "Stop button and what it switches", "Microphone", "Low-battery buzzer", "LED strips, channel and their cable holes", "Camera bracket on the mast", "Bumper clips"]
-cables: "Cable holes come last, once the parts above are fixed. Plan: 19 mm (3/4 in) with rubber grommets"
+cables: "Cable holes come last, once the parts above are fixed. Plan: 19 mm (3/4 in) with rubber grommets, and a small smooth notch in the front edge of deck 2, ahead of the isolator mount, for the motor controller signal wires"
 
 # The order. Each step belongs to a module built on the bench. Parts named here are checked: a screw may never be covered by a part from an earlier step
 steps:
@@ -66,7 +67,7 @@ steps:
   - {module: Deck 2, do: "Turn deck 2 over. Fit the motor controller on an insulating thermal pad, and the buck converter", parts: [esc, buck], holes: [J, K], check: "They cover two Jetson screws, so those must already be right"}
   - {module: Deck 2, do: "Turn it back. Screw down the empty Teensy base", parts: [stack_base], holes: [C], check: "No screw tip shows underneath"}
   - {module: Deck 2, do: "Fit the Teensy board, then the upper printed deck with the ESP32", parts: [stack_upper_deck, teensy, esp32], holes: [], check: "USB sockets face the left wheel"}
-  - {module: Deck 2, do: "Screw down the isolator mount at the front edge, then plug in the motor controller signal wires round the edge", parts: [isolator_], holes: [D], check: "Wires reach with slack and do not rub on the metal edge"}
+  - {module: Deck 2, do: "Screw down the isolator mount at the front right, then plug in the motor controller signal wires", parts: [isolator_], holes: [D], check: "Wires reach with slack, stay inside the deck's edge and do not rub on bare metal"}
   - {module: Deck 2, do: "Fit the fuse box, bus bar and anti-spark switch, then the thick cables", parts: [fuse_box, bus_bar, switch], holes: [L, M, N], check: "Meter: no connection from battery plus or minus to the deck"}
   - {module: Deck 3, do: "Hang the LiDAR underneath", parts: [lidar], holes: [F], check: "Arrow points the way the software expects"}
   - {module: Deck 3, do: "Fit the mast foot and the power button", parts: [mast_foot, button], holes: [P, Q], check: "Mast foot does not rock"}

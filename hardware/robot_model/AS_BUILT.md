@@ -45,7 +45,7 @@ x is forward and y is left of the middle of the decks.
 | Anti-spark switch | -56, -53 | photo | photo | Two screw tabs, left and right, 74 mm tip to tip |
 | Two-stud bus bar block | 13, -52 | photo | photo | Studs side by side, one near the Jetson and one near the right edge. Without the ring terminals |
 | Fuse box | 62, -57 | photo | photo | Right behind the isolator mount |
-| Printed isolator mount | 78, -52 | design | photo | On top of deck 2 at the front right, plugs facing forward, foot about 7 mm past the front edge. Version 2 is drawn; version 1 is on the robot |
+| Printed isolator mount | 78, -52 | design | photo | On top of deck 2 at the front right, plugs facing forward, foot about 7 mm past the front edge, held by two screws in new holes. Planned: move it and the fuse box back about 8 mm so it sits fully on the deck |
 | Mast foot clamp | 0, 51 | photo | photo | Oval, two screws on its long axis |
 | Carbon mast | 4, 51 | datasheet | photo | 5 cm left of centre |
 | Power button | -88, -45 | photo | photo | Held by a zip tie, sticks out about 7 mm past the rear edge |
